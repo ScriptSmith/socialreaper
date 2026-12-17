@@ -1,0 +1,106 @@
+# Saving results
+
+Items are dictionaries, so anything that stores dictionaries will do.
+`socialreaper.tools` has writers for the three formats people ask for most.
+
+## One call
+
+Each function takes any iterable of items, a query included, and returns how
+many it wrote. The query is collected as it is written, so results are not
+held in memory first.
+
+```python
+from socialreaper.tools import write_csv, write_json, write_jsonl
+
+# One JSON object per line
+write_jsonl(query, "items.jsonl")
+
+# One row per item
+write_csv(query, "items.csv")
+
+# One JSON array
+write_json(query, "items.json")
+```
+
+**JSON Lines** keeps each item exactly as the API returned it, is written
+item by item, and can be added to later with `append=True`. It is the best
+choice for long collections and for anything you will process with code.
+
+**CSV** suits spreadsheets. Nested items are flattened into columns named by
+their path: `{"user": {"name": "ada"}, "tags": ["a", "b"]}` becomes the
+columns `user.name`, `tags.0` and `tags.1`. Items do not all have the same
+keys, so the columns are the union of every key seen, in the order first
+seen, with blanks where an item lacks one.
+
+```python
+# Only these columns
+write_csv(query, "items.csv", fields=["id", "user.name", "text"])
+
+# Add rows later
+write_csv(more, "items.csv", append=True)
+```
+
+Appending rows that bring new columns rewrites the file with the earlier
+rows padded.
+
+Take care when opening a CSV of other people's text in a spreadsheet. Text
+from an API goes into the cells as it is, and a spreadsheet treats a cell that
+starts with `=`, `+`, `-` or `@` as a formula. A comment or a user name can
+then run a formula when the file is opened, such as one that sends the
+sheet's contents to a website. Import the file with every column as text, or
+check such cells first.
+
+**JSON** is written to a temporary file that takes the place of the old one
+once it is complete, so a failure part way leaves the earlier file as it was.
+
+Some APIs cut text off in the middle of an emoji and send half of it, which
+no file can hold as it is. The writers keep it as the API sent it: JSON Lines
+and JSON hold the JSON escape `\ud83d`, and a CSV cell holds the same six
+characters.
+
+## One item at a time
+
+The writer classes take items as you have them, which is what an `async for`
+loop or a loop that also does other work needs:
+
+```python
+from socialreaper.tools import CsvWriter, JsonlWriter
+
+with JsonlWriter("items.jsonl", append=True) as out:
+    async for item in query:
+        out.write(item)
+```
+
+`JsonlWriter` writes and flushes each item as it arrives. `CsvWriter` cannot
+know its columns until it has seen every item, so it keeps rows in a
+temporary file and writes the CSV when it is closed; memory use stays flat
+however many items there are.
+
+## Flattening yourself
+
+```python
+from socialreaper.tools import flatten
+
+flatten({"snippet": {"title": "Hi", "tags": ["a", "b"]}})
+# {'snippet.title': 'Hi', 'snippet.tags.0': 'a', 'snippet.tags.1': 'b'}
+```
+
+This is handy for sorting or filtering on a nested value, or for loading
+items into pandas:
+
+```python
+import pandas
+
+frame = pandas.DataFrame(flatten(item) for item in query)
+```
+
+## Downloading media
+
+Items usually link to images and videos and do not contain them.
+`download` saves one link to a file:
+
+```python
+from socialreaper.tools import download
+
+download(video["thumbnail_url"], "thumbnails/video.jpg")
+```

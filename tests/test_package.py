@@ -1,0 +1,117 @@
+"""Checks that hold for the package as a whole and for every platform."""
+
+from __future__ import annotations
+
+import inspect
+import re
+from pathlib import Path
+
+import pytest
+
+import socialreaper
+from socialreaper import Client, Query, credentials
+from socialreaper.platforms import all_platforms
+
+ROOT = Path(__file__).parent.parent
+PLATFORMS = all_platforms()
+ENV_EXAMPLE = (ROOT / ".env.example").read_text(encoding="utf-8")
+
+
+def public_steps(cls: type) -> dict[str, object]:
+    hidden = set(dir(Client)) | set(dir(Query))
+    return {
+        name: member
+        for name, member in vars(cls).items()
+        if not name.startswith("_") and name not in hidden and inspect.isfunction(member)
+    }
+
+
+def query_classes(module: object) -> list[type]:
+    return [
+        value
+        for value in vars(module).values()
+        if isinstance(value, type)
+        and issubclass(value, Query)
+        and value.__module__ == getattr(module, "__name__", None)
+    ]
+
+
+def test_every_platform_is_exported_from_the_package():
+    exported = {
+        getattr(socialreaper, name).name
+        for name in socialreaper.__all__
+        if isinstance(getattr(socialreaper, name), type)
+        and issubclass(getattr(socialreaper, name), Client)
+        and getattr(socialreaper, name) is not Client
+    }
+    assert exported == set(PLATFORMS)
+
+
+def test_importing_the_package_loads_no_platform():
+    import subprocess
+    import sys
+
+    code = "import sys, socialreaper; print(any('.platforms.' in m for m in sys.modules))"
+    result = subprocess.run(  # noqa: S603 - runs this interpreter
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip() == "False"
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_platform_has_tests_docs_and_credentials_documented(name):
+    cls = PLATFORMS[name]
+    assert cls.title
+    # A client for software that anyone can host takes its address instead.
+    assert cls.base_url.startswith("https://") or "instance_url" in cls.env
+    assert (ROOT / "tests" / f"test_{name}.py").is_file()
+    assert (ROOT / "docs" / "platforms" / f"{name}.md").is_file()
+    assert f"]({name}.md)" in (ROOT / "docs" / "platforms" / "index.md").read_text()
+    for field in cls.env:
+        variable = credentials.env_name(name, field)
+        assert re.search(rf"^(# )?{variable}=", ENV_EXAMPLE, re.MULTILINE), (
+            f"{variable} not in .env.example"
+        )
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_platform_methods_are_documented_and_typed(name):
+    cls = PLATFORMS[name]
+    module = inspect.getmodule(cls)
+    assert inspect.getdoc(module), f"{name} module has no docstring"
+    assert inspect.getdoc(cls), f"{cls.__name__} has no docstring"
+    for owner in [cls, *query_classes(module)]:
+        for step, method in public_steps(owner).items():
+            where = f"{owner.__name__}.{step}"
+            assert inspect.getdoc(method), f"{where} has no docstring"
+            annotation = inspect.signature(method).return_annotation
+            assert annotation is not inspect.Signature.empty, f"{where} has no return annotation"
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_constructor_arguments_match_the_environment(name):
+    cls = PLATFORMS[name]
+    parameters = inspect.signature(cls.__init__).parameters
+    for field in cls.env:
+        assert field in parameters, f"{name}: env field {field!r} is not a constructor argument"
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_cassettes_hold_no_credentials(name):
+    pattern = re.compile(
+        r"(?i)(bearer\s+[a-z0-9._~+/-]{12,}|\"(access_token|client_secret|api_key|key|token|password)\"\s*:\s*\"(?!REDACTED\")[^\"]{8,}\")"
+    )
+    # Cassettes stay local, so this checks whatever this machine has recorded.
+    for path in sorted((ROOT / "tests" / "cassettes" / name).glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        match = pattern.search(text)
+        assert match is None, f"{path.name}: {match.group(0)[:40] if match else ''}"
+        assert len(text) < 120_000, f"{path.name} is {len(text)} bytes; record fewer items"
+
+
+def test_the_command_line_lists_every_platform(capsys):
+    from socialreaper.cli import main
+
+    assert main(["platforms"]) == 0
+    listed = [line.split()[0] for line in capsys.readouterr().out.splitlines()]
+    assert listed == list(PLATFORMS)

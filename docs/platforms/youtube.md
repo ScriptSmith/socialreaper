@@ -1,0 +1,247 @@
+# YouTube
+
+Collects public data from the YouTube Data API v3: channels, their uploaded
+videos and playlists, video details and statistics, comment threads and their
+replies, search results and the most-popular chart.
+
+Not available with an API key, and not covered: the list of comments a
+channel holds for review, caption text, members, anything selected as "mine",
+and dislike counts (owner only since 2021). Community posts are in a pilot
+limited to projects that YouTube has approved, with general availability
+planned for 2027. Live chat, activities, subscriptions and
+`videos:batchGetStats` have no friendly method but are reachable with
+`youtube.fetch()` and `youtube.paginate()`.
+
+## Credentials
+
+The module needs an API key, not OAuth. Google's
+[authorization guide](https://developers.google.com/youtube/data/guides/authentication)
+explains how to create one. The key's Google Cloud project must have the
+YouTube Data API v3 enabled. A key is free and needs no review.
+
+| Constructor argument | Environment variable |
+| --- | --- |
+| `api_key` | `SOCIALREAPER_YOUTUBE_API_KEY` |
+
+```python
+from socialreaper import YouTube
+
+youtube = YouTube(api_key="...")
+youtube = YouTube.from_env()
+```
+
+The key is sent in the `X-Goog-Api-Key` header, so it never appears in a URL,
+a log line or an error message.
+
+## Examples
+
+A channel's 50 newest videos with their statistics:
+
+```python
+for video in youtube.channel("@BBCNews").videos(limit=50):
+    print(
+        video["snippet"]["publishedAt"], video["snippet"]["title"], video["statistics"]["viewCount"]
+    )
+```
+
+The comments on those videos, with the video each thread belongs to:
+
+```python
+threads = youtube.channel("@BBCNews").videos(limit=50).comments(limit=100)
+for thread in threads:
+    top = thread["snippet"]["topLevelComment"]["snippet"]
+    print(thread["snippet"]["videoId"], top["authorDisplayName"], top["textDisplay"])
+```
+
+Every comment thread on a channel in one stream, which costs far less quota
+than going video by video:
+
+```python
+for thread in youtube.channel("@BBCNews").comments(text_format="plainText"):
+    ...
+```
+
+All the replies to the most relevant threads of one video, saved to CSV:
+
+```python
+from socialreaper.tools import write_csv
+
+replies = (
+    youtube.video("https://www.youtube.com/watch?v=XffqnCQMxnk")
+    .comments(order="relevance", limit=20)
+    .replies()
+    .with_parent("thread_id")
+)
+write_csv(replies, "replies.csv")
+```
+
+Search results with full video details, asynchronously:
+
+```python
+results = youtube.search("solar eclipse", published_after="2026-08-01", region_code="US", limit=100)
+async for video in results.videos():
+    print(video["id"], video["contentDetails"]["duration"], video["statistics"].get("viewCount"))
+```
+
+Carrying on the next day after the quota ran out:
+
+```python
+from socialreaper import QuotaExceededError
+
+query = youtube.channel("@BBCNews").videos().comments()
+try:
+    for thread in query:
+        save(thread)
+except QuotaExceededError as error:
+    store(error.checkpoint)  # later: query.resume(checkpoint)
+```
+
+## Methods
+
+| Starting point | Returns |
+| --- | --- |
+| `channel(channel)`, `channel(username=...)` | channels |
+| `video(video)`, `videos(videos)`, `popular(region_code="US", category_id=None)` | videos |
+| `playlist(playlist)` | playlists |
+| `comment_thread(thread)` | comment threads |
+| `search(query, type="video", order="relevance", ...)` | search results |
+
+| From | Edges |
+| --- | --- |
+| channels | `videos()`, `uploads()`, `comments()`, `playlists()`, `search()` |
+| videos | `comments()` |
+| search results | `videos()`, `comments()` |
+| comment threads | `replies()` |
+| playlists | `items()`, `videos()` |
+
+A channel can be given as its id (`UC...`), its handle with or without the
+`@`, or a `youtube.com` URL of the form `/channel/<id>`, `/@handle` or
+`/user/<name>`. A video or playlist can be given as its id or its URL.
+`channel()` with an id, `video()`, `videos()`, `playlist()` and
+`comment_thread()` skip the lookup request when only their edges are used
+(a channel's `videos()` and `uploads()` still ask for the one part that holds
+its uploads playlist id).
+
+`channel(...).videos()` reads the channel's uploads playlist and then looks
+the videos up 50 at a time, so it returns full video resources. `uploads()`
+returns the playlist items alone (titles and ids, no statistics), and
+`search()` is the route socialreaper 1.x took: it can sort and filter by date
+but draws on the much smaller search quota. The uploads playlist is newest
+first, except that a broadcast that is live can come before videos published
+after it.
+
+`comments()` returns the API's comment threads. Each holds its top-level
+comment at `snippet.topLevelComment` and its first five replies, oldest
+first, at `replies.comments`. `replies()` returns every reply as a comment of
+its own, oldest first; it uses the replies a thread already holds when those
+are all there are, and asks the API otherwise.
+
+`parts` chooses the parts of a channel, video or playlist to ask for. The
+number of parts does not change what a request costs. Any other parameter of
+the underlying API method can be passed by its own name, for example
+`youtube.search("cats", videoEmbeddable="true")`.
+
+### Coming from socialreaper 1.x
+
+| 1.x | 2.0 |
+| --- | --- |
+| `search(query)` | `search(query)` |
+| `search_comments(query)` | `search(query).comments()` |
+| `channel(channel_id)` | `channel(channel_id).videos()`, or `.search()` for the old behaviour |
+| `channel_comments(channel)` | `channel(channel).comments()` |
+| `video(video_id)` | `video(video_id)` |
+| `video_comments(video_id)` | `video(video_id).comments()`, then `.replies()` for the replies |
+| `thread_replies(thread_id)` | `comment_thread(thread_id).replies()` |
+
+1.x yielded threads and replies in one mixed stream; 2.0 keeps them apart.
+
+## Limits
+
+- YouTube limits how much you ask per day, not how fast. A project gets
+  10,000 units a day and every request this module makes costs one unit, so
+  a page of 100 comment threads costs the same as a page of one. The client
+  asks for full pages unless `limit` is smaller.
+- Search is counted separately: 100 requests a day, 50 results each. A
+  channel with thousands of videos cannot be listed through search in a day;
+  `videos()` can.
+- Quotas reset at midnight Pacific Time. The API never reports how much is
+  left. When a quota runs out the client raises `QuotaExceededError` at once,
+  without retrying; its `retry_after` is the time to the next reset and its
+  `checkpoint` resumes the query.
+- More quota needs a compliance audit by YouTube. Academic researchers can
+  apply to the [YouTube Researcher Program](https://research.youtube.com/).
+  YouTube may cut the quota of a project that has been inactive for 90 days.
+- `comments()` skips a video whose comments are turned off, or that was
+  removed after it was listed, and logs a warning. This applies to a single
+  `video(...).comments()` too, which then returns nothing.
+- `channel(id).comments()` cannot tell a channel id that does not exist from
+  a channel with comments turned off: the API answers `commentsDisabled` to
+  both, so both return nothing and log a warning. A channel given by handle
+  is looked up first and raises `NotFoundError` if it does not exist.
+- `channel(...).comments()` can include threads that YouTube is holding for
+  review. Their top-level comment has `moderationStatus: "heldForReview"`;
+  comments that are published have no `moderationStatus` at all.
+- A channel, video or playlist that does not exist raises `NotFoundError` for
+  a single lookup and is left out of `videos([...])`.
+- The uploads playlist may not reach back to a large channel's oldest
+  videos: on 2026-12-17 the playlist of BBC News, a channel with 35,101
+  videos, gave its size as 20,000 items. It was not paged through to see
+  where it ends.
+- Counts are strings (`"viewCount": "15133"`), search result titles are
+  HTML-escaped, and a channel's `subscriberCount` is rounded to three
+  significant figures.
+- Search results depend on the country the request comes from unless
+  `region_code` is given.
+- Replies fetched by `replies()` do not carry `snippet.videoId`; the thread
+  does. `with_parent()` adds the thread's id to each reply.
+
+## Checked against the live API
+
+Every method and edge on this page except `search(...).comments()` was run
+against the real API on 2026-12-17 with an API key, and the test recordings
+come from those runs, apart from search pagination, recorded the day before.
+They cover channel lookups by handle, id and legacy username; video lookups,
+including ids that do not exist; a channel's uploads, videos, playlists,
+comments and search; a chain from a channel's videos to their comments that
+skips a live broadcast with comments turned off; comment threads by video and
+by id, with replies fetched past the five a thread holds; search results
+turned into videos; the popular chart; `fetch()`, `paginate()` and resuming
+from a checkpoint. The `commentsDisabled`, `videoNotFound` and
+`playlistNotFound` errors were captured the same day. So was the
+`processingFailure` that the API returns for `order="relevance"` with
+`search_terms`, a combination the client refuses before sending.
+
+Not seen live: throttling (`rateLimitExceeded`). The `quotaExceeded` error
+body was captured on 2026-12-16 from a project that had no quota.
+
+## Reference
+
+```{eval-rst}
+.. autoclass:: socialreaper.platforms.youtube.YouTube
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.Channels
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.Videos
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.SearchResults
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.CommentThreads
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.Playlists
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.CommentsDisabledError
+
+.. autoclass:: socialreaper.platforms.youtube.ResourceNotFoundError
+```

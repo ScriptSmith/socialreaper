@@ -1,0 +1,85 @@
+# Development
+
+## Setting up
+
+socialreaper uses [uv](https://docs.astral.sh/uv/). From a clone:
+
+```sh
+uv sync            # creates .venv with the package, test and docs tools
+uv run pytest      # runs the tests
+```
+
+## Checks
+
+CI runs all of these on every pull request. Run them before pushing:
+
+```sh
+uv run pytest
+uv run ruff check
+uv run ruff format --check
+uv run ty check
+uv run sphinx-build --fail-on-warning docs docs/_build/html
+```
+
+`uv run ruff format` and `uv run ruff check --fix` fix most of what they
+report.
+
+## Tests
+
+The tests never touch the network. Each platform has two kinds of test:
+hand-written ones that answer requests from `MockTransport` and always run,
+and recorded ones that replay real API responses from cassettes in
+`tests/cassettes/<platform>/`. Both run twice, once through the synchronous
+API and once through the asynchronous one.
+
+Cassettes are not committed, because real responses name real people. They
+stay on the machine that recorded them (`tests/cassettes/` is in
+`.gitignore`), and a recorded test whose cassette is missing is skipped. To
+make them, put credentials in `.env` (see `.env.example`) and run:
+
+```sh
+uv run pytest tests/test_twitch.py --record   # call the real API and write the cassettes
+uv run pytest tests/test_twitch.py --live     # call the real API, write nothing
+```
+
+Tests for a platform whose credentials are missing are skipped. Recording
+removes credentials, and each platform's `ANONYMISE` rules replace members of
+the public with stand-ins before a cassette is saved. Record one platform at a
+time, and use `-k` to record a single test: some APIs charge per request or
+have small daily quotas.
+
+## Layout
+
+| Path | What it holds |
+| --- | --- |
+| `socialreaper/client.py` | The `Client` base class and the request pipeline: credentials, pacing, retries, errors. |
+| `socialreaper/query.py` | Queries and the nodes they are built from; the synchronous and asynchronous drivers. |
+| `socialreaper/http.py`, `transport.py` | Requests and responses as data, and the only code that talks to httpx. |
+| `socialreaper/auth.py`, `ratelimit.py`, `credentials.py` | Credentials, pacing and environment variables. |
+| `socialreaper/openapi.py`, `graphql.py` | Calls driven by OpenAPI descriptions, and GraphQL queries. |
+| `socialreaper/platforms/` | One module per platform. |
+| `socialreaper/cli.py` | The command line, generated from the platform classes. |
+| `socialreaper/tools.py` | Output helpers. |
+| `socialreaper/testing.py` | Mock, recording and replaying transports, used by the tests and available to users. |
+
+Platform code never performs I/O. It builds requests and reads responses as
+data, and one driver runs it synchronously while another runs it with
+asyncio. That is how one implementation serves both APIs without the two
+drifting apart. [](platforms.md) explains how to add a platform.
+
+## Releasing
+
+1. Update the version in `pyproject.toml` (`uv version 2.0.1`) and add a
+   section to `CHANGELOG.md`.
+2. Commit, then publish a GitHub release whose tag is the version, such as
+   `v2.0.1`.
+3. The release workflow runs the tests and builds the package in one job.
+   A second job, the only one allowed to publish, takes the built files and
+   uploads them to PyPI using trusted publishing. It runs none of the
+   project's code.
+
+```{toctree}
+:hidden:
+
+platforms
+```

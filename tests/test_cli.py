@@ -1,0 +1,895 @@
+"""The command line, driven against the made-up API in ``toy.py``."""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, ClassVar, Unpack
+
+import pytest
+
+from socialreaper import ClientOptions, Item, Query, Request, Retry, cli
+from socialreaper.cli import main
+from socialreaper.query import Paged
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .test_openapi import DOCUMENT
+from .toy import Posts, Toy, ToyServer
+
+SERVERS: list[ToyServer] = []
+
+
+class CliToy(Toy):
+    """Toy API client for testing the command line.
+
+    :param region: Where the made-up API lives.
+    """
+
+    openapi_url = "https://specs.test/toy.json"
+    #: Tests set this to adjust each client the command line creates.
+    on_create: ClassVar[Callable[[CliToy], None] | None] = None
+
+    def _source(self) -> str:
+        return f"{super()._source()}?region={self.region}"
+
+    def __init__(
+        self,
+        token: str = "good-token",
+        region: str | None = None,
+        *,
+        sandbox: bool = False,
+        **options: Unpack[ClientOptions],
+    ) -> None:
+        server = ToyServer(posts=5, comments=3, page_size=2)
+        SERVERS.append(server)
+
+        def handle(request: Request):
+            if request.url == self.openapi_url:
+                return json_response(DOCUMENT)
+            return server(request)
+
+        super().__init__(token, region, transport=MockTransport(handle), **options)
+        instant(self)
+        self.server = server
+        self.sandbox = sandbox
+        if CliToy.on_create is not None:
+            CliToy.on_create(self)
+
+    def search(
+        self,
+        query: str,
+        *tags: str,
+        limit: int | None = None,
+        exact: bool = False,
+        sort: str = "new",
+        **params: Any,
+    ) -> Posts:
+        """Posts that match a search.
+
+        :param query: What to look for.
+        :param limit: Most posts to return, which can be
+            written over two lines.
+        :param exact: Match the whole phrase.
+        :param sort: ``new`` or ``top``.
+        """
+        self.searched = {"query": query, "tags": tags, "exact": exact, "sort": sort, **params}
+        request = Request.get("posts", per_page=self._page_size(limit, 3))
+        return Posts(self, Paged(request, self._page, limit))
+
+    def refresh(self) -> dict[str, Any]:
+        """Not a step: it returns no query, so the command line leaves it out."""
+        return {}
+
+    def user_posts(self, user_id: int, *, limit: int | None = None) -> Query[Item]:
+        """Posts by one user."""
+        self.searched = {"user_id": user_id}
+        return Query(self, Paged(Request.get("posts"), self._page, limit))
+
+
+class Locked(CliToy):
+    """Toy API client that needs a token from the environment."""
+
+    name = "locked"
+    env = ("token",)
+
+    def __init__(self, token: str, region: str | None = None, **options: Any) -> None:
+        super().__init__(token, region, **options)
+
+
+ROOT = Path(__file__).parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _in_tmp(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("TOY_TOKEN", "TOY_REGION", "TOY_SANDBOX", "LOCKED_TOKEN"):
+        monkeypatch.delenv(f"SOCIALREAPER_{name}", raising=False)
+    monkeypatch.setattr(CliToy, "on_create", None)
+    SERVERS.clear()
+
+
+def run(*argv: str, platforms: dict[str, type[CliToy]] | None = None) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    status = main(list(argv), platforms=platforms or {"toy": CliToy}, stdout=out, stderr=err)
+    return status, out.getvalue(), err.getvalue()
+
+
+def lines(text: str) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def fail_on_request(number: int) -> Callable[[CliToy], None]:
+    """Make each client the command line creates answer 500 to its request ``number``."""
+
+    def on_create(client: CliToy) -> None:
+        client.retry = Retry(attempts=0)
+        server = client.server
+
+        def handle(request: Request):
+            if len(server.paths) == number - 1:
+                server.failures.append(500)
+            return server(request)
+
+        client._transport._handler = handle
+
+    return on_create
+
+
+ALL_COMMENTS = [f"p{p}c{c}" for p in range(5) for c in range(3)]
+
+
+def test_a_chain_of_steps_prints_json_lines():
+    status, out, err = run("toy", "posts", "--limit", "2", "comments", "--limit=1")
+    assert status == 0
+    assert [item["id"] for item in lines(out)] == ["p0c0", "p1c0"]
+    assert err == ""
+
+
+def test_total_limits_the_whole_run_and_options_go_anywhere():
+    status, out, _ = run("--total", "3", "toy", "posts", "comments")
+    assert status == 0
+    assert len(lines(out)) == 3
+    _, again, _ = run("toy", "posts", "comments", "--total=3")
+    assert again == out
+
+
+def test_output_to_csv_and_json_files(tmp_path):
+    status, out, err = run("toy", "posts", "-o", "posts.csv")
+    assert (status, out) == (0, "")
+    assert "wrote 5 items to posts.csv" in err
+    with (tmp_path / "posts.csv").open(newline="") as file:
+        assert [row["id"] for row in csv.DictReader(file)] == ["p0", "p1", "p2", "p3", "p4"]
+
+    run("toy", "posts", "--limit", "2", "--output", "out/posts.json")
+    assert [p["id"] for p in json.loads((tmp_path / "out" / "posts.json").read_text())] == [
+        "p0",
+        "p1",
+    ]
+
+    run("toy", "posts", "--limit", "1", "-o", "data.txt", "-f", "json")
+    assert json.loads((tmp_path / "data.txt").read_text()) == [{"id": "p0", "title": "Post 0"}]
+
+
+class Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def run_on_terminal(*argv: str) -> str:
+    out = Terminal()
+    assert main(list(argv), platforms={"toy": CliToy}, stdout=out, stderr=io.StringIO()) == 0
+    return out.getvalue()
+
+
+def test_a_terminal_gets_indented_coloured_json(monkeypatch):
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    out = run_on_terminal("toy", "posts", "--limit", "2")
+    assert '\x1b[1;34m"id"\x1b[0m: \x1b[32m"p0"\x1b[0m' in out
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", out)
+    assert (
+        plain
+        == '{\n  "id": "p0",\n  "title": "Post 0"\n}\n{\n  "id": "p1",\n  "title": "Post 1"\n}\n'
+    )
+
+
+def test_no_color_and_the_options_turn_styling_off_or_on(monkeypatch):
+    monkeypatch.setenv("NO_COLOR", "1")
+    out = run_on_terminal("toy", "posts", "--limit", "1")
+    assert "\x1b" not in out
+    assert out.startswith("{\n")
+    out = run_on_terminal("toy", "posts", "--limit", "1", "--pretty", "never", "--color=always")
+    assert (
+        out
+        == '{\x1b[1;34m"id"\x1b[0m: \x1b[32m"p0"\x1b[0m, \x1b[1;34m"title"\x1b[0m: \x1b[32m"Post 0"\x1b[0m}\n'
+    )
+    status, out, _ = run("toy", "posts", "--limit", "1", "--pretty", "always")
+    assert (status, out) == (0, '{\n  "id": "p0",\n  "title": "Post 0"\n}\n')
+    status, _, err = run("toy", "posts", "--color", "sometimes")
+    assert status == 2
+    assert "--color is one of auto, always, never" in err
+
+
+def test_a_pretty_json_array_still_parses():
+    status, out, _ = run("-f", "json", "--pretty", "always", "toy", "posts", "--limit", "2")
+    assert status == 0
+    assert [p["id"] for p in json.loads(out)] == ["p0", "p1"]
+    assert '\n  {\n    "id": "p0",' in out
+
+
+def test_json_array_on_standard_output_and_append():
+    _, out, _ = run("-f", "json", "toy", "posts", "--limit", "2")
+    assert [p["id"] for p in json.loads(out)] == ["p0", "p1"]
+    assert json.loads(run("-f", "json", "toy", "posts", "--limit", "0")[1]) == []
+
+    run("toy", "posts", "--limit", "1", "-o", "posts.jsonl")
+    run("toy", "posts", "--limit", "2", "-o", "posts.jsonl", "--append")
+    with open("posts.jsonl") as file:
+        assert [p["id"] for p in lines(file.read())] == ["p0", "p0", "p1"]
+
+
+def test_flatten():
+    _, out, _ = run("toy", "posts", "--limit", "1", "comments", "--limit", "1", "--flatten")
+    assert lines(out) == [{"id": "p0c0", "post": "p0"}]
+
+
+def test_arguments_and_options_reach_the_method():
+    status, _, _ = run(
+        "toy", "search", "cats and dogs", "pets", "cute", "--exact", "--sort", "top", "-P", "lang=en",
+        "-P", "tweet.fields=a", "--limit", "1",
+    )  # fmt: skip
+    assert status == 0
+    status, _, err = run("toy", "search", "cats", "--no-exact", "--limit=1")
+    assert status == 0, err
+    status, _, err = run("toy", "user-posts", "42", "--limit", "1")
+    assert status == 0, err
+    status, out, err = run("toy", "user-posts", "42", "--limit", "none")
+    assert status == 0, err
+    assert len(lines(out)) == 5
+
+
+def test_values_are_converted_to_the_parameter_type(monkeypatch):
+    seen: dict[str, Any] = {}
+    original = CliToy.search
+
+    def spy(self, *args, **kwargs):
+        seen.update(args=args, kwargs=kwargs)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(CliToy, "search", spy)
+    monkeypatch.setattr(
+        spy, "__signature__", __import__("inspect").signature(original), raising=False
+    )
+    run("toy", "search", "q", "t1", "--limit", "2", "--exact", "false", "-P", "n=5")
+    assert seen["args"] == ("q", "t1")
+    assert seen["kwargs"] == {"limit": 2, "exact": False, "n": "5"}
+
+
+def test_a_positional_that_looks_like_a_step_is_an_argument_when_one_is_required():
+    status, out, _ = run("toy", "search", "comments", "--limit", "1")
+    assert status == 0
+    assert lines(out)[0]["id"] == "p0"
+    status, out, _ = run("toy", "search", "x", "--limit", "1", "comments", "--limit", "1")
+    assert lines(out)[0]["id"] == "p0c0"
+
+
+def test_settings_after_the_platform_and_credentials_from_env(monkeypatch, tmp_path):
+    (tmp_path / ".env").write_text("SOCIALREAPER_TOY_TOKEN=wrong-token\n")
+    status, _, err = run("toy", "posts")
+    assert status == 1
+    assert "bad token" in err
+    assert run("toy", "--token", "good-token", "posts", "--limit", "1")[0] == 0
+    (tmp_path / "other.env").write_text("SOCIALREAPER_TOY_TOKEN=good-token\n")
+    assert run("--env-file", "other.env", "toy", "posts", "--limit", "1")[0] == 0
+    assert "SOCIALREAPER_TOY_TOKEN" not in os.environ
+    status, _, err = run("--env-file", "missing.env", "toy", "posts")
+    assert status == 2
+    assert "no env file at missing.env" in err
+
+
+def test_generic_commands():
+    status, out, _ = run("toy", "fetch", "posts", "cursor=2")
+    assert status == 0
+    assert [p["id"] for p in json.loads(out)["items"]] == ["p2", "p3"]
+    _, out, _ = run("toy", "paginate", "posts/p1/comments", "--total", "2")
+    assert [c["id"] for c in lines(out)] == ["p1c0", "p1c1"]
+    _, out, _ = run("toy", "call", "posts/list-comments", "post_id=p2")
+    assert [c["id"] for c in lines(out)] == ["p2c0", "p2c1", "p2c2"]
+    _, out, _ = run("toy", "operations", "comments")
+    assert out.split()[0] == "posts/list-comments"
+    assert "List the comments on a post" in out
+
+
+def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
+    def fail_on_the_fifth_request(client: CliToy) -> None:
+        client.retry = Retry(attempts=0)
+        server = client.server
+
+        def handle(request: Request):
+            if len(server.paths) == 4:
+                server.failures.append(500)
+            return server(request)
+
+        client._transport._handler = handle
+
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_the_fifth_request)
+    status, _, err = run(*argv)
+    assert status == 1
+    assert "progress saved to state.json" in err
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert saved["items"] > 0
+    assert saved["checkpoint"]
+
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0
+    assert "continuing from state.json" in err
+    assert re.search(r"wrote \d+ more items to c.jsonl, 15 in all", err)
+    ids = [c["id"] for c in lines((tmp_path / "c.jsonl").read_text())]
+    assert ids == [f"p{p}c{c}" for p in range(5) for c in range(3)]
+    assert json.loads((tmp_path / "state.json").read_text())["checkpoint"] == {"done": True}
+
+
+def test_a_checkpoint_belongs_to_one_command(tmp_path):
+    argv = ["toy", "posts", "--limit", "2", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    assert run(*argv)[0] == 0
+    status, _, err = run("toy", "posts", "--limit", "3", "-o", "p.jsonl", "--checkpoint=state.json")
+    assert status == 2
+    assert "holds the progress of another command (socialreaper toy posts --limit 2" in err
+    # Output options are not part of what the command collects.
+    status, _, err = run(
+        "-v",
+        *argv[:4],
+        "--total",
+        "9",
+        "--page-size",
+        "5",
+        "-o",
+        "q.jsonl",
+        "--checkpoint",
+        "state.json",
+    )
+    assert status == 0
+    assert "records a finished run of this command" in err
+    assert not (tmp_path / "q.jsonl").exists()
+
+
+def test_lines_written_after_the_last_checkpoint_are_dropped(tmp_path, monkeypatch):
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p2"))
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    assert run(*argv)[0] == 1
+    # A run killed outright leaves lines that the checkpoint does not cover.
+    with (tmp_path / "c.jsonl").open("a") as output:
+        output.write('{"id": "p2c0"}\n{"id": "p2c1"}\n')
+    monkeypatch.setattr(CliToy, "on_create", None)
+    assert run(*argv)[0] == 0
+    ids = [c["id"] for c in lines((tmp_path / "c.jsonl").read_text())]
+    assert ids == [f"p{p}c{c}" for p in range(5) for c in range(3)]
+    assert json.loads((tmp_path / "state.json").read_text())["items"] == len(ids)
+
+
+def test_a_checkpoint_needs_output_that_can_be_added_to():
+    status, _, err = run("toy", "posts", "-o", "p.json", "--checkpoint", "state.json")
+    assert status == 2
+    assert "--checkpoint needs jsonl or csv output" in err
+
+
+def test_skip_errors(monkeypatch):
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p1"))
+    argv = ["toy", "posts", "--limit", "3", "comments", "--limit", "1"]
+    status, _, err = run(*argv)
+    assert status == 1
+    assert "no such post" in err
+    status, out, _ = run(*argv, "--skip-errors")
+    assert status == 0
+    assert [c["id"] for c in lines(out)] == ["p0c0", "p2c0"]
+
+
+def test_help_at_every_level():
+    status, out, _ = run()
+    assert status == 0
+    assert "usage: socialreaper" in out
+    assert "toy" in out
+    assert "--checkpoint FILE" in out
+    assert run("--help")[1] == out
+
+    _, out, _ = run("toy", "--help")
+    assert "Toy API client for testing the command line." in out
+    assert "SOCIALREAPER_TOY_TOKEN" in out
+    assert "--region REGION" in out
+    assert "Where the made-up API lives." in out
+    assert "search" in out
+    assert "Posts that match a search." in out
+    assert "user-posts" in out
+    assert "refresh" not in out
+    assert "call OPERATION" in out
+    assert run("toy")[1] == out
+
+    _, out, _ = run("toy", "search", "--help")
+    assert "usage: ... search QUERY [TAGS ...] [options]" in out
+    assert "--limit LIMIT" in out
+    assert "Most posts to return, which can be written over two lines." in out
+    assert out.count("written over two lines") == 1
+    assert "--exact " in out
+    assert "--sort SORT" in out
+    assert "Default: new." in out
+    assert "-P name=value" in out
+    assert "can be followed by: comments" in out
+    assert ":param" not in out
+    _, out, _ = run("toy", "user-posts", "--help")
+    assert "usage: ... user-posts USER_ID [options]" in out
+    assert "inspect._empty" not in out
+
+    _, out, _ = run("toy", "posts", "--limit", "1", "--help")
+    assert "can be followed by: comments" in out
+    _, out, _ = run("toy", "posts", "comments", "--help")
+    assert "usage: ... comments [options]" in out
+
+
+def test_usage_errors_exit_with_2():
+    for argv, message in [
+        (("nowhere", "posts"), "no platform called 'nowhere'; choose from: toy"),
+        (("toy", "pots"), "'pots' is not a starting point; choose from: posts, search, user-posts"),
+        (
+            ("toy", "posts", "likes"),
+            "posts has no place for 'likes'; a step would be one of: comments",
+        ),
+        (("toy", "posts", "--colour", "red"), "posts has no option --colour"),
+        (("toy", "search"), "search: missing a required argument: 'query'"),
+        (("toy", "search", "x", "--zzz", "1"), "use -P name=value for raw API parameters"),
+        (("toy", "posts", "-o"), "-o needs a value"),
+        (("toy", "posts", "--total", "many"), "--total needs a number"),
+        (("toy", "posts", "--page-size", "many"), "--page-size needs a number"),
+        (("toy", "posts", "--page-size=0"), "--page-size needs a number of 1 or more, not '0'"),
+        (("toy", "posts", "-f", "xml"), "--format is one of jsonl, json, csv"),
+        (("toy", "posts", "-f", "csv"), "CSV output needs a file"),
+        (("toy", "--colour", "red", "posts"), "toy has no setting --colour"),
+        (("toy", "fetch"), "fetch needs a path"),
+        (("toy", "call", "posts/list", "oops"), "expected name=value, got 'oops'"),
+        (("toy", "call", "posts/create"), "only reads"),
+    ]:
+        status, out, err = run(*argv)
+        assert (status, out) == (2, ""), argv
+        assert message in err, (argv, err)
+
+
+def test_version_and_platform_list():
+    status, out, _ = run("--version")
+    assert status == 0
+    assert out.startswith("socialreaper ")
+    assert run("platforms")[1].split() == ["toy", "Toy"]
+
+
+def test_max_wait_and_verbose():
+    status, _, err = run("toy", "posts", "--limit", "1", "--max-wait", "-1", "-vv")
+    assert status == 0
+    assert "toy: GET posts" in err
+    status, _, err = run("-v", "toy", "posts", "--limit", "1")
+    assert (status, err) == (0, "")
+
+
+def test_page_size_reaches_the_client_before_any_step_is_called(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    for argv, size in [
+        (("toy", "search", "x"), "3"),
+        (("--page-size", "2", "toy", "search", "x"), "2"),
+        (("toy", "--page-size", "2", "search", "x"), "2"),
+        # Written after a later step, it still covers the first request.
+        (("toy", "search", "x", "comments", "--limit", "1", "--page-size=1"), "1"),
+    ]:
+        assert run(*argv)[0] == 0, argv
+        (client,) = clients
+        clients.clear()
+        assert client._transport.requests[0].params["per_page"] == size, argv
+        assert client.page_size == (None if size == "3" else int(size))
+
+
+def test_the_installed_platforms_are_found():
+    out = io.StringIO()
+    assert main(["platforms"], stdout=out) == 0
+    assert "twitch" in out.getvalue()
+
+
+@pytest.mark.parametrize("command", ["fetch", "paginate", "call", "operations"])
+def test_help_on_any_endpoint_command_sends_nothing(command, monkeypatch):
+    monkeypatch.setattr(CliToy, "on_create", lambda client: setattr(client, "server", None))
+    status, out, _ = run("toy", command, "--help")
+    assert status == 0
+    assert out.startswith(f"usage: socialreaper [options] toy {command}")
+
+
+def test_any_endpoint_commands_take_a_limit():
+    _, out, _ = run("toy", "paginate", "posts", "--limit", "2")
+    assert len(lines(out)) == 2
+    _, out, _ = run("toy", "call", "posts/list-comments", "post_id=p2", "--limit=1")
+    assert len(lines(out)) == 1
+    status, _, err = run("toy", "fetch", "posts", "--limit", "2")
+    assert status == 2
+    assert "no --limit" in err
+
+
+def test_a_step_option_that_needs_a_number():
+    status, _, err = run("toy", "posts", "--limit", "abc")
+    assert status == 2
+    assert "--limit needs a number, not 'abc'" in err
+
+
+def test_with_parent():
+    status, out, _ = run(
+        "toy", "posts", "--limit", "2", "comments", "--limit", "1", "--with-parent", "post_id"
+    )
+    assert status == 0
+    assert [(c["id"], c["post_id"]) for c in lines(out)] == [("p0c0", "p0"), ("p1c0", "p1")]
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
+
+
+def test_progress_shows_when_the_items_go_elsewhere(tmp_path, monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    err = Terminal()
+    argv = ["toy", "posts", "comments", "--total", "7", "-o", "c.jsonl"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=Terminal(), stderr=err) == 0
+    shown = plain(err.getvalue())
+    assert "✓ Toy → c.jsonl" in shown
+    assert "7/7" in shown
+    assert re.search(r"\d+ requests", shown)
+    assert shown.rstrip().endswith("wrote 7 items to c.jsonl")
+
+
+def test_progress_stays_out_of_the_way(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    for out, extra in ((Terminal(), []), (io.StringIO(), ["--progress", "never"])):
+        err = Terminal()
+        main(["toy", "posts", *extra], platforms={"toy": CliToy}, stdout=out, stderr=err)
+        assert err.getvalue() == ""
+
+
+def test_progress_needs_rich(monkeypatch):
+    monkeypatch.setattr(cli, "_rich_installed", lambda: False)
+    status, _, err = run("toy", "posts", "--progress", "always")
+    assert status == 2
+    assert "pip install 'socialreaper[cli]'" in err
+    assert run("toy", "posts")[0] == 0
+
+
+def test_progress_says_what_the_client_is_waiting_for():
+    client = CliToy()
+    client.stats.requests, client.stats.remaining = 12, 0
+    client.stats.waiting, client.stats.waiting_until = "rate limit", time.time() + 42.5
+    err = Terminal()
+    line = cli._ProgressLine(err, client, "Toy", None, 3, None)
+    line.advance()
+    line.stop(finished=False)
+    shown = plain(err.getvalue())
+    assert "✗ Toy 4 items" in shown
+    assert re.search(r"waiting 4[23]s for the rate limit  12 requests, 0 left", shown)
+
+
+# -- checkpoints --------------------------------------------------------------------
+
+
+def file_ids(path: Path) -> list[str]:
+    return [item["id"] for item in lines(path.read_text(encoding="utf-8"))]
+
+
+def test_resuming_leaves_another_output_file_alone(tmp_path, monkeypatch):
+    earlier = "".join(json.dumps({"id": f"earlier-{n}"}) + "\n" for n in range(20))
+    (tmp_path / "all.jsonl").write_text(earlier)
+    checkpoint = ["--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run("toy", "posts", "comments", "-o", "part.jsonl", *checkpoint)[0] == 1
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert saved["output"] == str((tmp_path / "part.jsonl").resolve())
+    part = file_ids(tmp_path / "part.jsonl")
+
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run("toy", "posts", "comments", "-o", "all.jsonl", *checkpoint)
+    assert status == 0, err
+    text = (tmp_path / "all.jsonl").read_text()
+    assert text.startswith(earlier)
+    assert part + [item["id"] for item in lines(text[len(earlier) :])] == ALL_COMMENTS
+
+
+def test_an_output_file_that_changed_in_between_is_not_cut(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run(*argv)[0] == 1
+    # Something else rewrote the file, so the recorded size no longer falls between lines.
+    replaced = json.dumps({"id": "other", "text": "x" * 500}) + "\n"
+    (tmp_path / "c.jsonl").write_text(replaced)
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0
+    assert "c.jsonl has changed since state.json was saved" in err
+    assert (tmp_path / "c.jsonl").read_text().startswith(replaced)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [
+        ((), ("--total", "100"), ALL_COMMENTS),
+        (("--total", "12"), (), ALL_COMMENTS),
+        ((), ("--total", "8"), ALL_COMMENTS[:8]),
+    ],
+)
+def test_total_can_change_between_runs(tmp_path, monkeypatch, first, second, expected):
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run(*argv, *first)[0] == 1
+    assert len(file_ids(tmp_path / "c.jsonl")) == 5
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv, *second)
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == expected
+
+
+def test_total_can_be_dropped_from_a_one_step_command(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(2))
+    assert run(*argv, "--total", "4")[0] == 1
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0, err
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+
+
+def test_a_checkpoint_from_another_version_is_refused(tmp_path):
+    state = tmp_path / "state.json"
+    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    for text in (
+        json.dumps({"command": ["toy", "posts"], "items": 1, "checkpoint": {"index": 1}}),
+        "not json",
+        "[]",
+    ):
+        state.write_text(text)
+        status, _, err = run(*argv)
+        assert status == 2, text
+        assert "state.json is not a checkpoint this version of socialreaper can continue" in err
+    assert not (tmp_path / "p.jsonl").exists()
+
+
+def test_a_checkpoint_keeps_no_credentials(tmp_path, monkeypatch):
+    steps = ["posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run("toy", "--token", "good-token", *steps)[0] == 1
+    assert "good-token" not in (tmp_path / "state.json").read_text()
+
+    # Settings, a renewed token among them, can change between runs.
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run("toy", "--token=good-token", "--sandbox", *steps)
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
+
+    status, _, err = run("toy", "--token", "good-token", "posts", "--checkpoint", "state.json")
+    assert status == 2
+    assert "another command (socialreaper toy posts comments)" in err
+    assert "good-token" not in err
+
+
+def test_a_checkpoint_belongs_to_where_the_data_came_from(tmp_path, monkeypatch):
+    steps = ["posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run("toy", "--region", "eu", *steps)[0] == 1
+
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run("toy", "--region", "us", *steps)
+    assert status == 2
+    assert "progress of this command against https://toy.test/api?region=eu" in err
+    status, _, err = run("toy", "--region", "eu", *steps)
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
+
+
+def odd_response_on_request(number: int) -> Callable[[CliToy], None]:
+    """Answer request ``number`` with JSON of a shape the client does not expect."""
+
+    def on_create(client: CliToy) -> None:
+        server = client.server
+
+        def handle(request: Request):
+            if len(server.paths) == number - 1:
+                server.paths.append("odd")
+                return json_response({"data": []})
+            return server(request)
+
+        client._transport._handler = handle
+
+    return on_create
+
+
+def test_progress_is_saved_whatever_stops_the_run(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "comments", "-o", "c.csv", "--checkpoint", "state.json"]
+
+    def rows() -> list[str]:
+        with (tmp_path / "c.csv").open(newline="") as file:
+            return [row["id"] for row in csv.DictReader(file)]
+
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run(*argv)[0] == 1
+    monkeypatch.setattr(CliToy, "on_create", odd_response_on_request(6))
+    err = io.StringIO()
+    with pytest.raises(KeyError):
+        main(argv, platforms={"toy": CliToy}, stdout=io.StringIO(), stderr=err)
+    assert "progress saved to state.json" in err.getvalue()
+    assert json.loads((tmp_path / "state.json").read_text())["items"] == len(rows())
+
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err_text = run(*argv)
+    assert status == 0, err_text
+    assert rows() == ALL_COMMENTS
+
+
+class ClosedPipe(io.StringIO):
+    """Standard output read by something that stops after ``room`` writes, like ``head``."""
+
+    def __init__(self, room: int) -> None:
+        super().__init__()
+        self.room = room
+
+    def write(self, text: str) -> int:
+        if self.room <= 0:
+            raise BrokenPipeError(32, "Broken pipe")
+        self.room -= 1
+        return super().write(text)
+
+
+def test_a_closed_pipe_stops_the_run_quietly(tmp_path):
+    out, err = ClosedPipe(2), io.StringIO()
+    argv = ["toy", "posts", "--checkpoint", "state.json"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=out, stderr=err) == 141
+    assert err.getvalue() == ""
+    assert [item["id"] for item in lines(out.getvalue())] == ["p0", "p1"]
+    # The item the pipe refused is not counted as written.
+    status, again, _ = run(*argv)
+    assert status == 0
+    assert [item["id"] for item in lines(again)] == ["p2", "p3", "p4"]
+
+
+PIPE_SCRIPT = """
+from tests.test_cli import CliToy
+from socialreaper.cli import main
+
+
+def many(client):
+    client.server.posts = [{"id": f"p{n}"} for n in range(20000)]
+    client.server.page_size = 100
+
+
+CliToy.on_create = many
+raise SystemExit(main(["toy", "posts"], platforms={"toy": CliToy}))
+"""
+
+
+def test_a_closed_pipe_leaves_no_traceback(tmp_path):
+    process = subprocess.Popen(  # noqa: S603 - runs this interpreter
+        [sys.executable, "-c", PIPE_SCRIPT],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdout is not None
+    assert process.stderr is not None
+    first = [json.loads(process.stdout.readline()) for _ in range(2)]
+    process.stdout.close()
+    errors = process.stderr.read().decode()
+    process.stderr.close()
+    assert process.wait(timeout=60) == 141
+    assert [item["id"] for item in first] == ["p0", "p1"]
+    assert errors == ""
+
+
+def test_text_the_output_cannot_hold_is_escaped(tmp_path, monkeypatch):
+    def cut(client: CliToy) -> None:
+        client.server.posts[1]["title"] = "cut off \ud83d"
+
+    monkeypatch.setattr(CliToy, "on_create", cut)
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="utf-8")
+    assert main(["toy", "posts", "--limit", "3"], platforms={"toy": CliToy}, stdout=out) == 0
+    out.flush()
+    assert [item["title"] for item in lines(raw.getvalue().decode())][1] == "cut off \ud83d"
+    for name in ("p.jsonl", "p.json", "p.csv"):
+        status, _, err = run("toy", "posts", "-o", name)
+        assert status == 0, (name, err)
+    assert file_ids(tmp_path / "p.jsonl")[1] == "p1"
+
+
+# -- reading the line ------------------------------------------------------------------
+
+
+def test_env_file_counts_wherever_it_is_on_the_line(tmp_path):
+    (tmp_path / ".env").write_text("SOCIALREAPER_TOY_TOKEN=wrong-token\n")
+    (tmp_path / "other.env").write_text("SOCIALREAPER_TOY_TOKEN=good-token\n")
+    status, _, err = run("toy", "posts", "--limit", "1", "--env-file", "other.env")
+    assert status == 0, err
+    status, _, err = run("toy", "posts", "comments", "--env-file=missing.env")
+    assert status == 2
+    assert "no env file at missing.env" in err
+
+
+def test_a_yes_or_no_setting_is_a_flag(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, out, err = run("toy", "--sandbox", "posts", "--limit", "1", "comments", "--limit=1")
+    assert status == 0, err
+    assert clients[-1].sandbox is True
+    assert [item["id"] for item in lines(out)] == ["p0c0"]
+    for argv in (("--sandbox", "false"), ("--no-sandbox",), ("--sandbox=no",)):
+        assert run("toy", *argv, "posts", "--limit", "1")[0] == 0, argv
+        assert clients[-1].sandbox is False, argv
+    status, _, err = run("toy", "--sandbox=maybe", "posts")
+    assert status == 2
+    assert "--sandbox is true or false, not 'maybe'" in err
+    status, _, err = run("toy", "search", "x", "--exact=maybe")
+    assert status == 2
+    assert "--exact is true or false, not 'maybe'" in err
+    _, out, _ = run("toy", "--help")
+    assert "--sandbox" in out
+    assert "SANDBOX" not in out
+
+
+def test_help_needs_no_credentials(monkeypatch):
+    made: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", made.append)
+    locked = {"locked": Locked}
+    status, _, err = run("locked", "posts", platforms=locked)
+    assert status == 2
+    assert "SOCIALREAPER_LOCKED_TOKEN" in err
+    for argv, start in [
+        (("locked", "posts", "--help"), "usage: ... posts [options]"),
+        (("locked", "search", "--help"), "usage: ... search QUERY"),
+        (("locked", "search", "cats", "--limit", "2", "comments", "--help"), "usage: ... comments"),
+        (("locked", "--region", "eu", "posts", "comments", "-h"), "usage: ... comments"),
+        (("locked", "posts", "--limit", "1", "comments", "--limit", "1", "--help"), "usage: ..."),
+        (("--help", "locked", "posts", "comments"), "usage: socialreaper [options] PLATFORM"),
+        (("locked", "posts", "--help", "-o", "x.jsonl"), "usage: ... posts"),
+        (("locked", "fetch", "posts", "--help"), "usage: socialreaper [options] locked fetch"),
+    ]:
+        status, out, err = run(*argv, platforms=locked)
+        assert status == 0, (argv, err)
+        assert out.startswith(start), (argv, out)
+    status, out, _ = run("locked", "posts", "comments", "comments", "--help", platforms=locked)
+    assert status == 2
+    assert made == []
+    assert not Path("x.jsonl").exists()
+
+
+def test_a_value_that_starts_with_a_dash_goes_after_a_double_dash(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, _, err = run("toy", "search", "--", "-cats", "--", "-dogs", "--limit", "1")
+    assert status == 0, err
+    assert clients[-1].searched["query"] == "-cats"
+    assert clients[-1].searched["tags"] == ("-dogs",)
+
+    status, _, err = run("toy", "search", "-cats")
+    assert status == 2
+    assert "search has no option -cats" in err
+    assert "put -- before a value that starts with -" in err
+    status, _, err = run("toy", "posts", "-x")
+    assert "put --" not in err
+    status, _, err = run("toy", "search", "--")
+    assert status == 2
+    assert "-- needs a value after it" in err
+
+    # A value after -- is never read as an option, by any part of the line.
+    argv = ["toy", "search", "--", "-o", "--limit", "1", "--checkpoint", "state.json"]
+    status, out, err = run(*argv)
+    assert status == 0, err
+    assert clients[-1].searched["query"] == "-o"
+    assert len(lines(out)) == 1
+    saved = json.loads(Path("state.json").read_text())
+    assert saved["query"] == ["toy", "search", "--", "-o", "--limit", "1"]

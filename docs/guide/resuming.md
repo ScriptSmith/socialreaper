@@ -1,0 +1,148 @@
+# Resuming a collection
+
+Long collections get interrupted: a quota runs out, a connection drops, a
+laptop goes to sleep. Every query keeps a checkpoint as it goes, and can
+start again from one instead of from the beginning.
+
+A checkpoint is a small dictionary of plain data that says where the query
+had got to: which page of which step, for which parent. It can be stored as
+JSON. It never contains credentials.
+
+## Starting the same script again
+
+The simplest way is to give the query a progress file with
+{meth}`~socialreaper.Query.resumable`:
+
+```python
+from socialreaper.tools import write_jsonl
+
+query = youtube.channel("@BBCNews").videos().comments()
+write_jsonl(query.resumable("comments.progress"), "comments.jsonl")
+```
+
+The first run starts from the beginning and keeps its place in
+`comments.progress` as it goes. If it stops for any reason, an error, a
+quota, Ctrl-C or a crash, run the script again: it continues from where it
+stopped, and the writer adds to `comments.jsonl` instead of replacing it.
+Once the query has finished, running the script again collects nothing; delete
+the progress file to start over.
+
+The same works for a loop of your own:
+
+```python
+for comment in query.resumable("comments.progress"):
+    save(comment)
+```
+
+Progress is written every ten seconds (`every=` changes that), when the query
+stops with an error, when it finishes, and when the loop stops early, whether
+by `break`, an exception or Ctrl-C. It only ever records items that the loop
+has asked past, so nothing is skipped: the item the loop was on when it
+stopped comes again, and after a hard crash so may the items of the last few
+seconds.
+
+Use one progress file per query. The file records which query it belongs to,
+and a different query refuses it with a `ConfigurationError`. A query is known
+by its platform and its steps, with the arguments given to each, so changing
+an argument of any step, or adding or removing a `.limit()`, makes a different
+query. The numbers given as limits can change between runs, and so can the
+client's `page_size`: a limit counts items over all the runs together. A
+progress file written by another version of socialreaper may be refused too;
+delete it to start again.
+
+The command line does the same with `--checkpoint FILE`. See [](cli.md).
+
+## After an error
+
+An {class}`~socialreaper.ApiError` raised while iterating has the checkpoint
+on it. Pass it to {meth}`~socialreaper.Query.resume` on a query built the
+same way:
+
+```python
+import json
+from socialreaper import ApiError
+
+query = youtube.channel("@BBCNews").videos().comments()
+
+try:
+    for comment in query:
+        save(comment)
+except ApiError as error:
+    with open("checkpoint.json", "w") as file:
+        json.dump(error.checkpoint, file)
+    raise
+```
+
+and later, perhaps the next day in a new process:
+
+```python
+with open("checkpoint.json") as file:
+    checkpoint = json.load(file)
+
+for comment in query.resume(checkpoint):
+    save(comment)
+```
+
+The resumed query continues with the item after the last one you received.
+It fetches the page it stopped on again and skips what was already
+delivered, so nothing is repeated and nothing is lost.
+
+## In the same process
+
+The iterator itself stays usable after an error. Calling `next()` again
+retries from the last checkpoint, so a loop can wait and carry on:
+
+```python
+import time
+from socialreaper import RateLimitError
+
+iterator = iter(query)
+while True:
+    try:
+        item = next(iterator)
+    except StopIteration:
+        break
+    except RateLimitError as error:
+        time.sleep(error.retry_after or 60)
+        continue
+    save(item)
+```
+
+## Saving progress yourself
+
+To keep checkpoints somewhere other than a file, keep the iterator and store
+its `checkpoint` from time to time:
+
+```python
+iterator = iter(query)
+for count, item in enumerate(iterator, start=1):
+    save(item)
+    if count % 500 == 0:
+        store(iterator.checkpoint)
+```
+
+Asynchronous iterators have the same `checkpoint`:
+
+```python
+iterator = aiter(query)
+async for item in iterator:
+    await save(item)
+    store(iterator.checkpoint)
+```
+
+`iterator.checkpoint` is always the place to continue from after the last
+item returned. It is `{"done": True}` once the query has finished.
+
+## What to keep in mind
+
+- A checkpoint belongs to the query that made it. Resume it on a query built
+  with the same steps and arguments. A checkpoint that one of the query's
+  steps could not have made is refused with a `ConfigurationError`.
+- Platforms decide how long a page cursor stays valid. Most last for hours or
+  days; a very old checkpoint may be refused, and the query then has to start
+  again.
+- Lists that change while you read them (live streams, newest-first feeds)
+  can shift between the first run and the resumed one, on any platform and
+  with any tool.
+- socialreaper 1.x resumed with `page_jump(count)`, which fetched and threw
+  away pages to get back to its place. Checkpoints replace it.

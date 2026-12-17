@@ -1,0 +1,214 @@
+# Bluesky
+
+Collects public data from Bluesky through the AT Protocol's XRPC API:
+profiles, an account's posts and reposts, threads and replies, likes, reposts,
+quotes, followers and follows, custom feeds, lists, and post and account
+search.
+
+Most of it needs no credentials. With a handle and an app password the client
+can also read past the first page of a post search, the account's home
+timeline and the account's own likes. Nobody else's likes are available:
+Bluesky shows an account's likes to that account only.
+
+## Credentials
+
+None are needed for public data:
+
+```python
+from socialreaper import Bluesky
+
+bluesky = Bluesky()
+```
+
+For the rest, make an app password at <https://bsky.app/settings/app-passwords>.
+It is free and needs no review. It does not need access to direct messages:
+nothing here reads them.
+
+| Constructor argument | Environment variable |
+| --- | --- |
+| `identifier` (optional) | `SOCIALREAPER_BLUESKY_IDENTIFIER` |
+| `app_password` (optional) | `SOCIALREAPER_BLUESKY_APP_PASSWORD` |
+
+```python
+bluesky = Bluesky(identifier="alice.bsky.social", app_password="xxxx-xxxx-xxxx-xxxx")
+bluesky = Bluesky.from_env()
+```
+
+The client does not log in when it is created. It stays anonymous for
+everything Bluesky answers anonymously and logs in the first time a call
+needs the session. That matters because Bluesky allows an account about ten
+logins a day. A script that is run more often than that should keep the
+session between runs:
+
+```python
+import json, pathlib
+
+store = pathlib.Path("bluesky-session.json")
+saved = json.loads(store.read_text()) if store.exists() else None
+bluesky = Bluesky.from_env(session=saved)
+try:
+    ...
+finally:
+    if bluesky.session:
+        store.write_text(json.dumps(bluesky.session))
+```
+
+`bluesky.session` holds the session's tokens once the client has logged in.
+Its access token lasts two hours and is renewed without a new login for 90
+days. Each renewal also replaces the refresh token, which is why the session
+is saved again at the end of every run, one that failed included. Whoever has
+the session can act as the account, so store it like a password.
+
+The command line makes a new client on every run, so each run that needs the
+session logs in again unless it is given one. It does not save the session it
+makes. Save one from Python as above and pass it with `--session`:
+
+```sh
+socialreaper bluesky --session "$(cat bluesky-session.json)" timeline --limit 100
+```
+
+A saved session does not last long this way. Once its access token has run
+out, which takes two hours, each run renews it and does not save what it gets
+back, and Bluesky honours the old refresh token for only two hours after its
+first use. From then on a run logs in again if it also has the app password,
+and fails without it. Save a new session from Python when that happens.
+
+An account that Bluesky does not host logs in at its own server:
+`Bluesky(identifier, app_password, service="https://pds.example.com")`.
+
+## Examples
+
+An account's 50 most recent posts, without its replies:
+
+```python
+for item in bluesky.profile("bsky.app").posts(filter="posts_no_replies", limit=50):
+    post = item["post"]
+    print(post["record"]["createdAt"], post["likeCount"], post["record"]["text"])
+```
+
+Items of a feed wrap the post, as the API returns them. `item["reason"]` is
+there when the account reposted somebody else's post, and `item["reply"]`
+when the post answers another.
+
+Who liked a post, saved to CSV:
+
+```python
+from socialreaper.tools import write_csv
+
+likes = bluesky.post("https://bsky.app/profile/atproto.com/post/3n3uoteu65s2m").likes()
+write_csv(likes, "likes.csv")
+```
+
+The replies to each of an account's recent posts, with the post each one
+answers:
+
+```python
+replies = bluesky.profile("atproto.com").posts(limit=20).replies().with_parent("answers")
+for reply in replies:
+    print(reply["answers"], reply["post"]["author"]["handle"], reply["post"]["record"]["text"])
+```
+
+A search, a month at a time, asynchronously:
+
+```python
+async for post in bluesky.search("atproto", lang="en", since="2026-11-01", until="2026-12-01"):
+    print(post["author"]["handle"], post["record"]["text"])
+```
+
+## Methods
+
+| Starting point | Returns |
+| --- | --- |
+| `profile(actor)`, `profiles(actors)` | profiles |
+| `search_users(query)` | profiles |
+| `post(post)`, `posts(posts)` | posts |
+| `search(query, sort=, since=, until=, author=, mentions=, lang=, domain=, url=, tag=)` | posts |
+| `timeline()` (needs credentials) | posts, as feed items |
+| `feed(feed)` | feeds |
+| `list(list)` | lists |
+
+| From | Edges |
+| --- | --- |
+| profiles | `posts()`, `followers()`, `follows()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
+| posts | `replies()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
+| feeds | `posts()` |
+| lists | `members()`, `posts()` |
+
+An account is named by its handle (`bsky.app` or `@bsky.app`), its DID
+(`did:plc:...`) or its bsky.app profile URL. A post, feed or list is named by
+its bsky.app URL or its `at://` URI. Handles change and DIDs do not, so the
+client turns a handle inside a URL or URI into the DID once and uses that.
+
+`profile(...)`, `post(...)`, `feed(...)` and `list(...)` skip their own lookup
+when only their edges are used.
+
+Everything else in the API is reachable by method name:
+
+```python
+bluesky.fetch(
+    "app.bsky.graph.getRelationships", params={"actor": "bsky.app", "others": ["atproto.com"]}
+)
+bluesky.paginate("app.bsky.graph.getActorStarterPacks", params={"actor": "bsky.app"})
+bluesky.call("app.bsky.feed.getPostVersions", uri="at://...")
+```
+
+`operations()` lists what `call()` knows, from the description Bluesky
+publishes at <https://endpoints.bsky.app>. A method that Bluesky refuses
+without a session is sent again through the session when there are
+credentials, and goes that way from then on. A full URL is sent to the host it
+names, with the session's token only if that host is the account's service.
+
+## Limits
+
+- **Search without credentials stops after one page.** Bluesky answers the
+  first page of a post search anonymously, 100 posts at most, and refuses the
+  next. The query then raises `AuthenticationError` after the posts it did
+  get. With credentials the client logs in at that point and continues. Even
+  then Bluesky does not promise that a search can be followed to its last
+  result, so collect a long period one stretch at a time with `since` and
+  `until`.
+- **Replies are cut at about 200.** `replies()` and `thread()` read a post's
+  thread in one response, and Bluesky shortens that response for busy posts
+  without saying so: 197 direct replies came back for a post with 931, and 95
+  for one with 96. Compare with the post's `replyCount`. A reply that was
+  deleted or is blocked appears as a stub with a `uri` and no `post`, and
+  steps chained after `replies()`, such as `.replies()` or `.likes()`, pass
+  over it.
+- **Other lists come 100 to a page**: likes, reposts, quotes, followers,
+  follows, feeds and list members. A page can be short or empty before the
+  end; the client goes on until Bluesky stops handing out a cursor.
+- **Rate limits.** The account's service allows 3,000 requests in five
+  minutes and says so in its response headers, which the client reads and
+  waits on. The public servers send no such headers; Bluesky calls their
+  limits generous. The main one caches each answer for about 30 seconds, so
+  a count can lag by that much.
+- **About ten logins a day** per account, seen in Bluesky's response headers
+  in December 2026 (its documentation says more). Running out raises
+  `QuotaExceededError`; public data stays readable meanwhile.
+- Posts can be edited. An edited post has `editedAt`.
+- A profile, post, feed or list that does not exist raises `NotFoundError`
+  for a single lookup and is left out of `profiles()` and `posts()`.
+
+## Reference
+
+```{eval-rst}
+.. autoclass:: socialreaper.platforms.bluesky.Bluesky
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.bluesky.Profiles
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.bluesky.Posts
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.bluesky.Feeds
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.bluesky.Lists
+   :members:
+   :member-order: bysource
+```

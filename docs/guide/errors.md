@@ -1,0 +1,154 @@
+# Errors, retries and rate limits
+
+## What the client handles for you
+
+Before raising anything, a client:
+
+- **retries** network failures and 5xx responses, waiting about 1, 2, 4 and 8
+  seconds between attempts;
+- **paces itself** using the rate-limit information the platform sends, and
+  waits before a request that would be throttled;
+- **sits out throttling**: when the platform answers "too many requests", it
+  waits as long as the platform says and tries again;
+- **renews** credentials that expire, where the platform issues short-lived
+  tokens. When the service that issues them is down or busy, that request
+  is retried like any other.
+
+All of this is logged under the `socialreaper` logger: waits and retries at
+`INFO`, and every request at `DEBUG`. To see it:
+
+```python
+import logging
+
+logging.basicConfig()
+logging.getLogger("socialreaper").setLevel(logging.INFO)
+```
+
+Setting the level of the `socialreaper` logger alone keeps out the HTTP
+library's own log, which lists every URL. socialreaper's log never contains
+credentials. It also hides keys in the URLs the HTTP library logs, but other
+libraries' logs are out of its reach.
+
+For a progress display of your own, `client.stats` counts the requests and
+retries so far and says what the client is waiting for, and until when:
+
+```python
+from rich.progress import track
+
+for post in track(mastodon.hashtag("python").limit(1000), total=1000):
+    save(post)
+print(mastodon.stats.requests, "requests,", mastodon.stats.waited, "seconds waiting")
+```
+
+## Tuning it
+
+Every client accepts these keyword arguments:
+
+| Argument | Default | Meaning |
+| --- | --- | --- |
+| `retry` | `Retry()` | When to try a failed request again, and how long to wait first. See below. |
+| `max_wait` | 900 | Longest single wait, in seconds, that the client sits out when the API asks it to wait: throttling, a used-up rate-limit window, or a `Retry-After` on a server error. A longer wait raises the error instead. The spacing between requests (`min_interval`) does not count. `None` waits as long as it takes; `0` never waits for the API. |
+| `min_interval` | per platform | Least seconds between requests. |
+| `page_size` | none | Most items to ask for in one request. By default a request asks for as many as the endpoint allows, or as few as the limit needs. Lower it if an API answers that a request asks for too much data. |
+| `timeout` | 30 | Seconds to wait for each response. |
+| `user_agent` | `socialreaper/<version>` | The `User-Agent` header. |
+| `proxy` | none | A proxy URL for all requests. |
+
+```python
+from socialreaper import Retry
+
+twitch = Twitch.from_env(max_wait=None, retry=Retry(attempts=8, max_backoff=300))
+```
+
+## Retry policies
+
+A client asks its retry policy about every failed request: network failures,
+server errors, throttling, and anything else the API refused. The policy
+returns the seconds to wait before trying again, or `None` to give up and
+raise. {class}`~socialreaper.Retry` is the default policy, and its fields
+cover the usual choices:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `attempts` | 4 | Retries after a failure of a type in `on`. `0` never retries. |
+| `backoff` | 1 | Seconds before the first retry. |
+| `factor` | 2 | How much longer each wait is than the one before. `1` waits the same each time. |
+| `max_backoff` | 60 | Longest wait between retries. |
+| `jitter` | `True` | Wait a random amount between half and all of each wait, so that many clients do not retry in step. |
+| `throttles` | 4 | Times to wait out throttling on one request before raising `RateLimitError`. `0` raises at once. |
+| `on` | `(NetworkError, ServerError)` | The errors worth retrying. |
+
+A wait the API asks for with `Retry-After` is never cut short. When it is
+longer than `max_wait`, the error is raised instead, for a server error as
+for throttling. Exhausted quotas are never retried, since waiting does not
+refill them.
+
+Any function that takes the error and the number of times this request has
+failed (1 the first time) can be the policy instead:
+
+```python
+from socialreaper import NetworkError, ServerError
+
+
+def patient(error, attempt):
+    if isinstance(error, (NetworkError, ServerError)) and attempt <= 10:
+        return 30 * attempt
+    return None
+
+
+youtube = YouTube.from_env(retry=patient)
+```
+
+What happens when a retried request still fails is a separate choice, made
+on the query: by default the error stops it with a checkpoint to continue
+from (see [](resuming.md)), and {meth}`~socialreaper.Query.skip_errors` moves
+on to the next parent instead. See [](queries.md).
+
+## Exceptions
+
+Everything socialreaper raises derives from
+{class}`~socialreaper.SocialReaperError`. Failed requests raise
+{class}`~socialreaper.ApiError` or a subclass:
+
+| Exception | Meaning | Worth retrying later? |
+| --- | --- | --- |
+| {class}`~socialreaper.NetworkError` | No response: connection failure or timeout, after retries. | Yes |
+| {class}`~socialreaper.ServerError` | The API failed (5xx), after retries, or asked for a wait longer than `max_wait`. | Yes |
+| {class}`~socialreaper.RateLimitError` | Throttled, and the wait is longer than `max_wait`. `retry_after` says how long. | Yes, after `retry_after` |
+| {class}`~socialreaper.QuotaExceededError` | A daily or monthly quota or a spending cap is used up. A kind of `RateLimitError`. | When the quota resets |
+| {class}`~socialreaper.AuthenticationError` | Credentials are missing, wrong or expired. | No |
+| {class}`~socialreaper.ForbiddenError` | Credentials are fine but may not do this. | No |
+| {class}`~socialreaper.NotFoundError` | The thing asked for does not exist or is hidden. | No |
+| {class}`~socialreaper.BadRequestError` | The API rejected a parameter. | No |
+| {class}`~socialreaper.ResponseError` | The API answered with something unreadable. | Maybe |
+
+The last four of the "no" rows share the base class
+{class}`~socialreaper.FatalApiError`. Problems found before any request, such
+as a missing credential, raise {class}`~socialreaper.ConfigurationError`.
+
+An `ApiError` carries what you need to act on it:
+
+```python
+from socialreaper import ApiError, RateLimitError
+
+try:
+    items = query.collect()
+except RateLimitError as error:
+    print("try again in", error.retry_after, "seconds")
+except ApiError as error:
+    print(error.platform, error.status, error.code, error.message)
+    print(error.request.describe())  # the request, without credentials
+```
+
+Error messages, logs and `error.request` never contain the credentials the
+client adds. A credential you pass as a parameter yourself stays in
+`error.request` as you gave it, but messages and logs hide the values of
+parameters with names such as `access_token`, `key` and `input_token`.
+
+Credentials read from the environment or a `.env` file lose any whitespace
+around them, such as the line break at the end of a token read from a file.
+If the HTTP library still refuses to send one, the `NetworkError` says so
+without showing the value, and the request is not retried.
+
+An error raised while iterating a query also carries `error.checkpoint`, from
+which the query can continue. See [](resuming.md).

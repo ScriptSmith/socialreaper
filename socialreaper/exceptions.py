@@ -1,20 +1,138 @@
-from pprint import pformat
+"""Exceptions raised by socialreaper.
+
+Everything derives from :class:`SocialReaperError`. Failed API requests raise
+:class:`ApiError` or one of its subclasses, which say whether trying again
+could help:
+
+* :class:`NetworkError`, :class:`ServerError` and :class:`RateLimitError` are
+  temporary. The client has already retried or waited as far as its settings
+  allow before raising them.
+* :class:`FatalApiError` and its subclasses will fail again until something
+  changes: the credentials, the permissions, or the request itself.
+
+An error raised while iterating a query carries a ``checkpoint`` that
+:meth:`socialreaper.Query.resume` accepts, so a collection can continue from
+where it stopped.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .http import Request, Response
+
+__all__ = [
+    "ApiError",
+    "AuthenticationError",
+    "BadRequestError",
+    "ConfigurationError",
+    "FatalApiError",
+    "ForbiddenError",
+    "NetworkError",
+    "NotFoundError",
+    "QuotaExceededError",
+    "RateLimitError",
+    "ResponseError",
+    "ServerError",
+    "SocialReaperError",
+]
 
 
-class ApiError(Exception):
-    """The non-fatal failure of the api to fulfill a request"""
+class SocialReaperError(Exception):
+    """Base class for every error socialreaper raises."""
 
-    def __init__(self, error):
-        self.error = error
 
-    def __str__(self):
-        string = ""
-        if hasattr(self.error, 'request'):
-            string += pformat(vars(self.error.request))
-        if hasattr(self.error, 'response'):
-            string += pformat(vars(self.error.response))
-        return string
+class ConfigurationError(SocialReaperError, ValueError):
+    """Credentials or arguments are missing or invalid, found before any request."""
+
+
+class ApiError(SocialReaperError):
+    """An API request could not be fulfilled.
+
+    :ivar message: What went wrong, from the API where it said.
+    :ivar platform: Name of the platform client that raised the error.
+    :ivar request: The request that failed, without credentials.
+    :ivar response: The API's response, or ``None`` if there was none.
+    :ivar status: HTTP status code, or ``None`` if there was no response.
+    :ivar code: The platform's own error code or reason, if it gave one.
+    :ivar retry_after: Seconds until the API says to try again, if known.
+    :ivar checkpoint: Where the query had got to, when raised during iteration.
+    """
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        platform: str | None = None,
+        request: Request | None = None,
+        response: Response | None = None,
+        code: str | int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.message = message
+        self.platform = platform
+        self.request = request if request is not None else getattr(response, "request", None)
+        self.response = response
+        self.status: int | None = response.status if response is not None else None
+        self.code = code
+        self.retry_after = retry_after
+        self.checkpoint: dict[str, Any] | None = None
+
+    def __str__(self) -> str:
+        text = self.message or type(self).__name__
+        if self.platform:
+            text = f"{self.platform}: {text}"
+        details = []
+        if self.status is not None:
+            details.append(f"HTTP {self.status}")
+        if self.code is not None:
+            details.append(f"code {self.code}")
+        if self.retry_after is not None:
+            details.append(f"retry after {self.retry_after:.0f}s")
+        if details:
+            text += f" ({', '.join(details)})"
+        if self.request is not None:
+            text += f" [{self.request.describe()}]"
+        return text
+
+
+class NetworkError(ApiError):
+    """No response arrived: connection failures and timeouts, after retries."""
+
+
+class ServerError(ApiError):
+    """The API failed with a 5xx response, after retries."""
+
+
+class ResponseError(ApiError):
+    """The API answered with something that could not be understood."""
+
+
+class RateLimitError(ApiError):
+    """The API is throttling requests and the wait is longer than ``max_wait``."""
+
+
+class QuotaExceededError(RateLimitError):
+    """A daily or monthly quota, or a spending cap, is used up."""
 
 
 class FatalApiError(ApiError):
-    """The fatal failure of the api to fulfill a request"""
+    """The request will fail again if sent unchanged."""
+
+
+class AuthenticationError(FatalApiError):
+    """The credentials are missing, invalid or expired."""
+
+
+class ForbiddenError(FatalApiError):
+    """The credentials are valid but do not allow this request."""
+
+
+class NotFoundError(FatalApiError):
+    """The requested resource does not exist or is not visible."""
+
+
+class BadRequestError(FatalApiError):
+    """The API rejected the request's parameters."""

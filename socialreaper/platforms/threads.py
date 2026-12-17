@@ -1,0 +1,677 @@
+"""Threads, through Meta's Threads API.
+
+Needs a Meta app with the "Access the Threads API" use case (free; see
+https://developers.facebook.com/documentation/development/create-an-app) and a
+user access token from its OAuth flow. Without App Review, which is how a personal app runs, that token reads
+its owner's own data: profile, posts, replies, mentions, insights and the
+replies under those posts. Of other people's content it reads the profiles
+and posts of four Meta accounts (``meta``, ``threads``, ``instagram`` and
+``facebook``), and keyword search covers the owner's posts only. Everyone
+else's public posts and profiles need an app that has passed App Review for
+the permission concerned.
+
+A token lasts 60 days and is not renewed automatically; see
+:meth:`Threads.refresh_token`.
+
+::
+
+    threads = Threads(access_token="...")
+    for reply in threads.me().threads(limit=20).conversation():
+        print(reply.get("username"), reply.get("text"))
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterable
+from datetime import UTC, date, datetime
+from typing import Any, ClassVar, Unpack
+from urllib.parse import urlsplit
+
+from ..auth import BearerAuth
+from ..client import Client, ClientOptions
+from ..exceptions import (
+    ApiError,
+    AuthenticationError,
+    BadRequestError,
+    ConfigurationError,
+    ForbiddenError,
+    NotFoundError,
+    QuotaExceededError,
+    RateLimitError,
+    ResponseError,
+    ServerError,
+)
+from ..http import Request, Response
+from ..query import Fixed, Item, Node, Page, Paged, Query
+from ..ratelimit import RateLimit
+from ..util import compact, listify
+
+__all__ = ["Threads"]
+
+When = datetime | date | str | int | None
+Fields = str | Iterable[str] | None
+
+#: Most items the API returns in one page.
+PAGE = 100
+
+_SHARED_FIELDS = (
+    "id",
+    "media_product_type",
+    "media_type",
+    "media_url",
+    "permalink",
+    "username",
+    "text",
+    "timestamp",
+    "shortcode",
+    "thumbnail_url",
+    "children",
+    "is_quote_post",
+    "quoted_post",
+    "reposted_post",
+    "gif_url",
+    "topic_tag",
+    "has_replies",
+)
+#: Fields asked for by default on lists of posts. The API returns only ``id`` unasked.
+POST_FIELDS = (*_SHARED_FIELDS, "alt_text", "link_attachment_url")
+#: Default fields for one post by id and for search results, which can be replies.
+THREAD_FIELDS = (*POST_FIELDS, "is_reply", "root_post", "replied_to")
+#: Default fields for the token owner's own replies.
+OWN_REPLY_FIELDS = (
+    *_SHARED_FIELDS,
+    "is_reply",
+    "root_post",
+    "replied_to",
+    "is_reply_owned_by_me",
+)
+#: Default fields for the replies under a post.
+REPLY_FIELDS = (*OWN_REPLY_FIELDS, "hide_status")
+#: Default fields for the token owner's profile.
+USER_FIELDS = (
+    "id",
+    "username",
+    "name",
+    "threads_profile_picture_url",
+    "threads_biography",
+    "is_verified",
+)
+#: Default metrics for a post's insights.
+POST_METRICS = ("views", "likes", "replies", "reposts", "quotes", "shares")
+#: Default metrics for the token owner's insights.
+USER_METRICS = ("views", "likes", "replies", "reposts", "quotes", "clicks", "followers_count")
+
+# Meta's Graph API error codes. The HTTP status says little: nearly every
+# failure is a 400, and a rejected token is a 401 or a 400 depending on how it
+# was sent.
+_AUTH_CODES = frozenset({102, 190})
+_FORBIDDEN_CODES = frozenset({3, 10, 368})
+_THROTTLE_CODES = frozenset({4, 17, 32, 341, 613})
+_TEMPORARY_CODES = frozenset({1, 2})
+
+#: Endpoints with a daily allowance of their own, per user and across apps.
+_QUOTA_PATHS = frozenset({"keyword_search", "profile_lookup", "profile_posts"})
+
+_HOSTS = frozenset({"graph.threads.com", "graph.threads.net"})
+
+#: A path that already names its version, as ``fetch("v1.0/me")`` may.
+_VERSIONED = re.compile(r"/?v\d+(\.\d+)?/")
+
+
+class _TokenAuth(BearerAuth):
+    """The user's token, sent to the Threads API only."""
+
+    def __init__(self, token: str, hosts: frozenset[str]) -> None:
+        super().__init__(token)
+        self.hosts = hosts
+
+    def needs(self, request: Request) -> bool:
+        # oEmbed is public, and works when the token has expired.
+        parts = urlsplit(request.url)
+        return parts.netloc.lower() in self.hosts and not parts.path.endswith("/oembed")
+
+    def apply(self, request: Request) -> Request:
+        if urlsplit(request.url).path.endswith("/refresh_access_token"):
+            # Documented with the token as a parameter, not as a header.
+            return request.with_params(access_token=self.value)
+        return super().apply(request)
+
+
+class _Query(Query[Item]):
+    _client: Threads
+
+
+class Users(_Query):
+    """Threads users. The API serves one: the user the token belongs to."""
+
+    def threads(
+        self,
+        *,
+        limit: int | None = None,
+        since: When = None,
+        until: When = None,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """The user's posts, newest first. Their replies are under :meth:`replies`.
+
+        :param limit: Most posts to return.
+        :param since: Only posts made at or after this time: a ``datetime``, a
+            ``date``, a ``YYYY-MM-DD`` string or Unix seconds. Threads opened
+            on 2023-07-05 and the API rejects anything earlier.
+        :param until: Only posts made before this time.
+        :param fields: Fields to ask for instead of :data:`POST_FIELDS`.
+        """
+        return self._posts("threads", limit, since, until, fields, POST_FIELDS, params)
+
+    def replies(
+        self,
+        *,
+        limit: int | None = None,
+        since: When = None,
+        until: When = None,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """The replies the user has written, newest first.
+
+        Needs the ``threads_read_replies`` permission. Takes the same
+        parameters as :meth:`threads`, with :data:`OWN_REPLY_FIELDS` as the
+        default ``fields``.
+        """
+        return self._posts("replies", limit, since, until, fields, OWN_REPLY_FIELDS, params)
+
+    def mentions(
+        self,
+        *,
+        limit: int | None = None,
+        since: When = None,
+        until: When = None,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """Public posts that mention the user.
+
+        Needs the ``threads_manage_mentions`` permission. Until the app has
+        passed App Review for it, only mentions made by the app's own testers
+        are returned. Takes the same parameters as :meth:`threads`.
+        """
+        return self._posts("mentions", limit, since, until, fields, POST_FIELDS, params)
+
+    def insights(
+        self,
+        *,
+        metrics: Fields = None,
+        since: When = None,
+        until: When = None,
+        breakdown: str | None = None,
+        **params: Any,
+    ) -> Query[Item]:
+        """The user's account metrics, one item per metric.
+
+        Needs the ``threads_manage_insights`` permission. The shape of an
+        item depends on the metric: ``values`` holds a daily series,
+        ``total_value`` one number and ``link_total_values`` clicks per link.
+
+        :param metrics: Metrics to ask for instead of :data:`USER_METRICS`.
+            ``follower_demographics`` has to be asked for on its own, with a
+            ``breakdown``, and needs 100 followers.
+        :param since: Start of the period. Without it the API covers
+            yesterday and today. Dates before 2024-04-13 are rejected.
+        :param until: End of the period.
+        :param breakdown: For ``follower_demographics``: ``country``,
+            ``city``, ``age`` or ``gender``.
+        """
+        client = self._client
+        options = compact(
+            {
+                "metric": _fields(metrics, USER_METRICS),
+                "since": _when(since),
+                "until": _when(until),
+                "breakdown": breakdown,
+            }
+        )
+        return self._each(
+            lambda user: Paged(
+                Request("GET", f"{self._key(user)}/threads_insights", {**options, **params}),
+                client._page,
+            ),
+            Query,
+        )
+
+    def _posts(
+        self,
+        edge: str,
+        limit: int | None,
+        since: When,
+        until: When,
+        fields: Fields,
+        default: tuple[str, ...],
+        params: dict[str, Any],
+    ) -> Posts:
+        client = self._client
+        options = {"since": _when(since), "until": _when(until), **params}
+        return self._each(
+            lambda user: client._list(f"{self._key(user)}/{edge}", limit, fields, default, options),
+            Posts,
+        )
+
+
+class Posts(_Query):
+    """Posts and replies. The API calls both media objects."""
+
+    def replies(
+        self,
+        *,
+        limit: int | None = None,
+        newest_first: bool = True,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """The direct replies to each post.
+
+        Needs the ``threads_read_replies`` permission. Replies to replies are
+        one level further down: chain ``.replies()`` again, or get every
+        level at once with :meth:`conversation`. A post that the API says has
+        no replies costs no request.
+
+        :param limit: Most replies per post.
+        :param newest_first: Newest first, as the API does by default, or oldest first.
+        :param fields: Fields to ask for instead of :data:`REPLY_FIELDS`.
+        """
+        return self._under("replies", limit, newest_first, fields, params)
+
+    def conversation(
+        self,
+        *,
+        limit: int | None = None,
+        newest_first: bool = True,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """Every reply under each post, at any depth, as one flat list.
+
+        Meant for top-level posts. ``replied_to`` on each reply names its
+        parent and ``root_post`` the post at the top. Takes the same
+        parameters as :meth:`replies`.
+        """
+        return self._under("conversation", limit, newest_first, fields, params)
+
+    def insights(self, *, metrics: Fields = None, **params: Any) -> Query[Item]:
+        """Each post's metrics, one item per metric. Only for the token owner's posts.
+
+        Needs the ``threads_manage_insights`` permission. A repost has none.
+
+        :param metrics: Metrics to ask for instead of :data:`POST_METRICS`.
+        """
+        client = self._client
+        options = {"metric": _fields(metrics, POST_METRICS), **params}
+        return self._each(
+            lambda post: Paged(
+                Request("GET", f"{self._key(post)}/insights", options), client._page
+            ),
+            Query,
+        )
+
+    def _under(
+        self,
+        edge: str,
+        limit: int | None,
+        newest_first: bool,
+        fields: Fields,
+        params: dict[str, Any],
+    ) -> Posts:
+        client = self._client
+        options = {"reverse": newest_first, **params}
+
+        def child(post: Item) -> Node[Item]:
+            if post.get("has_replies") is False:
+                return Fixed([])
+            return client._list(f"{self._key(post)}/{edge}", limit, fields, REPLY_FIELDS, options)
+
+        return self._each(child, Posts)
+
+
+class Profiles(_Query):
+    """Public profiles, as profile lookup returns them. They have no ``id``."""
+
+    def _key(self, item: Item) -> Any:
+        return item.get("username")
+
+    def threads(
+        self,
+        *,
+        limit: int | None = None,
+        since: When = None,
+        until: When = None,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """Each profile's public posts, newest first.
+
+        Takes the same parameters as :meth:`Users.threads`.
+        """
+        client = self._client
+        options = {"since": _when(since), "until": _when(until), **params}
+        return self._each(
+            lambda profile: client._list(
+                "profile_posts",
+                limit,
+                fields,
+                POST_FIELDS,
+                {"username": self._key(profile), **options},
+            ),
+            Posts,
+        )
+
+
+def _fields(value: Fields, default: tuple[str, ...]) -> str:
+    return ",".join(listify(value) or default)
+
+
+def _when(value: When) -> str | int | None:
+    """A time as the API takes it: Unix seconds. Strings and numbers pass through."""
+    if value is None or isinstance(value, (str, int)):
+        return value
+    if not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return int(value.timestamp())
+
+
+def _regain(response: Response) -> float | None:
+    """Seconds until calls are accepted again, when a usage header says.
+
+    Meta's ``X-Business-Use-Case-Usage`` header is JSON: lists of usage
+    records keyed by an id, each with ``estimated_time_to_regain_access`` in
+    minutes, which is zero unless the caller is being throttled.
+    """
+    try:
+        usage = json.loads(response.headers.get("x-business-use-case-usage") or "")
+    except ValueError:
+        return None
+    minutes = 0.0
+    for records in usage.values() if isinstance(usage, dict) else ():
+        for record in records if isinstance(records, list) else ():
+            value = record.get("estimated_time_to_regain_access") if isinstance(record, dict) else 0
+            if isinstance(value, (int, float)):
+                minutes = max(minutes, float(value))
+    return minutes * 60 or None
+
+
+class Threads(Client):
+    """Client for the Threads API.
+
+    :param access_token: A Threads user access token. A long-lived one lasts
+        60 days; :meth:`refresh_token` extends it.
+    :param version: API version, which goes in the path after the host.
+    :param options: See :class:`~socialreaper.ClientOptions`. ``base_url`` is
+        the address without the version; Meta serves the same API at
+        ``https://graph.threads.net``.
+    """
+
+    name: ClassVar[str] = "threads"
+    title: ClassVar[str] = "Threads"
+    base_url: ClassVar[str] = "https://graph.threads.com"
+    env: ClassVar[tuple[str, ...]] = ("access_token",)
+
+    def __init__(
+        self,
+        access_token: str,
+        *,
+        version: str = "v1.0",
+        **options: Unpack[ClientOptions],
+    ) -> None:
+        if not access_token:
+            raise ConfigurationError("Threads needs an access_token")
+        host = urlsplit(options.get("base_url") or self.base_url).netloc.lower()
+        self._token = _TokenAuth(access_token, _HOSTS | {host})
+        super().__init__(self._token, **options)
+        self.version = version.strip("/")
+
+    # -- hooks ---------------------------------------------------------------
+
+    def _credential_hosts(self) -> set[str]:
+        return set(self._token.hosts)
+
+    def _prepare(self, request: Request) -> Request:
+        versioned = request.url.startswith(("http://", "https://")) or _VERSIONED.match(request.url)
+        if self.version and not versioned:
+            request = request.replace(url=f"{self.version}/{request.url.lstrip('/')}")
+        return super()._prepare(request)
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        if not isinstance(body, dict):
+            return Page(list(body) if isinstance(body, list) else [])
+        # Trending topics are the one list that is not under "data".
+        data = body.get("data", body.get("trends"))
+        if isinstance(data, list):
+            items: list[Item] = data
+        elif isinstance(data, dict):
+            items = [data]
+        else:
+            # One object, as lookups by id return it.
+            items = [body] if body else []
+        paging = body.get("paging")
+        cursors = paging.get("cursors") if isinstance(paging, dict) else None
+        after = cursors.get("after") if isinstance(cursors, dict) else None
+        # paging.next is not followed: it embeds the access token, and the
+        # documentation does not promise it. A cursor can come with the last
+        # page; the empty page after it ends the list.
+        if not after or not items:
+            return Page(items)
+        return Page(items, response.request.with_params(after=after))
+
+    def _rate_limit(self, response: Response) -> RateLimit | None:
+        wait = _regain(response)
+        return RateLimit(0, wait) if wait else None
+
+    def _error(self, response: Response) -> ApiError | None:
+        body = response.json_or_none()
+        error = body.get("error") if isinstance(body, dict) else None
+        if not isinstance(error, dict):
+            return super()._error(response)
+        code = error.get("code")
+        number = code if isinstance(code, int) else -1
+        message = str(error.get("message") or "")
+        cls: type[ApiError] | None = None
+        retry_after: float | None = None
+        if number in _AUTH_CODES:
+            cls = AuthenticationError
+        elif number in _FORBIDDEN_CODES or 200 <= number <= 299:
+            cls = ForbiddenError
+        elif number == 24 or (number == 100 and error.get("error_subcode") == 33):
+            cls = NotFoundError
+        elif number == 100:
+            cls = BadRequestError
+            if message and " " not in message:
+                # For a bad value the message is the parameter's name and nothing else.
+                message = f"invalid parameter: {message}"
+        elif number in _THROTTLE_CODES or 80000 <= number <= 80099:
+            retry_after = _regain(response)
+            endpoint = urlsplit(response.request.url).path.rsplit("/", 1)[-1]
+            # Search and profile lookups have daily allowances. Without a
+            # time to wait, a refusal there is taken to be the allowance.
+            exhausted = retry_after is None and endpoint in _QUOTA_PATHS
+            cls = QuotaExceededError if exhausted else RateLimitError
+        elif number in _TEMPORARY_CODES or error.get("is_transient") is True:
+            cls = ServerError
+        return self._fail(response, cls, message=message, code=code, retry_after=retry_after)
+
+    # -- building blocks -----------------------------------------------------
+
+    def _list(
+        self,
+        path: str,
+        limit: int | None,
+        fields: Fields,
+        default: tuple[str, ...],
+        params: dict[str, Any],
+    ) -> Node[Item]:
+        """A node for a list endpoint. ``params`` win over the fields and page size."""
+        query = {"fields": _fields(fields, default), "limit": self._page_size(limit, PAGE)}
+        return Paged(Request("GET", path, {**query, **params}), self._page, limit)
+
+    # -- starting points -----------------------------------------------------
+
+    def me(self, *, fields: Fields = None, **params: Any) -> Users:
+        """The user the token belongs to.
+
+        The API does not serve any other user this way; for a public profile
+        see :meth:`profile`. Edges such as ``.threads()`` skip the profile
+        request.
+
+        :param fields: Fields to ask for instead of :data:`USER_FIELDS`.
+        """
+        request = Request("GET", "me", {"fields": _fields(fields, USER_FIELDS), **params})
+        query = Users(self, Paged(request, self._page))
+        query._known = Fixed([{"id": "me"}])
+        return query
+
+    def thread(self, id: str | int, *, fields: Fields = None, **params: Any) -> Posts:
+        """One post or reply, by its numeric media id.
+
+        The id is the ``id`` field of a post from this API. The API has no
+        lookup by URL or by the shortcode in a post's address. Without App
+        Review only posts made by the app's own testers can be fetched.
+
+        :param fields: Fields to ask for instead of :data:`THREAD_FIELDS`.
+        :raises NotFoundError: When iterated, if there is no such post or the
+            token may not see it. The API does not tell the two apart.
+        """
+        media_id = str(id)
+        if not media_id.isdigit():
+            raise ConfigurationError(
+                f"{id!r} is not a media id: the Threads API takes the numeric id of a post, "
+                "not its URL or shortcode"
+            )
+        request = Request("GET", media_id, {"fields": _fields(fields, THREAD_FIELDS), **params})
+        query = Posts(self, Paged(request, self._page))
+        query._known = Fixed([{"id": media_id}])
+        return query
+
+    def search(
+        self,
+        query: str,
+        *,
+        type: str = "top",
+        mode: str = "keyword",
+        media_type: str | None = None,
+        author: str | None = None,
+        since: When = None,
+        until: When = None,
+        limit: int | None = None,
+        fields: Fields = None,
+        **params: Any,
+    ) -> Posts:
+        """Public posts that match a keyword or carry a topic tag.
+
+        Needs the ``threads_keyword_search`` permission. Until the app has
+        passed App Review for it, the search covers the token owner's own
+        posts only. A user gets 2,200 searches in any 24 hours, across all
+        apps; a search without results is free. Words that Threads considers
+        sensitive return nothing.
+
+        :param query: The keyword, or the topic tag when ``mode`` is ``tag``.
+        :param type: ``top`` for the most popular posts or ``recent`` for the newest.
+        :param mode: ``keyword`` or ``tag``.
+        :param media_type: Only ``text``, ``image`` or ``video`` posts.
+        :param author: Only posts by this username.
+        :param since: Only posts made at or after this time. See :meth:`Users.threads`.
+        :param until: Only posts made before this time.
+        :param limit: Most posts to return.
+        :param fields: Fields to ask for instead of :data:`THREAD_FIELDS`.
+        """
+        filters = {
+            "q": query,
+            "search_type": type.upper(),
+            "search_mode": mode.upper(),
+            "media_type": media_type.upper() if media_type else None,
+            "author_username": author.lstrip("@") if author else None,
+            "since": _when(since),
+            "until": _when(until),
+        }
+        node = self._list("keyword_search", limit, fields, THREAD_FIELDS, {**filters, **params})
+        return Posts(self, node)
+
+    def profile(self, username: str, **params: Any) -> Profiles:
+        """One public profile, by exact username, with its follower count.
+
+        Needs the ``threads_profile_discovery`` permission. Until the app has
+        passed App Review for it, only ``meta``, ``threads``, ``instagram``
+        and ``facebook`` can be looked up. After that, any public profile
+        with at least 100 followers. A user gets 1,000 lookups in any 24
+        hours, counting the requests of ``.threads()``, which skips the
+        profile request itself.
+
+        :raises NotFoundError: When iterated, if the API returns no profile.
+        """
+        name = username.lstrip("@")
+
+        def parse(response: Response) -> Page[Item]:
+            body = response.json()
+            if not isinstance(body, dict) or not body:
+                raise self._fail(response, NotFoundError, message="no such profile")
+            return Page([body])
+
+        request = Request("GET", "profile_lookup", {"username": name, **params})
+        profiles = Profiles(self, Paged(request, parse))
+        profiles._known = Fixed([{"username": name}])
+        return profiles
+
+    def oembed(
+        self,
+        url: str,
+        *,
+        max_width: int | None = None,
+        theme: str | None = None,
+        **params: Any,
+    ) -> Query[Item]:
+        """The embed code for a public post or profile, as one item.
+
+        Sent without the access token, which this endpoint does not need.
+        Meta allows 1,000 of these an hour, and its terms allow the result to
+        be used for showing the embed and for nothing else.
+
+        :param url: The address of the post or profile on threads.com.
+        :param max_width: Width of the embed in pixels, from 320 to 658.
+        :param theme: ``light``, ``dark`` or ``auto``.
+        :raises NotFoundError: When iterated, if there is nothing public at the address.
+        """
+        options = {"url": url, "maxwidth": max_width, "theme": theme, **params}
+        return Query(self, Paged(Request("GET", "oembed", options), self._page))
+
+    # -- the token -----------------------------------------------------------
+
+    def refresh_token(self) -> Item:
+        """Trade the long-lived token for one that lasts another 60 days.
+
+        The token has to be at least a day old and not yet expired. Returns
+        the API's answer, whose ``access_token`` is the token to store in
+        place of the old one and whose ``expires_in`` is its life in seconds.
+        This client uses the new token from then on. Nothing calls this for
+        you.
+        """
+        return self._refreshed(self.send(self._refresh_request()))
+
+    async def arefresh_token(self) -> Item:
+        """Asynchronous :meth:`refresh_token`."""
+        return self._refreshed(await self.asend(self._refresh_request()))
+
+    def _refresh_request(self) -> Request:
+        # No version in this path. The token is added by _TokenAuth.
+        return Request.get(f"{self._base_url}/refresh_access_token", grant_type="th_refresh_token")
+
+    def _refreshed(self, response: Response) -> Item:
+        body = response.json()
+        token = body.get("access_token") if isinstance(body, dict) else None
+        if not token:
+            raise self._fail(
+                response, ResponseError, message="the refresh answer has no access_token"
+            )
+        self._token.value = str(token)
+        return body

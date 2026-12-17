@@ -1,0 +1,127 @@
+[project]
+name = "socialreaper"
+version = "2.0.0a1"
+description = "Collect public data from social media platforms through their official APIs"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.txt"]
+authors = [{ name = "Adam Smith", email = "adam@adsm.dev" }]
+requires-python = ">=3.11"
+dependencies = ["httpx>=0.28,<1"]
+keywords = [
+    "social media",
+    "api client",
+    "data collection",
+    "research",
+    "scraping",
+    "cli",
+    "asyncio",
+    "bluesky",
+    "facebook",
+    "github",
+    "hacker news",
+    "kick",
+    "mastodon",
+    "pinterest",
+    "stack exchange",
+    "stack overflow",
+    "threads",
+    "tumblr",
+    "twitch",
+    "twitter",
+    "x",
+    "youtube",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Framework :: AsyncIO",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.optional-dependencies]
+cli = ["rich>=14"]
+yaml = ["pyyaml>=6"]
+
+[project.urls]
+Homepage = "https://github.com/ScriptSmith/socialreaper"
+Documentation = "https://socialreaper.readthedocs.io"
+Issues = "https://github.com/ScriptSmith/socialreaper/issues"
+Changelog = "https://github.com/ScriptSmith/socialreaper/blob/master/CHANGELOG.md"
+
+[project.scripts]
+socialreaper = "socialreaper.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.17", "ty>=1.4", "pyyaml>=6", "rich>=14"]
+docs = ["sphinx>=8", "furo", "myst-parser"]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev", "docs"]
+
+[tool.uv.build-backend]
+module-name = "socialreaper"
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers --strict-config"
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle
+    "W",
+    "F",    # pyflakes
+    "I",    # isort
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "C4",   # comprehensions
+    "SIM",  # simplify
+    "PT",   # pytest style
+    "PIE",
+    "RET",
+    "PERF",
+    "ASYNC",
+    "S",    # bandit
+    "T20",  # no print
+    "RUF",
+]
+ignore = [
+    "E501",    # line length is the formatter's job
+    "RET505",  # else after return is sometimes clearer
+    "SIM108",  # ternaries are not always clearer
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S106", "S107"]
+"socialreaper/platforms/**" = ["S105"]  # token endpoint URLs are not passwords
+"socialreaper/cli.py" = ["T20"]
+"docs/conf.py" = ["A001"]
+# Scripts that run programs in a sandbox and make up data from seeded random numbers.
+"docs/demo/**" = ["S108", "S311", "S603", "S606"]
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["socialreaper"]
