@@ -10,9 +10,11 @@ recorded on demand, with error bodies copied from the API.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, date, datetime
 
+import httpx
 import pytest
 
 from socialreaper import (
@@ -29,6 +31,7 @@ from socialreaper import (
 )
 from socialreaper.platforms.stackexchange import Answers, Questions, StackExchange, Users
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.transport import AsyncHttpxTransport, HttpxTransport
 
 # Stack Apps is the network's small site about the API itself. Questions 1 and
 # 7 are its FAQ, written by Stack Exchange staff.
@@ -505,6 +508,19 @@ def test_a_spent_quota_is_not_waited_out():
     assert sleeps(client) == []
 
 
+def test_a_short_stated_wait_is_throttling_even_after_the_quota_read_zero():
+    # The quota renews each day, and the last figure read may be from before that.
+    message = "too many requests from this IP, more requests available in 12 seconds"
+    client, _ = offline(
+        page({"question_id": 1}, more=True, quota_remaining=0),
+        error(502, "throttle_violation", message),
+        page({"question_id": 2}, quota_remaining=9999),
+    )
+    assert [q["question_id"] for q in client.questions()] == [1, 2]
+    assert sleeps(client) == [12.0]
+    assert client.quota_remaining == 9999
+
+
 def test_backoff_holds_back_the_same_method_only():
     client, _ = offline(
         page({"question_id": 1}, backoff=10),
@@ -554,17 +570,19 @@ def test_the_page_size_follows_the_limit():
 
 
 def test_the_page_size_follows_the_client():
-    client, transport = offline(page(), page(), page(), page(), page(), page(), page_size=30)
+    client, transport = offline(*[page() for _ in range(7)], page_size=30)
     client.questions().collect()
     client.questions(limit=10).collect()
     client.users().collect()
-    # Lookups by id ask for one page of exactly the ids given.
+    # Lookups by id ask for the ids a page at a time, each page exactly full.
     client.questions(range(50)).collect()
     client.page_size = 500
     client.questions().collect()
     client.questions(limit=250).collect()
     sizes = [request.params["pagesize"] for request in transport.requests]
-    assert sizes == ["30", "10", "30", "50", "100", "100"]
+    assert sizes == ["30", "10", "30", "30", "20", "100", "100"]
+    counts = [len(path.split("/")[1].split(";")) for path in paths(transport)[3:5]]
+    assert counts == [30, 20]
 
 
 def test_lookups_are_split_into_requests_of_100():
@@ -662,6 +680,29 @@ def test_the_filter_can_be_set_on_the_client_or_the_call():
     client, transport = offline(page(), filter=None)
     client.questions().collect()
     assert "filter" not in transport.requests[0].params
+
+
+def test_a_query_string_in_a_path_is_sent_with_the_site_filter_and_key(mode):
+    sent: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(200, json={"items": [{"question_id": 1}], "has_more": False})
+
+    mock = httpx.MockTransport(handle)
+    if mode == "sync":
+        transport = HttpxTransport(httpx.Client(transport=mock))
+    else:
+        transport = AsyncHttpxTransport(httpx.AsyncClient(transport=mock))
+    client = StackExchange("the-key", transport=transport, min_interval=0)
+    instant(client)
+    if mode == "sync":
+        client.fetch("questions?tagged=python&sort=votes")
+    else:
+        asyncio.run(client.afetch("questions?tagged=python&sort=votes"))
+    assert sent == [
+        f"{API}questions?tagged=python&sort=votes&filter=withbody&site=stackoverflow&key=the-key"
+    ]
 
 
 def test_raw_calls_get_the_site_only_where_the_method_takes_one():

@@ -27,6 +27,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Unpack
 from urllib.parse import parse_qs, urlsplit
@@ -44,7 +45,7 @@ from ..exceptions import (
     RateLimitError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Nested, Node, Page, Paged, Query
+from ..query import DONE, Concat, Emit, Fixed, Flow, Item, Nested, Node, Page, Paged, Query, State
 from ..util import chunks, compact, listify, rfc3339, unique
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
@@ -106,6 +107,52 @@ _ERRORS: dict[str, type[ApiError]] = {
 
 # search.list and videos:batchGetStats are counted against quotas of their own.
 _BUCKETS = {"search": "search", "videos:batchGetStats": "stats"}
+
+
+@dataclass(frozen=True)
+class _Replies(Paged[Item]):
+    """The replies to one thread: those the thread holds, when it holds them all, or the API's.
+
+    A thread with up to five replies holds them all, and gaining or losing
+    one between runs moves the thread from one source to the other, so each
+    continues from the other's checkpoints. A place among the held replies
+    is an index alone; a place in the API's pages names its request too, as
+    in :class:`Paged`. Held replies continue from the request a checkpoint
+    names. The API's pages start again from the first when a checkpoint
+    counted held replies, because the API does not say that the two lists
+    come in the same order.
+    """
+
+    #: The replies the thread holds, or ``None`` to ask the API for them.
+    held: tuple[Item, ...] | None = None
+
+    def flow(self, client: Client, state: State | None) -> Flow[Item]:
+        held = self.held
+        if held is not None and not held:
+            return
+        index = _held_index(state)
+        if held is None or (state is not None and index is None):
+            return (yield from super().flow(client, None if index is not None else state))
+        for position in range(index or 0, len(held)):
+            if self.limit is not None and position >= self.limit:
+                return {"index": position}
+            after = DONE if position + 1 >= len(held) else {"index": position + 1}
+            yield Emit(held[position], after)
+            if after is DONE:
+                return None
+            if self.limit is not None and position + 1 >= self.limit:
+                return after
+        return None
+
+
+def _held_index(state: State | None) -> int | None:
+    """Where a checkpoint stands among a thread's held replies, if that is what it records."""
+    if isinstance(state, dict) and state.keys() == {"index"}:
+        try:
+            return int(state["index"])
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 class _Query(Query[Item]):
@@ -353,21 +400,19 @@ class CommentThreads(_Query):
         def child(thread: Item) -> Node[Item]:
             total = (thread.get("snippet") or {}).get("totalReplyCount")
             inside = (thread.get("replies") or {}).get("comments") or []
+            held: tuple[Item, ...] | None = None
             if total == 0:
-                return Fixed([])
-            if reusable and len(inside) == total:
-                return Fixed(inside if limit is None else inside[:limit])
-            return client._list(
-                "comments",
-                limit,
-                COMMENT_PAGE,
-                {
-                    "part": "id,snippet",
-                    "parentId": self._key(thread),
-                    "textFormat": wanted,
-                    **params,
-                },
-            )
+                held = ()
+            elif reusable and len(inside) == total:
+                held = tuple(inside)
+            options = {
+                "part": "id,snippet",
+                "parentId": self._key(thread),
+                "textFormat": wanted,
+                **params,
+            }
+            options.setdefault("maxResults", client._page_size(limit, COMMENT_PAGE))
+            return _Replies(Request("GET", "comments", options), client._page, limit, held)
 
         return self._each(child, Query, skip=(ResourceNotFoundError,))
 

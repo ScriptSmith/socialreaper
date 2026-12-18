@@ -26,6 +26,7 @@ from the real API, for what cannot be recorded on demand.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
@@ -549,6 +550,18 @@ def test_an_app_secret_adds_its_proof():
     assert request.headers["Authorization"] == "Bearer the-token"
 
 
+def test_the_app_secret_can_come_from_the_environment():
+    transport = MockTransport([json_response({"id": "1"})])
+    environ = {
+        "SOCIALREAPER_FACEBOOK_ACCESS_TOKEN": "the-token",
+        "SOCIALREAPER_FACEBOOK_APP_SECRET": "the-secret",
+    }
+    Facebook.from_env(environ=environ, transport=transport).me().collect()
+    (request,) = transport.requests
+    proof = "f5b09c8acdb18571cae3e66edf0f48355330da5a725eb5361f27207a386398f0"
+    assert request.params == {"appsecret_proof": proof}
+
+
 def test_the_proof_is_of_the_token_that_is_sent():
     transport = MockTransport([json_response({"id": "1"})])
     client = Facebook("the-token\n", app_secret=" the-secret\n", transport=transport)
@@ -763,6 +776,64 @@ def test_time_based_pages_follow_the_link_without_its_token():
     assert following.headers["Authorization"] == "Bearer the-token"
 
 
+def nested_comments(post_id: str, token: str, proof: str) -> dict[str, Any]:
+    """What ``comments.summary(true)`` adds to a post: a list of its own, with a link."""
+    link = (
+        f"{GRAPH}/{post_id}/comments?access_token={token}&pretty=0&summary=true"
+        f"&appsecret_proof={proof}&limit=25&after=MjUZD"
+    )
+    return {
+        "data": [{"id": f"{post_id}_9", "message": "hi"}],
+        "paging": {"cursors": {"before": "MQZDZD", "after": "MjUZD"}, "next": link},
+        "summary": {"total_count": 40},
+    }
+
+
+def test_paging_links_inside_items_lose_the_token():
+    # The proof of "the-token" with "the-secret", as in test_an_app_secret_adds_its_proof.
+    proof = "f5b09c8acdb18571cae3e66edf0f48355330da5a725eb5361f27207a386398f0"
+    posts = {"data": [{"id": "1_1", "comments": nested_comments("1_1", "the-token", proof)}]}
+    one = {"id": "1", "posts": {"data": [{"id": "1_2"}], "paging": {"next": f"{GRAPH}/1/posts"}}}
+    one["posts"]["paging"]["previous"] = f"{GRAPH}/1/posts?access_token=the-token&before=x#top"
+    one["posts"]["data"][0]["comments"] = nested_comments("1_2", "the-token", proof)
+    client, _ = offline(
+        json_response(posts),
+        json_response(one),
+        json_response({"data": [one]}),
+        app_secret="the-secret",
+    )
+    found = [
+        *client.page("1").posts(fields=["id", "comments.summary(true)"]).collect(),
+        *client.page("1", fields="posts{comments.summary(true)}").collect(),
+        *client.paginate("me/accounts").collect(),
+    ]
+    text = json.dumps(found)
+    assert "the-token" not in text
+    assert proof not in text
+    assert found[0]["comments"]["paging"]["next"] == (
+        f"{GRAPH}/1_1/comments?pretty=0&summary=true&limit=25&after=MjUZD"
+    )
+    assert found[0]["comments"]["summary"] == {"total_count": 40}
+    assert found[1]["posts"]["paging"] == {
+        "next": f"{GRAPH}/1/posts",
+        "previous": f"{GRAPH}/1/posts?before=x#top",
+    }
+
+
+def test_fetch_leaves_the_token_out_of_paging_links():
+    link = f"{GRAPH}/1/posts?access_token=the-token&limit=2&after=QVFIUmx"
+    body = {
+        "data": [{"id": "1_1", "comments": nested_comments("1_1", "the-token", "proof")}],
+        "paging": {"cursors": {"after": "QVFIUmx"}, "next": link},
+    }
+    client, _ = offline(json_response(body), json_response(body))
+    answers = [client.fetch("1/posts"), asyncio.run(client.afetch("1/posts"))]
+    for answer in answers:
+        assert "the-token" not in json.dumps(answer)
+        assert answer["paging"]["next"] == f"{GRAPH}/1/posts?limit=2&after=QVFIUmx"
+        assert answer["data"][0]["comments"]["data"] == [{"id": "1_1_9", "message": "hi"}]
+
+
 def test_an_empty_page_with_a_link_is_not_the_end():
     # Items are filtered for privacy after the page is cut, so a page can be empty.
     more = {"cursors": {"after": "abc"}, "next": f"{GRAPH}/1_1/comments?after=abc"}
@@ -792,6 +863,33 @@ def test_the_cursor_limit_ends_a_list_without_failing(caplog):
     client, _ = offline(json_response(TOO_DEEP, 400))
     with pytest.raises(BadRequestError, match="After Cursor"):
         client.fetch("1_1/comments", params={"after": "abc"})
+
+
+def test_a_list_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path):
+    def answer(request):
+        start = int(request.params.get("after", 0))
+        end = start + int(request.params["limit"])
+        body: dict[str, Any] = {"data": [{"id": f"p{n}"} for n in range(start, end)]}
+        body["paging"] = {"cursors": {"after": str(end)}, "next": f"{GRAPH}/pages/search"}
+        return json_response(body)
+
+    transport = MockTransport(answer)
+    client = Facebook("the-token", transport=transport)
+    instant(client)
+    progress = tmp_path / "pages.json"
+
+    def run(limit: int) -> list[str]:
+        query = client.search_pages("news", limit=limit, access_token="a-made-up-token")
+        return [page["id"] for page in query.resumable(progress)]
+
+    assert run(2) == ["p0", "p1"]
+    assert "a-made-up-token" not in progress.read_text()
+    transport.requests.clear()
+    assert run(4) == ["p2", "p3"]
+    assert [request.params["after"] for request in transport.requests] == ["2"]
+    transport.requests.clear()
+    assert run(4) == []
+    assert transport.requests == []
 
 
 def test_insights_do_not_follow_their_links():
@@ -868,6 +966,24 @@ def test_comments_without_an_id_have_no_replies():
     assert len(transport.requests) == 1
 
 
+def test_a_comment_without_an_id_can_take_the_place_of_the_one_being_read():
+    more = {"cursors": {"after": "abc"}, "next": f"{GRAPH}/1_1_1/comments?after=abc"}
+    client, _ = offline(
+        json_response({"data": [{"id": "1_1_1"}]}),
+        json_response({"data": [{"id": "r1"}, {"id": "r2"}], "paging": more}),
+    )
+    iterator = iter(client.post("1_1").comments().replies())
+    assert next(iterator) == {"id": "r1"}
+    saved = iterator.checkpoint
+    comments = [{"message": "Hi"}, {"id": "1_1_1"}]
+    client, transport = offline(
+        json_response({"data": comments}), json_response({"data": [{"id": "r1"}, {"id": "r2"}]})
+    )
+    replies = client.post("1_1").comments().replies().resume(saved).collect()
+    assert replies == [{"id": "r1"}, {"id": "r2"}]
+    assert len(transport.requests) == 2
+
+
 def test_pictures_are_asked_for_as_json():
     data = {"height": 50, "is_silhouette": False, "url": "https://scontent.example/p.jpg"}
     client, transport = offline(json_response({"data": data}), json_response({"data": data}))
@@ -889,6 +1005,19 @@ def test_as_page_needs_the_api_to_return_a_token():
     page_client.me().collect()
     assert transport.requests[0].params == {"fields": "access_token"}
     assert transport.requests[1].headers["Authorization"] == "Bearer the-page-token"
+
+
+def test_ids_are_quoted_in_paths():
+    client, transport = offline(*[json_response({"data": [], "id": "1"}) for _ in range(4)])
+    typed = "a b/c?d=1#e"
+    client.page(typed).collect()
+    client.page(typed).posts().collect()
+    client.post(typed).insights("post_media_view").collect()
+    with pytest.raises(ForbiddenError):
+        client.as_page(typed)
+    paths = [request.url.removeprefix(GRAPH + "/") for request in transport.requests]
+    quoted = "a%20b%2Fc%3Fd%3D1%23e"
+    assert paths == [quoted, f"{quoted}/posts", f"{quoted}/insights", quoted]
 
 
 def test_query_types():

@@ -68,6 +68,14 @@ def test_scrubber_redacts_tokens_inside_next_page_urls():
     assert scrubbed["data"][0]["link"] == f"https://cdn.test/a.jpg?sig={REDACTED}&size=large"
 
 
+def test_scrubber_hides_every_credential_parameter_inside_links():
+    from socialreaper.http import CREDENTIAL_PARAMS
+
+    for name in sorted(CREDENTIAL_PARAMS):
+        link = f"https://graph.test/v1/me/posts?{name}=0123abcd4567ef&after=XYZ"
+        assert Scrubber().text(link) == link.replace("0123abcd4567ef", REDACTED), name
+
+
 def test_scrubber_redacts_token_responses():
     response = json_response({"access_token": "new-secret-token", "expires_in": 3600})
     assert Scrubber().response(response)["json"] == {"access_token": REDACTED, "expires_in": 3600}

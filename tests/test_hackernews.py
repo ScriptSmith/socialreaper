@@ -16,16 +16,19 @@ import asyncio
 from datetime import UTC, date, datetime
 from typing import Any
 
+import httpx
 import pytest
 
-from socialreaper import BadRequestError, ConfigurationError, NotFoundError, Request
+from socialreaper import BadRequestError, ConfigurationError, NotFoundError, Query, Request
 from socialreaper.platforms.hackernews import (
     SEARCH_INTERVAL,
     HackerNews,
     Items,
     Users,
+    _Walk,
 )
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.transport import HttpxTransport
 
 FIREBASE = "https://hacker-news.firebaseio.com/v0"
 SEARCH = "https://hn.algolia.com/api/v1"
@@ -529,6 +532,60 @@ def test_resuming_comments_repeats_only_the_parent():
     assert paths(transport)[before:] == ["item/1.json", "item/4.json", "item/3.json"]
 
 
+def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_path):
+    # comments() follows an item step, and an item already finished is not
+    # visited again, so the comments step runs here on its own.
+    story = {"id": 1, "type": "story", "time": 1, "kids": [2, 5]}
+    client, transport = routed(
+        {
+            "item/2.json": comment(2, kids=[3, 4]),
+            "item/3.json": comment(3),
+            "item/4.json": comment(4),
+            "item/5.json": comment(5, kids=[6]),
+            "item/6.json": comment(6),
+        }
+    )
+    progress = tmp_path / "comments.json"
+
+    def run(limit: int) -> list[int]:
+        return [c["id"] for c in Query(client, _Walk(story, limit)).resumable(progress)]
+
+    assert run(2) == [2, 3]
+    assert run(4) == [4, 5]
+    assert paths(transport) == ["item/2.json", "item/3.json", "item/4.json", "item/5.json"]
+    transport.requests.clear()
+    assert run(4) == []
+    assert transport.requests == []
+
+
+def test_a_checkpoint_of_another_query_is_refused():
+    other = {"parent": None, "child": {"request": {"method": "GET", "url": "item/2.json"}}}
+    client, _ = routed({"item/1.json": json_response({"id": 1, "type": "story", "time": 1})})
+    with pytest.raises(ConfigurationError, match="a comments step cannot continue"):
+        client.item(1).comments().resume(other).collect()
+    client, _ = offline()
+    with pytest.raises(ConfigurationError, match="a date-sorted search step cannot continue"):
+        client.search("x", sort="date").resume({"skip": 3}).collect()
+
+
+def test_a_query_string_in_a_path_goes_to_the_right_api_and_stays():
+    sent: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        return httpx.Response(200, json={"id": 8863, "hits": []})
+
+    transport = HttpxTransport(httpx.Client(transport=httpx.MockTransport(handle)))
+    client = HackerNews(transport=transport, search_interval=0)
+    instant(client)
+    client.fetch("item/8863?print=pretty")
+    client.fetch("search?query=rust&tags=story", params={"page": 2})
+    assert sent == [
+        f"{FIREBASE}/item/8863.json?print=pretty",
+        f"{SEARCH}/search?query=rust&tags=story&page=2",
+    ]
+
+
 def test_comments_of_search_results_start_from_the_official_api():
     client, transport = routed(
         {
@@ -678,6 +735,37 @@ def test_a_search_by_date_gives_each_hit_once_across_the_cap_with_small_pages():
         taken = [next(iterator)["objectID"] for _ in range(count)]
         rest = [hit["objectID"] for hit in query.resume(iterator.checkpoint)]
         assert taken + rest == everything, count
+
+
+def test_a_search_by_date_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path):
+    found = hits(20, 2_000_000)
+
+    def answer(request: Request):
+        size = int(request.params["hitsPerPage"])
+        page = int(request.params.get("page", 0))
+        return results(
+            found[page * size : (page + 1) * size], page=page, size=size, total=len(found)
+        )
+
+    transport = MockTransport(answer)
+    client = HackerNews(transport=transport, search_interval=0)
+    instant(client)
+    progress = tmp_path / "search.json"
+
+    def run(limit: int) -> list[str]:
+        query = client.search("rust", sort="date", limit=limit, api_key="a-made-up-key")
+        return [hit["objectID"] for hit in query.resumable(progress)]
+
+    assert run(4) == ["0", "1", "2", "3"]
+    assert "a-made-up-key" not in progress.read_text()
+    transport.requests.clear()
+    assert run(8) == ["4", "5", "6", "7"]
+    (sent,) = transport.requests
+    assert sent.params["page"] == "1"
+    assert sent.params["api_key"] == "a-made-up-key"
+    transport.requests.clear()
+    assert run(8) == []
+    assert transport.requests == []
 
 
 def test_query_types():

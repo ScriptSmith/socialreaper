@@ -126,6 +126,11 @@ tumblr.fetch("stats")["response"]["tumblelog_count"]
 tumblr.paginate("blog/staff/posts", params={"tag": "tumblr tuesday", "npf": True}, limit=40)
 ```
 
+`paginate()` finds the list in an answer under the names Tumblr's
+documentation uses, such as `posts`, `liked_posts`, `notes`, `users` and
+`blogs`. An answer with none of them is one item: the `blog` it holds, if it
+holds one, or else the whole answer.
+
 ### Coming from socialreaper 1.x
 
 | 1.x | 2.0 |

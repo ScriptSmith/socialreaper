@@ -27,7 +27,22 @@ from urllib.parse import quote, urlsplit
 from ..client import Client, ClientOptions
 from ..exceptions import ApiError, ConfigurationError, NotFoundError, RateLimitError
 from ..http import Request, Response
-from ..query import DONE, Concat, Emit, Fixed, Item, Limited, Nested, Node, Page, Paged, Query
+from ..query import (
+    DONE,
+    Concat,
+    Emit,
+    Fixed,
+    Item,
+    Limited,
+    Nested,
+    Node,
+    Page,
+    Paged,
+    Query,
+    _fits,
+    _restored,
+    _saved,
+)
 from ..util import listify, unique
 
 if TYPE_CHECKING:
@@ -56,6 +71,10 @@ BATCH = 100
 _SEARCH_PATHS = frozenset({"search", "search_by_date", "items", "users"})
 _TITLE = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _WINDOW = re.compile(r"created_at_i<=\d+")
+
+# The keys in the checkpoints of the two nodes below.
+_WALK = frozenset({"stack", "count"})
+_BY_DATE = frozenset({"request", "index", "count", "second", "given"})
 
 
 class _Query(Query[Item]):
@@ -169,8 +188,11 @@ class _Walk(Node[Item]):
         return Request("GET", f"item/{_segment(id)}.json", self.params)
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        if (state and state.get("done")) or (self.limit is not None and self.limit <= 0):
-            return
+        state = _fits(state, "comments", _WALK, "stack")
+        if state and state.get("done"):
+            return None
+        if self.limit is not None and self.limit <= 0:
+            return state
         if state:
             stack = list(state["stack"])
             count = int(state.get("count", 0))
@@ -184,6 +206,8 @@ class _Walk(Node[Item]):
                 kids = body.get("kids") if isinstance(body, dict) else None
             stack = list(reversed(kids or []))
             count = 0
+        if self.limit is not None and count >= self.limit:
+            return {"stack": stack, "count": count} if stack else None
         while stack:
             response = yield from client._exchange(self._request(stack.pop()))
             item = response.json()
@@ -192,10 +216,13 @@ class _Walk(Node[Item]):
             if not self.direct:
                 stack.extend(reversed(item.get("kids") or []))
             count += 1
-            if not stack or (self.limit is not None and count >= self.limit):
-                yield Emit(item, DONE)
-                return
-            yield Emit(item, {"stack": list(stack), "count": count})
+            after: State = {"stack": list(stack), "count": count} if stack else DONE
+            yield Emit(item, after)
+            if after is DONE:
+                return None
+            if self.limit is not None and count >= self.limit:
+                return after
+        return None
 
 
 @dataclass(frozen=True)
@@ -212,17 +239,20 @@ class _ByDate(Node[Item]):
     limit: int | None = None
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        if (state and state.get("done")) or (self.limit is not None and self.limit <= 0):
-            return
+        state = _fits(state, "date-sorted search", _BY_DATE, "request")
+        if state and state.get("done"):
+            return None
         request: Request | None = self.request
         index = count = 0
         second: Any = None
         given: list[Any] = []
         if state:
-            request = Request.from_dict(state["request"])
+            request = _restored(state["request"], self.request)
             index = int(state.get("index", 0))
             count = int(state.get("count", 0))
             second, given = state.get("second"), list(state.get("given") or [])
+        if self.limit is not None and count >= self.limit:
+            return state or {"request": _saved(self.request), "index": 0, "count": 0}
         while request is not None:
             response = yield from client._exchange(request)
             page = client._page(response)
@@ -237,26 +267,26 @@ class _ByDate(Node[Item]):
                 else:
                     second, given = when, [key]
                 count += 1
-                if self.limit is not None and count >= self.limit:
-                    yield Emit(hit, DONE)
-                    return
+                where: Request | None = None
                 if position + 1 < len(page.items):
                     where, start = request, position + 1
                 elif following is not None:
                     where, start = following, 0
-                else:
-                    yield Emit(hit, DONE)
-                    continue
-                after: State = {
-                    "request": where.to_dict(),
-                    "index": start,
-                    "count": count,
-                    "second": second,
-                    "given": list(given),
-                }
+                after: State = DONE
+                if where is not None:
+                    after = {
+                        "request": _saved(where),
+                        "index": start,
+                        "count": count,
+                        "second": second,
+                        "given": list(given),
+                    }
                 yield Emit(hit, after)
+                if self.limit is not None and count >= self.limit:
+                    return None if after is DONE else after
             index = 0
             request = following
+        return None
 
 
 def _official(item: Any) -> bool:

@@ -238,6 +238,16 @@ def test_a_supplied_access_token_loses_the_whitespace_around_it():
     assert transport.requests[0].headers["Client-Id"] == "the-client-id"
 
 
+@pytest.mark.parametrize(
+    ("client_id", "token"), [("the-client-id…", "user-token"), ("the-client-id", "user-tøken")]
+)
+def test_a_supplied_access_token_outside_ascii_is_refused_at_once(client_id, token):
+    with pytest.raises(ConfigurationError, match="outside ASCII") as caught:
+        Twitch(client_id, access_token=token)
+    assert client_id not in str(caught.value)
+    assert token not in str(caught.value)
+
+
 def test_credentials_are_required():
     with pytest.raises(ConfigurationError):
         Twitch("the-client-id")
@@ -388,6 +398,21 @@ def test_edges_use_the_right_ids():
     client, transport = offline(TOKEN, json_response({"data": [{"id": "c1", "game_id": "0"}]}))
     assert client.clip("c1").games().collect() == []
     assert len(transport.requests) == 2
+
+
+@pytest.mark.parametrize("edge", ["streams", "channels", "teams", "emotes"])
+def test_limit_on_an_edge_without_one_is_sent_to_the_api(edge):
+    client, transport = offline(TOKEN, json_response({"data": []}))
+    with pytest.warns(UserWarning, match="limit=5 is sent to the API"):
+        query = getattr(client.user(id="1"), edge)(limit=5)
+    assert query.collect() == []
+    assert transport.requests[1].params["limit"] == "5"
+
+
+def test_parameters_named_like_the_edges_own_are_sent_as_given():
+    client, transport = offline(TOKEN, json_response({"data": []}))
+    client.user(id="1").teams(paged=True).collect()
+    assert transport.requests[1].params == {"broadcaster_id": "1", "paged": "true"}
 
 
 def test_team_members_are_looked_up_as_users():

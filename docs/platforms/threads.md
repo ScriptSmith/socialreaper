@@ -139,7 +139,9 @@ for metric in threads.thread("17890000000000001").insights():
 | profiles | `threads()` |
 
 `me()` and `profile(username)` skip their own request when only an edge is
-used, and so does `thread(id)`.
+used, and so does `thread(id)`. For that reason `with_parent()` on an edge of
+`me()` adds `"me"`, not the user's numeric id, which the API sends only when
+the user is looked up: `threads.me().first()["id"]`.
 
 The API returns only `id` unless fields are asked for, so each method asks
 for a default set: `POST_FIELDS` for lists of posts, `THREAD_FIELDS` for one
@@ -159,6 +161,8 @@ lower it.
 For anything else there are `threads.fetch(path)` and
 `threads.paginate(path)`, for example
 `threads.paginate("me/ghost_posts", params={"fields": "id,text,ghost_post_status"})`.
+Paging links in what they return lose the access token, which the API can
+put in them.
 
 ## Limits
 

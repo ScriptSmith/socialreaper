@@ -7,6 +7,7 @@ synchronous and the asynchronous drivers.
 
 from __future__ import annotations
 
+import bisect
 import threading
 from dataclasses import dataclass
 
@@ -35,15 +36,19 @@ class RateLimit:
 class RateLimiter:
     """Spaces requests out and holds them back while a window is exhausted.
 
-    ``min_interval`` is the least time between the start of two requests.
-    :meth:`space` sets a least time for the requests of one bucket on top of
-    that. Responses that report an empty window, and throttled responses,
-    block their bucket until the window resets.
+    ``min_interval`` is the least time between the starts of any two
+    requests, whatever their buckets. :meth:`space` sets a least time for the
+    requests of one bucket on top of that. Responses that report an empty
+    window, and throttled responses, block their bucket until the window
+    resets. Other buckets go on in the meantime, and leave room for the
+    requests that wait out the block.
     """
 
     def __init__(self, min_interval: float = 0.0) -> None:
         self.min_interval = max(0.0, min_interval)
-        self._next_slot = 0.0
+        # The starts that have been handed out, in order, back to the last
+        # one that a new request could still be too close to.
+        self._starts: list[float] = []
         self._intervals: dict[str, float] = {}
         self._next_in: dict[str, float] = {}
         self._blocked_until: dict[str, float] = {}
@@ -57,7 +62,7 @@ class RateLimiter:
     def delay(self, now: float, bucket: str = "") -> float:
         """Seconds a request in ``bucket`` would have to wait, without reserving a slot."""
         with self._lock:
-            return max(0.0, self._earliest(now, bucket) - now)
+            return max(0.0, self._start(now, bucket) - now)
 
     def blocked(self, now: float, bucket: str = "") -> float:
         """Seconds that responses said ``bucket`` must wait, leaving out the spacing."""
@@ -67,11 +72,11 @@ class RateLimiter:
     def acquire(self, now: float, bucket: str = "") -> float:
         """Reserve the next slot and return how many seconds to wait for it."""
         with self._lock:
-            start = self._earliest(now, bucket)
-            # Without a least interval, a slot pushed back by one bucket must
-            # not hold back the others.
+            start = self._start(now, bucket)
             if self.min_interval:
-                self._next_slot = start + self.min_interval
+                stale = bisect.bisect_right(self._starts, now - self.min_interval)
+                del self._starts[:stale]
+                bisect.insort(self._starts, start)
             interval = self._intervals.get(bucket)
             if interval:
                 self._next_in[bucket] = start + interval
@@ -101,5 +106,15 @@ class RateLimiter:
             blocked = max(blocked, self._blocked_until.get(bucket, 0.0))
         return blocked
 
-    def _earliest(self, now: float, bucket: str) -> float:
-        return max(now, self._next_slot, self._next_in.get(bucket, 0.0), self._blocked(bucket))
+    def _start(self, now: float, bucket: str) -> float:
+        """The earliest start for a request in ``bucket`` that keeps every interval."""
+        start = max(now, self._next_in.get(bucket, 0.0), self._blocked(bucket))
+        gap = self.min_interval
+        for taken in self._starts:
+            if taken <= start - gap:
+                continue
+            if taken >= start + gap:
+                break
+            # Too close to a start already handed out: try just after it.
+            start = taken + gap
+        return start

@@ -577,6 +577,24 @@ def test_the_next_page_is_built_from_the_cursor():
     assert third.params["after"] == "a2"
 
 
+def test_paging_links_lose_the_token():
+    link = f"{API}/me/threads?access_token=the-token&limit=2&after=QVFI"
+    nested = {"data": [{"id": "c1"}], "paging": {"cursors": {"after": "x"}, "next": link}}
+    body = {"data": [{"id": "1", "children": nested}], "paging": {"next": link}}
+    client, _ = offline(json_response(body), json_response(body), json_response(body))
+    answers = [
+        client.fetch("me/threads"),
+        asyncio.run(client.afetch("me/threads")),
+        {"data": client.me().threads().collect()},
+    ]
+    for answer in answers:
+        assert "the-token" not in json.dumps(answer)
+        assert (
+            answer["data"][0]["children"]["paging"]["next"]
+            == f"{API}/me/threads?limit=2&after=QVFI"
+        )
+
+
 def test_a_list_without_paging_ends():
     client, transport = offline(json_response({"data": [{"id": "1"}, {"id": "2"}]}))
     assert len(client.me().mentions().collect()) == 2
@@ -671,6 +689,25 @@ def test_posts_without_replies_cost_no_request():
     client, transport = offline(json_response(posts), json_response(page("r1")))
     assert client.me().threads().replies().collect() == [{"id": "r1"}]
     assert [r.url.removeprefix(API) for r in transport.requests] == ["/me/threads", "/2/replies"]
+
+
+def test_a_post_without_replies_can_take_the_place_of_the_one_being_read():
+    client, _ = offline(
+        json_response({"data": [{"id": "300", "has_replies": True}]}),
+        json_response(page("r0", "r1", after="p2")),
+    )
+    iterator = iter(client.me().threads().conversation())
+    assert next(iterator) == {"id": "r0"}
+    saved = iterator.checkpoint
+    # Before the next run the account publishes a post that nobody has answered yet.
+    posts = [{"id": "400", "has_replies": False}, {"id": "300", "has_replies": True}]
+    client, transport = offline(json_response({"data": posts}), json_response(page("r0", "r1")))
+    query = client.me().threads().conversation().resume(saved)
+    assert [reply["id"] for reply in query] == ["r0", "r1"]
+    assert [r.url.removeprefix(API) for r in transport.requests] == [
+        "/me/threads",
+        "/300/conversation",
+    ]
 
 
 def test_replies_of_replies_chain():

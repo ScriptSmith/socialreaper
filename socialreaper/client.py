@@ -109,8 +109,9 @@ class ClientOptions(TypedDict, total=False):
     :param retry: When to send a failed request again and how long to wait
         first: a :class:`~socialreaper.Retry`, or a function that takes the
         error and the number of failures so far and returns seconds or
-        ``None``. The default retries network failures and server errors four
-        times with exponential backoff.
+        ``None``. A function is asked about throttling too. The default
+        retries network failures and server errors four times with
+        exponential backoff, and waits out throttling four times.
     :param max_wait: Longest single wait, in seconds, that the client will sit
         out when the API throttles it. Longer waits raise
         :class:`~socialreaper.RateLimitError`. ``None`` waits as long as it takes.
@@ -155,7 +156,7 @@ class _Call(Node[Item]):
                 f"{operation.id} is a {operation.method} operation; socialreaper only reads"
             )
         request = client._operation_request(spec, operation, self.arguments)
-        yield from Paged(request, client._page, self.limit).flow(client, state)
+        return (yield from Paged(request, client._page, self.limit).flow(client, state))
 
 
 class Client:
@@ -598,8 +599,9 @@ class Client:
                 yield from self._pause(wait, "rate limit")
             log.debug("%s: %s", self.name, request.describe())
             error: ApiError | None
+            applied: list[tuple[str, ...]] = []
             try:
-                raw = yield from self._follow(prepared)
+                raw = yield from self._follow(prepared, applied=applied)
             except TransportError as exc:
                 hidden = self._without_secrets(exc)
                 error = NetworkError(str(hidden), platform=self.name or None, request=request)
@@ -627,12 +629,19 @@ class Client:
                     and not refreshed
                 ):
                     refreshed = True
-                    self._auth.invalidate()
+                    # Concurrent requests refused the same credentials renew
+                    # them once: credentials a neighbour fetched since this
+                    # request went out are not the ones the API refused.
+                    if not applied or applied[-1] == self._auth.secrets():
+                        self._auth.invalidate()
                     continue
 
             if isinstance(error, RateLimitError) and not isinstance(error, QuotaExceededError):
                 throttles += 1
-                if error.retry_after is None:
+                # A stated wait of next to nothing, such as Retry-After: 0 or a
+                # reset time that the local clock puts in the past, is taken
+                # once. After that the growing wait applies.
+                if error.retry_after is None or (throttles > 1 and error.retry_after < 1.0):
                     error.retry_after = min(300.0, 5.0 * 2 ** (throttles - 1))
                 pause = self.retry(error, throttles)
                 if pause is None:
@@ -657,7 +666,11 @@ class Client:
             self.stats.retries += 1
 
     def _follow(
-        self, request: Request, *, credentials: bool = True
+        self,
+        request: Request,
+        *,
+        credentials: bool = True,
+        applied: list[tuple[str, ...]] | None = None,
     ) -> Generator[Send | Sleep, Any, Response]:
         """Send a prepared request and follow its redirects. Returns the last response.
 
@@ -665,6 +678,9 @@ class Client:
         allows. Without ``credentials`` none are added, and nothing is
         counted in :attr:`stats`. As in browsers, a 303, and a 301 or 302
         after a POST, continue as a GET without a body.
+
+        :param applied: Gets the auth's :meth:`~socialreaper.auth.Auth.secrets`
+            as they were each time credentials were added.
         """
         for _ in range(MAX_REDIRECTS + 1):
             outgoing = request
@@ -672,6 +688,8 @@ class Client:
                 if self._auth.needs(request) and self._credentials_for(request):
                     yield from self._ensure_credentials()
                     outgoing = self._auth.apply(request)
+                    if applied is not None:
+                        applied.append(self._auth.secrets())
                 self.stats.requests += 1
             response: Response = yield Send(outgoing)
             following = _redirect(request, response)

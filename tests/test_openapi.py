@@ -228,6 +228,23 @@ def test_call_with_a_limit_and_resume():
     assert first + rest == ["p0", "p1", "p2", "p3"]
 
 
+def test_call_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path):
+    client, server, _ = described()
+    transport = client._transport
+    progress = tmp_path / "posts.json"
+
+    def run(limit: int) -> list[str]:
+        return [post["id"] for post in client.call("posts/list", limit=limit).resumable(progress)]
+
+    assert run(2) == ["p0", "p1"]
+    server.paths.clear()
+    assert run(4) == ["p2", "p3"]
+    assert server.paths == ["/posts"]
+    sent = len(transport.requests)
+    assert run(4) == []
+    assert len(transport.requests) == sent
+
+
 def test_call_takes_params_that_clash_with_its_own_keywords():
     client, _, _ = described()
     client._spec_source = {

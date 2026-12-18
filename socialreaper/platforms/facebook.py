@@ -34,11 +34,11 @@ import hmac
 import json
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, TypeVar, Unpack
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from ..auth import Auth, BearerAuth, clean_credential
 from ..client import Client, ClientOptions
@@ -56,6 +56,7 @@ from ..http import Request, Response
 from ..query import Fixed, Flow, Item, Node, Page, Paged, Query, State
 from ..ratelimit import RateLimit
 from ..util import listify
+from ._graph import SECRETS, without_tokens
 
 __all__ = ["Facebook"]
 
@@ -116,9 +117,10 @@ class _Listing(Paged[Item]):
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         try:
-            yield from super().flow(client, state)
+            return (yield from super().flow(client, state))
         except _CursorLimit as exc:
             log.warning("%s: the API pages no further into this list: %s", client.name, exc.message)
+            return None
 
 
 class Nodes(Query[Item]):
@@ -151,7 +153,7 @@ class Nodes(Query[Item]):
             if key is None:
                 # Comments read through Page Public Content Access come without an id.
                 return Fixed([])
-            return client._list(f"{key}/{name}", limit, options)
+            return client._list(f"{_segment(key)}/{name}", limit, options)
 
         return self._each(child, cls)
 
@@ -497,9 +499,16 @@ def _insights_of(
         **params,
     }
     return query._each(
-        lambda item: Paged(Request("GET", f"{query._key(item)}/insights", options), client._page),
+        lambda item: Paged(
+            Request("GET", f"{_segment(query._key(item))}/insights", options), client._page
+        ),
         Nodes,
     )
+
+
+def _segment(value: Any) -> str:
+    """An id as one segment of a path, so that what is typed cannot change the path."""
+    return quote(str(value), safe="")
 
 
 def _fields(fields: Fields) -> str | None:
@@ -554,7 +563,7 @@ class Facebook(Client):
     name: ClassVar[str] = "facebook"
     title: ClassVar[str] = "Facebook"
     base_url: ClassVar[str] = "https://graph.facebook.com"
-    env: ClassVar[tuple[str, ...]] = ("access_token",)
+    env: ClassVar[tuple[str, ...]] = ("access_token", "app_secret")
 
     def __init__(
         self,
@@ -575,6 +584,39 @@ class Facebook(Client):
         self._options = options
         self._other_versions: set[str] = set()
 
+    # -- generic calls -------------------------------------------------------
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        method: str = "GET",
+        json: Any = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Call any endpoint once and return its parsed JSON.
+
+        Paging links in the answer come without the access token and the
+        ``appsecret_proof``, which the API puts in them. See
+        :meth:`Client.fetch <socialreaper.Client.fetch>` for the parameters.
+        """
+        body = super().fetch(url, params=params, method=method, json=json, headers=headers)
+        return without_tokens(body)
+
+    async def afetch(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        method: str = "GET",
+        json: Any = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Asynchronous :meth:`fetch`."""
+        body = await super().afetch(url, params=params, method=method, json=json, headers=headers)
+        return without_tokens(body)
+
     # -- hooks ---------------------------------------------------------------
 
     def _prepare(self, request: Request) -> Request:
@@ -591,14 +633,14 @@ class Facebook(Client):
     def _page(self, response: Response) -> Page[Item]:
         body = response.json()
         if not isinstance(body, dict):
-            return Page(body if isinstance(body, list) else [])
+            return Page(without_tokens(body) if isinstance(body, list) else [])
         data = body.get("data")
         if isinstance(data, list):
-            return Page(data, self._next(response.request, body.get("paging")))
+            return Page(without_tokens(data), self._next(response.request, body.get("paging")))
         if isinstance(data, dict):
-            return Page([data])
+            return Page([without_tokens(data)])
         # A single object, not a list.
-        return Page([body])
+        return Page([without_tokens(body)])
 
     @staticmethod
     def _next(request: Request, paging: Any) -> Request | None:
@@ -617,7 +659,7 @@ class Facebook(Client):
         if after:
             return request.with_params(after=after)
         # Time-based paging has no cursor. Its URL repeats the access token.
-        return Request.from_url(str(paging["next"]), drop=["access_token", "appsecret_proof"])
+        return Request.from_url(str(paging["next"]), drop=SECRETS)
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
         hold = self._hold(response)
@@ -715,7 +757,7 @@ class Facebook(Client):
         id = str(id).strip("/")
         if not id or "://" in id:
             raise ConfigurationError("give an id or a username, not a URL")
-        request = Request("GET", id, {"fields": _fields(fields), **params})
+        request = Request("GET", _segment(id), {"fields": _fields(fields), **params})
         query = cls(self, Paged(request, self._page))
         query._known = Fixed([{"id": id}])
         return query
@@ -726,7 +768,8 @@ class Facebook(Client):
         """One Page, by id or by username (the name in its ``facebook.com`` address).
 
         Edges such as ``.posts()`` go straight to their own request without
-        fetching the Page first.
+        fetching the Page first, so ``with_parent()`` on them adds ``id`` as
+        it is given here.
 
         :param fields: Fields to return, such as ``about``, ``category``,
             ``fan_count``, ``followers_count``, ``link`` and ``website``.
@@ -854,7 +897,7 @@ class Facebook(Client):
 
     @staticmethod
     def _page_token(page_id: str) -> Request:
-        return Request.get(str(page_id), fields="access_token")
+        return Request.get(_segment(page_id), fields="access_token")
 
     def _page_client(self, response: Response) -> Facebook:
         token = response.json().get("access_token")

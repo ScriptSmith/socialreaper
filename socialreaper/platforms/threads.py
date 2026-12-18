@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Unpack
 from urllib.parse import urlsplit
@@ -47,6 +47,7 @@ from ..http import Request, Response
 from ..query import Fixed, Item, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import compact, listify
+from ._graph import without_tokens
 
 __all__ = ["Threads"]
 
@@ -432,6 +433,39 @@ class Threads(Client):
         super().__init__(self._token, **options)
         self.version = version.strip("/")
 
+    # -- generic calls -------------------------------------------------------
+
+    def fetch(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        method: str = "GET",
+        json: Any = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Call any endpoint once and return its parsed JSON.
+
+        Paging links in the answer come without the access token, which the
+        API can put in them. See :meth:`Client.fetch <socialreaper.Client.fetch>`
+        for the parameters.
+        """
+        body = super().fetch(url, params=params, method=method, json=json, headers=headers)
+        return without_tokens(body)
+
+    async def afetch(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        method: str = "GET",
+        json: Any = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Any:
+        """Asynchronous :meth:`fetch`."""
+        body = await super().afetch(url, params=params, method=method, json=json, headers=headers)
+        return without_tokens(body)
+
     # -- hooks ---------------------------------------------------------------
 
     def _credential_hosts(self) -> set[str]:
@@ -450,12 +484,12 @@ class Threads(Client):
         # Trending topics are the one list that is not under "data".
         data = body.get("data", body.get("trends"))
         if isinstance(data, list):
-            items: list[Item] = data
+            items: list[Item] = without_tokens(data)
         elif isinstance(data, dict):
-            items = [data]
+            items = [without_tokens(data)]
         else:
             # One object, as lookups by id return it.
-            items = [body] if body else []
+            items = [without_tokens(body)] if body else []
         paging = body.get("paging")
         cursors = paging.get("cursors") if isinstance(paging, dict) else None
         after = cursors.get("after") if isinstance(cursors, dict) else None
@@ -523,7 +557,7 @@ class Threads(Client):
 
         The API does not serve any other user this way; for a public profile
         see :meth:`profile`. Edges such as ``.threads()`` skip the profile
-        request.
+        request, so ``with_parent()`` on them adds ``"me"``, not the user's id.
 
         :param fields: Fields to ask for instead of :data:`USER_FIELDS`.
         """

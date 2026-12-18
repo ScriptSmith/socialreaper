@@ -684,15 +684,22 @@ def test_trends_page_by_the_offset_in_the_link():
 
 
 def test_the_directory_pages_by_an_offset_the_client_counts():
+    # A page can be shorter than asked and still not be the last: a server may
+    # allow less than Mastodon does, and Mastodon's own search filters a page
+    # after cutting it. Only an empty page ends the list.
     client, transport = offline(
         json_response([{"id": "1"}, {"id": "2"}]),
         json_response([{"id": "3"}]),
+        json_response([{"id": "4"}]),
+        json_response([]),
         page_size=2,
     )
-    assert [account["id"] for account in client.directory(order="new")] == ["1", "2", "3"]
+    assert [account["id"] for account in client.directory(order="new")] == ["1", "2", "3", "4"]
     assert [request.params for request in transport.requests] == [
         {"order": "new", "limit": "2"},
         {"order": "new", "limit": "2", "offset": "2"},
+        {"order": "new", "limit": "2", "offset": "3"},
+        {"order": "new", "limit": "2", "offset": "4"},
     ]
 
 
@@ -712,13 +719,14 @@ def test_search_is_one_page_without_a_token_and_paged_with_one():
     assert len(transport.requests) == 1
 
     client, transport = offline(
-        results("1", "2"), results("3"), page_size=2, access_token="user-token"
+        results("1", "2"), results("3"), results(), page_size=2, access_token="user-token"
     )
     found = client.search_accounts("mastodon", resolve=True)
     assert [account["id"] for account in found] == ["1", "2", "3"]
     assert [request.params for request in transport.requests] == [
         {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2"},
         {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2", "offset": "2"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2", "offset": "3"},
     ]
 
 

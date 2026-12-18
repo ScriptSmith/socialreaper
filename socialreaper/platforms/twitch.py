@@ -17,7 +17,7 @@ not covered here.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 from typing import Any, ClassVar, Unpack
 
@@ -46,8 +46,8 @@ class _TokenAuth(Auth):
     """A token the caller already has. Helix wants the client id next to it."""
 
     def __init__(self, client_id: str, token: str) -> None:
-        self.client_id = clean_credential(client_id, "client id")
-        self.token = clean_credential(token, "access token")
+        self.client_id = clean_credential(client_id, "client id", header=True)
+        self.token = clean_credential(token, "access token", header=True)
 
     def apply(self, request: Request) -> Request:
         return request.with_headers(
@@ -92,7 +92,7 @@ class Users(_Query):
         options = compact({"type": type, "sort": sort, "period": period, "language": language})
         return self._each(
             lambda user: client._list(
-                "videos", limit, user_id=self._key(user), **options, **params
+                "videos", limit, {"user_id": self._key(user), **options, **params}
             ),
             Videos,
         )
@@ -122,7 +122,7 @@ class Users(_Query):
         options = _clip_options(started_at, ended_at, featured)
         return self._each(
             lambda user: client._list(
-                "clips", limit, broadcaster_id=self._key(user), **options, **params
+                "clips", limit, {"broadcaster_id": self._key(user), **options, **params}
             ),
             Clips,
         )
@@ -132,7 +132,7 @@ class Users(_Query):
         client = self._client
         return self._each(
             lambda users: client._list(
-                "streams", None, user_id=unique(self._key(u) for u in users), **params
+                "streams", None, {"user_id": unique(self._key(u) for u in users), **params}
             ),
             Streams,
             batch=BATCH,
@@ -143,7 +143,9 @@ class Users(_Query):
         client = self._client
         return self._each(
             lambda users: client._list(
-                "channels", None, broadcaster_id=unique(self._key(u) for u in users), **params
+                "channels",
+                None,
+                {"broadcaster_id": unique(self._key(u) for u in users), **params},
             ),
             Query,
             batch=BATCH,
@@ -177,7 +179,7 @@ class Users(_Query):
         client = self._client
         return self._each(
             lambda user: client._list(
-                "teams/channel", None, paged=False, broadcaster_id=self._key(user), **params
+                "teams/channel", None, {"broadcaster_id": self._key(user), **params}, paged=False
             ),
             Teams,
         )
@@ -187,7 +189,7 @@ class Users(_Query):
         client = self._client
         return self._each(
             lambda user: client._list(
-                "chat/emotes", None, paged=False, broadcaster_id=self._key(user), **params
+                "chat/emotes", None, {"broadcaster_id": self._key(user), **params}, paged=False
             ),
             Query,
         )
@@ -208,7 +210,9 @@ class Games(_Query):
         client = self._client
         return self._each(
             lambda game: client._list(
-                "streams", limit, game_id=self._key(game), language=listify(language), **params
+                "streams",
+                limit,
+                {"game_id": self._key(game), "language": listify(language), **params},
             ),
             Streams,
         )
@@ -231,7 +235,7 @@ class Games(_Query):
         options = compact({"type": type, "sort": sort, "period": period, "language": language})
         return self._each(
             lambda game: client._list(
-                "videos", limit, game_id=self._key(game), **options, **params
+                "videos", limit, {"game_id": self._key(game), **options, **params}
             ),
             Videos,
         )
@@ -252,7 +256,9 @@ class Games(_Query):
         client = self._client
         options = _clip_options(started_at, ended_at, featured)
         return self._each(
-            lambda game: client._list("clips", limit, game_id=self._key(game), **options, **params),
+            lambda game: client._list(
+                "clips", limit, {"game_id": self._key(game), **options, **params}
+            ),
             Clips,
         )
 
@@ -442,12 +448,13 @@ class Twitch(Client):
     # -- building blocks -----------------------------------------------------
 
     def _list(
-        self, path: str, limit: int | None, *, paged: bool = True, **params: Any
+        self, path: str, limit: int | None, params: Mapping[str, Any], *, paged: bool = True
     ) -> Node[Item]:
         """A node for a list endpoint. ``paged=False`` for those that take no ``first``."""
+        query = dict(params)
         if paged:
-            params.setdefault("first", self._page_size(limit, PAGE))
-        return Paged(Request("GET", path, params), self._page, limit)
+            query.setdefault("first", self._page_size(limit, PAGE))
+        return Paged(Request("GET", path, query), self._page, limit)
 
     def _lookup(
         self, path: str, field: str, values: list[str], params: dict[str, Any] | None = None
@@ -532,7 +539,7 @@ class Twitch(Client):
 
     def top_games(self, *, limit: int | None = None, **params: Any) -> Games:
         """Games ordered by how many people are watching them now."""
-        return Games(self, self._list("games/top", limit, **params))
+        return Games(self, self._list("games/top", limit, params))
 
     def streams(
         self,
@@ -565,7 +572,7 @@ class Twitch(Client):
             "language": listify(language),
             "type": type,
         }
-        return Streams(self, self._list("streams", limit, **filters, **params))
+        return Streams(self, self._list("streams", limit, {**filters, **params}))
 
     def video(self, id: str, **params: Any) -> Videos:
         """One video by id.
@@ -610,10 +617,12 @@ class Twitch(Client):
         return Users(
             self,
             self._list(
-                "search/channels", limit, query=query, live_only=live_only or None, **params
+                "search/channels",
+                limit,
+                {"query": query, "live_only": live_only or None, **params},
             ),
         )
 
     def search_categories(self, query: str, *, limit: int | None = None, **params: Any) -> Games:
         """Games and categories whose name matches ``query``."""
-        return Games(self, self._list("search/categories", limit, query=query, **params))
+        return Games(self, self._list("search/categories", limit, {"query": query, **params}))

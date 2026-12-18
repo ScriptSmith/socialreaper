@@ -41,7 +41,7 @@ twitch = Twitch.from_env(env_file="~/secrets/twitch.env")
 
 A `.env` file is a list of `NAME=value` lines. Copy `.env.example` from the
 repository to start one, and keep it out of version control. Variables set in
-the environment win over the file's.
+the environment win over the file's, unless they are empty.
 
 ## Collect something
 

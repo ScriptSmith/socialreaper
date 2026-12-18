@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
 import subprocess
@@ -488,9 +489,11 @@ def test_limits_and_page_sizes_can_change_between_runs(tmp_path):
 
 def test_the_arguments_of_every_step_tell_queries_apart():
     client = searchable()
-    same = [client.search("cats").comments(), client.search(text="cats").comments(limit=9)]
+    same = [client.search("cats").comments(limit=3), client.search(text="cats").comments(limit=9)]
     assert len({_fingerprint(query) for query in same}) == 1
     different = [
+        client.search("cats").comments(),
+        client.search("cats", limit=3).comments(limit=3),
         client.search("cats").comments(order="top"),
         client.search("dogs").comments(),
         client.search("cats", lang="en").comments(),
@@ -503,6 +506,7 @@ def test_the_arguments_of_every_step_tell_queries_apart():
     assert len(set(prints)) == len(prints)
     # What does not change what is collected leaves the fingerprint alone.
     query = client.search("cats").comments()
+    assert _fingerprint(query) == _fingerprint(client.search("cats").comments(limit=None))
     for variant in (query.skip_errors(), query.with_parent(), query.resume({"done": True})):
         assert _fingerprint(variant) == _fingerprint(query)
     assert _fingerprint(query.limit(5)) == _fingerprint(query.limit(50))
@@ -698,3 +702,168 @@ def test_closing_a_resumable_iterator_saves_what_the_loop_finished_with(tmp_path
     # first() hands over one item that nobody has finished with yet.
     assert client.posts().comments().resumable(progress).first()["id"] == "p0c1"
     assert json.loads(progress.read_text())["items"] == 1
+
+
+# -- limits and checkpoints over several runs --------------------------------
+
+
+def test_giving_a_step_a_limit_or_taking_it_away_makes_another_query(tmp_path):
+    client, _, _ = toy(ToyServer(posts=20, page_size=5))
+    for before, after in [(None, 10), (10, None)]:
+        progress = tmp_path / f"{before}-{after}.json"
+        iterator = iter(client.posts(limit=before).resumable(progress))
+        for _ in range(7):
+            next(iterator)
+        iterator.save_progress()
+        with pytest.raises(ConfigurationError, match="different query"):
+            client.posts(limit=after).resumable(progress).collect()
+    # The number itself can change.
+    rest = client.posts(limit=12).resumable(tmp_path / "10-None.json").collect()
+    assert ids(rest) == [f"p{n}" for n in range(7, 12)]
+
+
+def test_a_query_built_without_steps_is_told_apart_by_whether_it_has_a_limit():
+    client, _, _ = toy()
+
+    def paged(limit: int | None) -> Query[Any]:
+        return Query(client, Paged(Request.get("posts"), client._page, limit))
+
+    assert _fingerprint(paged(3)) == _fingerprint(paged(30))
+    assert _fingerprint(paged(3)) != _fingerprint(paged(None))
+    assert _fingerprint(client.paginate("posts", limit=3)) == _fingerprint(
+        client.paginate("posts", limit=30)
+    )
+    assert _fingerprint(client.paginate("posts", limit=3)) != _fingerprint(client.paginate("posts"))
+
+
+def test_a_limit_that_was_reached_can_be_raised(tmp_path, mode):
+    client, server, _ = toy(ToyServer(posts=20, comments=2, page_size=5))
+
+    def run(query: Query[Any], name: str) -> list[str]:
+        query = query.resumable(tmp_path / name)
+        return ids(query.collect() if mode == "sync" else asyncio.run(query.acollect()))
+
+    assert run(client.posts(limit=4), "posts") == ["p0", "p1", "p2", "p3"]
+    server.paths.clear()
+    # The same limit again collects nothing, and sends nothing.
+    assert run(client.posts(limit=4), "posts") == []
+    assert server.paths == []
+    assert run(client.posts(limit=8), "posts") == ["p4", "p5", "p6", "p7"]
+    assert json.loads((tmp_path / "posts").read_text())["items"] == 8
+
+    assert run(client.posts(limit=1).comments(), "nested") == ["p0c0", "p0c1"]
+    assert run(client.posts(limit=2).comments(), "nested") == ["p1c0", "p1c1"]
+    assert run(client.posts().comments().limit(3), "total") == ["p0c0", "p0c1", "p1c0"]
+    assert run(client.posts().comments().limit(5), "total") == ["p1c1", "p2c0"]
+    assert run(client.posts(limit=0), "zero") == []
+    assert run(client.posts(limit=2), "zero") == ["p0", "p1"]
+
+
+def test_a_later_steps_limit_can_be_raised_for_the_last_parent(tmp_path, mode):
+    client, server, _ = toy(ToyServer(posts=3, comments=5, page_size=2))
+
+    def run(query: Query[Any], name: str) -> list[str]:
+        query = query.resumable(tmp_path / name)
+        return ids(query.collect() if mode == "sync" else asyncio.run(query.acollect()))
+
+    # One parent, as in x.user(...).posts(limit=...).
+    assert run(client.posts(limit=1).comments(limit=2), "one") == ["p0c0", "p0c1"]
+    assert run(client.posts(limit=1).comments(limit=2), "one") == []
+    assert run(client.posts(limit=1).comments(limit=4), "one") == ["p0c2", "p0c3"]
+    assert run(client.posts(limit=1).comments(limit=9), "one") == ["p0c4"]
+    # The comments are done; the posts' own limit could still be raised.
+    assert json.loads((tmp_path / "one").read_text())["checkpoint"]["child"] is None
+
+    # Several parents: the last one reached gets more, and so do the ones to come.
+    assert run(client.posts(limit=2).comments(limit=1), "many") == ["p0c0", "p1c0"]
+    assert run(client.posts(limit=3).comments(limit=2), "many") == ["p1c1", "p2c0", "p2c1"]
+    server.paths.clear()
+    assert run(client.posts(limit=3).comments(limit=2), "many") == []
+    assert not any("comments" in path for path in server.paths)
+
+
+def test_the_checkpoint_at_a_limit_continues_with_a_higher_one():
+    client, _, _ = toy(ToyServer(posts=6, page_size=2))
+    iterator = iter(client.posts(limit=3))
+    assert ids(list(iterator)) == ["p0", "p1", "p2"]
+    assert iterator.checkpoint != DONE
+    assert client.posts(limit=3).resume(iterator.checkpoint).collect() == []
+    assert ids(client.posts(limit=5).resume(iterator.checkpoint).collect()) == ["p3", "p4"]
+    # A query that runs out of items before its limit is done.
+    iterator = iter(client.posts(limit=10))
+    assert len(list(iterator)) == 6
+    assert iterator.checkpoint == DONE
+
+
+class Quiet(Posts):
+    def comments(self, *, limit: int | None = None) -> Query[Item]:
+        client = self._client
+        return self._each(
+            lambda post: (
+                Fixed([])
+                if post.get("quiet")
+                else Paged(Request.get(f"posts/{post['id']}/comments"), client._page, limit)
+            ),
+            Query,
+        )
+
+
+def test_an_empty_step_accepts_any_checkpoint(tmp_path):
+    client, server, _ = toy(ToyServer(posts=2, comments=3, page_size=2))
+    paged_state = {"request": Request.get("posts").to_dict(), "index": 1}
+    assert Query(client, Fixed([])).resume(paged_state).collect() == []
+
+    progress = tmp_path / "progress.json"
+    iterator = iter(Quiet(client, client.posts()._node).comments().resumable(progress))
+    assert ids([next(iterator), next(iterator)]) == ["p0c0", "p0c1"]
+    iterator.save_progress()
+    # Before the next run a post with nothing to ask for takes the saved place.
+    server.posts.insert(0, {"id": "new", "quiet": True})
+    rest = ids(Quiet(client, client.posts()._node).comments().resumable(progress).collect())
+    assert rest[-3:] == ["p1c0", "p1c1", "p1c2"]
+
+
+def test_an_iterator_dropped_late_leaves_newer_progress_alone(tmp_path):
+    progress = tmp_path / "progress.json"
+    client, _, _ = toy(ToyServer(posts=10, page_size=5))
+    query = client.posts().resumable(progress, every=3600)
+    old = iter(query)
+    assert ids([next(old) for _ in range(4)]) == ["p0", "p1", "p2", "p3"]
+    # The same query runs to its end while the first iterator is still about.
+    assert len(query.collect()) == 10
+    del old
+    gc.collect()
+    assert json.loads(progress.read_text())["checkpoint"] == DONE
+    assert query.collect() == []
+
+
+def test_checkpoints_keep_no_credential_parameters(tmp_path):
+    progress = tmp_path / "progress.json"
+    server = ToyServer(posts=5, page_size=2)
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: Request):
+        sent.append(dict(request.params))
+        return server(request)
+
+    client = Toy(transport=MockTransport(handle))
+    instant(client)
+    secrets = {"access_token": "SECRET-1", "Key": "SECRET-2", "tag": "x"}
+    query = client.paginate("posts", params=secrets)
+    iterator = iter(query.resumable(progress, every=0))
+    taken = [next(iterator) for _ in range(3)]
+    iterator.save_progress()
+    assert "SECRET" not in json.dumps(iterator.checkpoint)
+    assert "SECRET" not in progress.read_text()
+
+    # Resuming takes them from the query again.
+    sent.clear()
+    rest = client.paginate("posts", params=secrets).resumable(progress).collect()
+    assert ids(taken + rest) == ["p0", "p1", "p2", "p3", "p4"]
+    assert [params.pop("cursor") for params in sent] == ["2", "4"]
+    assert all(params == secrets for params in sent)
+    # A query that does not have them sends none.
+    sent.clear()
+    client.paginate("posts", params={"tag": "x"}).resume(iterator.checkpoint).collect()
+    assert sent
+    assert all(set(params) == {"tag", "cursor"} for params in sent)

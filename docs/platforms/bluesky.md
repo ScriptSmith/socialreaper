@@ -28,6 +28,7 @@ nothing here reads them.
 | --- | --- |
 | `identifier` (optional) | `SOCIALREAPER_BLUESKY_IDENTIFIER` |
 | `app_password` (optional) | `SOCIALREAPER_BLUESKY_APP_PASSWORD` |
+| `session` (optional) | `SOCIALREAPER_BLUESKY_SESSION` |
 
 ```python
 bluesky = Bluesky(identifier="alice.bsky.social", app_password="xxxx-xxxx-xxxx-xxxx")
@@ -60,18 +61,26 @@ is saved again at the end of every run, one that failed included. Whoever has
 the session can act as the account, so store it like a password.
 
 The command line makes a new client on every run, so each run that needs the
-session logs in again unless it is given one. It does not save the session it
-makes. Save one from Python as above and pass it with `--session`:
+session logs in again, and it does not save the session it makes. That is
+fine for a few runs a day. For more, give it a session saved from Python in
+`SOCIALREAPER_BLUESKY_SESSION`:
 
 ```sh
-socialreaper bluesky --session "$(cat bluesky-session.json)" timeline --limit 100
+SOCIALREAPER_BLUESKY_SESSION="$(cat bluesky-session.json)" socialreaper bluesky timeline --limit 100
 ```
 
 A saved session does not last long this way. Once its access token has run
 out, which takes two hours, each run renews it and does not save what it gets
 back, and Bluesky honours the old refresh token for only two hours after its
 first use. From then on a run logs in again if it also has the app password,
-and fails without it. Save a new session from Python when that happens.
+and fails without it. Save a new session from Python when that happens. A job
+that runs often all day should be a Python script that keeps its session as
+above.
+
+The command line also accepts `--session`, but don't pass a session that way:
+while a command runs, other users of the machine can read its arguments, and
+the session lets whoever holds it act as the account. They can't read its
+environment, so the variable is safe.
 
 An account that Bluesky does not host logs in at its own server:
 `Bluesky(identifier, app_password, service="https://pds.example.com")`.
@@ -140,7 +149,9 @@ its bsky.app URL or its `at://` URI. Handles change and DIDs do not, so the
 client turns a handle inside a URL or URI into the DID once and uses that.
 
 `profile(...)`, `post(...)`, `feed(...)` and `list(...)` skip their own lookup
-when only their edges are used.
+when only their edges are used. For that reason `with_parent()` on an edge of
+`profile(...)` adds the account as it was given, which may be a handle; give
+`profile()` the DID to have DIDs there.
 
 Everything else in the API is reachable by method name:
 
@@ -187,7 +198,10 @@ names, with the session's token only if that host is the account's service.
   `QuotaExceededError`; public data stays readable meanwhile.
 - Posts can be edited. An edited post has `editedAt`.
 - A profile, post, feed or list that does not exist raises `NotFoundError`
-  for a single lookup and is left out of `profiles()` and `posts()`.
+  for a single lookup and is left out of `profiles()` and `posts()`. So does
+  an account that Bluesky has suspended or that its owner has deactivated.
+  If that happens to the account the credentials belong to, its requests
+  raise `AuthenticationError` instead, which `skip_errors()` never skips.
 
 ## Reference
 

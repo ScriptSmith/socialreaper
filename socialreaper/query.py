@@ -11,7 +11,10 @@ every pagination loop, limit, retry and rate-limit wait is written once and
 driven either by :func:`run_sync` or by :func:`run_async`.
 
 Each emitted item comes with a small JSON-serialisable *checkpoint* saying
-where to continue after it, which makes any query resumable.
+where to continue after it, which makes any query resumable. A flow that a
+limit stops returns the checkpoint to continue from, so that a later run
+with a higher limit can carry on; a flow that has nothing more returns
+``None``.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from .exceptions import (
     NotFoundError,
     RateLimitError,
 )
-from .http import Request, Response, Send, Sleep
+from .http import CREDENTIAL_PARAMS, Request, Response, Send, Sleep
 from .transport import TransportError
 from .util import check_extra_keywords
 
@@ -153,26 +156,41 @@ class Page(Generic[T]):
     next: Request | None = None
 
 
-Flow: TypeAlias = Generator["Effect | Emit[T]", Any, None]
+Flow: TypeAlias = Generator["Effect | Emit[T]", Any, "State | None"]
 
 
-def advance(flow: Flow[T]) -> Generator[Effect, Any, Emit[T] | None]:
-    """Run ``flow`` up to its next item.
+@dataclass(frozen=True, slots=True)
+class _End:
+    """The end of a flow, with the checkpoint it returned.
 
-    Effects pass through to the caller and their results (or exceptions) pass
-    back in. Returns the next :class:`Emit`, or ``None`` when the flow ends.
-    Use as ``emit = yield from advance(flow)``.
+    ``state`` is where to continue if the limit that stopped the flow is
+    raised, or ``None`` if the flow has nothing more.
+    """
+
+    state: State | None = None
+
+
+def _next(
+    flow: Flow[T], before: Callable[[], None] | None = None
+) -> Generator[Effect, Any, Emit[T] | _End]:
+    """Run ``flow`` up to its next item, or to its end.
+
+    :param before: Called once, before the first effect is passed on, if
+        the item needs one.
     """
     result: Any = None
     error: BaseException | None = None
     while True:
         try:
             step = flow.throw(error) if error is not None else flow.send(result)
-        except StopIteration:
-            return None
+        except StopIteration as stop:
+            return _End(stop.value)
         result, error = None, None
         if isinstance(step, Emit):
             return step
+        if before is not None:
+            before()
+            before = None
         try:
             result = yield step
         except GeneratorExit:
@@ -182,11 +200,64 @@ def advance(flow: Flow[T]) -> Generator[Effect, Any, Emit[T] | None]:
             error = exc
 
 
+def advance(flow: Flow[T]) -> Generator[Effect, Any, Emit[T] | None]:
+    """Run ``flow`` up to its next item.
+
+    Effects pass through to the caller and their results (or exceptions) pass
+    back in. Returns the next :class:`Emit`, or ``None`` when the flow ends.
+    Use as ``emit = yield from advance(flow)``.
+    """
+    emit = yield from _next(flow)
+    return emit if isinstance(emit, Emit) else None
+
+
+#: What a checkpoint holds in place of the value of a credential parameter.
+_WITHHELD = "REDACTED"
+
+
+def _saved(request: Request) -> dict[str, Any]:
+    """``request`` as a checkpoint keeps it, without the values of credential parameters.
+
+    A caller can put a credential in a request's parameters, or in the query
+    string of a URL. Checkpoints are written to files and printed, so they
+    keep a placeholder instead, which :func:`_restored` fills in again.
+    """
+    data = request.to_dict()
+    params = data.get("params")
+    if params:
+        data["params"] = {
+            name: _WITHHELD if name.lower() in CREDENTIAL_PARAMS else value
+            for name, value in params.items()
+        }
+    return data
+
+
+def _restored(data: Mapping[str, Any], origin: Request) -> Request:
+    """The request that :func:`_saved` kept, with its credentials taken from ``origin``.
+
+    ``origin`` is the first request of the step as it was built for this
+    run. A credential it does not have is left out.
+    """
+    request = Request.from_dict(data)
+    withheld = [
+        name
+        for name, value in request.params.items()
+        if name.lower() in CREDENTIAL_PARAMS and value == _WITHHELD
+    ]
+    if not withheld:
+        return request
+    return request.with_params(**{name: origin.params.get(name) for name in withheld})
+
+
 class Node(Generic[T]):
     """One step of a query: something that can produce a flow of items."""
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
-        """Produce items, starting from ``state`` (``None`` means the beginning)."""
+        """Produce items, starting from ``state`` (``None`` means the beginning).
+
+        Returns the checkpoint to continue from when a limit stops it with
+        items left, and ``None`` when it has nothing more.
+        """
         raise NotImplementedError
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
@@ -208,15 +279,17 @@ class Paged(Node[T]):
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         state = _fits(state, "paged", _PAGED, "request")
-        if _is_done(state) or (self.limit is not None and self.limit <= 0):
-            return
+        if _is_done(state):
+            return None
         request: Request | None = self.request
         index = 0
         count = 0
         if state:
-            request = Request.from_dict(state["request"])
+            request = _restored(state["request"], self.request)
             index = int(state.get("index", 0))
             count = int(state.get("count", 0))
+        if self.limit is not None and count >= self.limit:
+            return state or {"request": _saved(self.request), "index": 0, "count": 0}
         while request is not None:
             response = yield from client._exchange(request)
             page = self.parse(response)
@@ -224,20 +297,20 @@ class Paged(Node[T]):
             items = page.items
             for position in range(index, len(items)):
                 count += 1
-                if self.limit is not None and count >= self.limit:
-                    yield Emit(items[position], DONE)
-                    return
                 if position + 1 < len(items):
-                    after: State = {"request": request.to_dict(), "index": position + 1}
+                    after: State = {"request": _saved(request), "index": position + 1}
                 elif following is not None:
-                    after = {"request": following.to_dict(), "index": 0}
+                    after = {"request": _saved(following), "index": 0}
                 else:
                     after = DONE
                 if after is not DONE and self.limit is not None:
                     after["count"] = count
                 yield Emit(items[position], after)
+                if self.limit is not None and count >= self.limit:
+                    return None if after is DONE else after
             index = 0
             request = following
+        return None
 
 
 @dataclass(frozen=True)
@@ -251,6 +324,9 @@ class Nested(Node[U], Generic[T, U]):
     the next parent instead of stopping the whole query. Each entry of
     ``skip`` is an error class or a function that takes the error and says
     whether to skip it.
+
+    When a limit stopped the children of the last parent, the flow returns
+    that place, so that a run with a higher limit continues them.
     """
 
     parent: Node[T]
@@ -266,29 +342,36 @@ class Nested(Node[U], Generic[T, U]):
     def flow(self, client: Client, state: State | None) -> Flow[U]:
         state = _fits(state, "nested", _NESTED, "parent")
         if _is_done(state):
-            return
+            return None
         resume: State | None = state.get("parent") if state else None
         child_state: State | None = state.get("child") if state else None
         parents = self.parent.flow(client, resume)
         size = self.batch or 1
-        while True:
+        end: _End | None = None
+        # Where the children of the latest parent stopped at their limit, if they did.
+        last: State | None = None
+        while end is None:
             values: list[T] = []
             after: State = DONE
             while len(values) < size:
-                emit = yield from advance(parents)
-                if emit is None:
+                emit = yield from _next(parents)
+                if isinstance(emit, _End):
+                    end = emit
                     break
                 values.append(emit.value)
                 after = emit.state
             if not values:
-                return
+                break
             node = self.child(values if self.batch else values[0])
             children = node.flow(client, child_state)
             child_state = None
+            last = None
             try:
                 while True:
-                    produced = yield from advance(children)
-                    if produced is None:
+                    produced = yield from _next(children)
+                    if isinstance(produced, _End):
+                        if produced.state is not None:
+                            last = {"parent": resume, "child": produced.state}
                         break
                     value = produced.value
                     if self.parent_key and self.key and not self.batch and isinstance(value, dict):
@@ -305,6 +388,11 @@ class Nested(Node[U], Generic[T, U]):
                     raise
                 log.warning("skipping after error: %s", exc)
             resume = after
+        if last is not None:
+            return last
+        if end is not None and end.state is not None:
+            return {"parent": end.state, "child": None}
+        return None
 
 
 @dataclass(frozen=True)
@@ -323,9 +411,11 @@ class Custom(Node[T]):
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         state = _fits(state, "custom", _CUSTOM, "skip")
-        if _is_done(state) or (self.limit is not None and self.limit <= 0):
-            return
+        if _is_done(state):
+            return None
         skip = int(state.get("skip", 0)) if state else 0
+        if self.limit is not None and skip >= self.limit:
+            return state or {"skip": 0}
         inner = self.run()
         count = 0
         result: Any = None
@@ -334,7 +424,7 @@ class Custom(Node[T]):
             try:
                 step = inner.throw(error) if error is not None else inner.send(result)
             except StopIteration:
-                return
+                return None
             result, error = None, None
             if isinstance(step, (Send, Sleep)):
                 try:
@@ -346,28 +436,35 @@ class Custom(Node[T]):
                     error = exc
                 continue
             count += 1
-            last = self.limit is not None and count >= self.limit
             if count > skip:
-                yield Emit(step, DONE if last else {"skip": count})
-            if last:
+                yield Emit(step, {"skip": count})
+            if self.limit is not None and count >= self.limit:
                 inner.close()
-                return
+                return {"skip": count}
 
 
 @dataclass(frozen=True)
 class Fixed(Node[T]):
-    """Items that are already known, with no request at all."""
+    """Items that are already known, with no request at all.
+
+    With no items it accepts any checkpoint. An edge makes one for a parent
+    that has nothing to ask for, and between two runs such a parent can take
+    the place where the earlier run stopped, inside another kind of step.
+    """
 
     items: Sequence[T]
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
+        if not self.items:
+            return None
         state = _fits(state, "fixed", _FIXED, "index")
         if _is_done(state):
-            return
+            return None
         start = int(state.get("index", 0)) if state else 0
         for position in range(start, len(self.items)):
             last = position + 1 >= len(self.items)
             yield Emit(self.items[position], DONE if last else {"index": position + 1})
+        return None
 
 
 @dataclass(frozen=True)
@@ -382,15 +479,17 @@ class Concat(Node[T]):
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         state = _fits(state, "concatenated", _CONCAT, "node")
         if _is_done(state):
-            return
+            return None
         start = int(state.get("node", 0)) if state else 0
         inner_state: State | None = state.get("inner") if state else None
+        end: State | None = None
         for number in range(start, len(self.nodes)):
             inner = self.nodes[number].flow(client, inner_state)
             inner_state = None
             while True:
-                emit = yield from advance(inner)
-                if emit is None:
+                emit = yield from _next(inner)
+                if isinstance(emit, _End):
+                    end = emit.state
                     break
                 if not _is_done(emit.state):
                     position: State = {"node": number, "inner": emit.state}
@@ -399,6 +498,7 @@ class Concat(Node[T]):
                 else:
                     position = DONE
                 yield Emit(emit.value, position)
+        return None if end is None else {"node": len(self.nodes) - 1, "inner": end}
 
 
 @dataclass(frozen=True)
@@ -406,7 +506,8 @@ class Limited(Node[T]):
     """At most ``limit`` items of another node, counted over every run.
 
     With ``limit=None`` it only counts, which keeps the checkpoint the same
-    shape whether a limit is set or not.
+    shape whether a limit is set or not. Once the limit is reached, a run
+    with a higher one continues from there.
     """
 
     node: Node[T]
@@ -418,20 +519,22 @@ class Limited(Node[T]):
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         state = _fits(state, "limited", _LIMITED, "count")
         limit = self.limit
-        if _is_done(state) or (limit is not None and limit <= 0):
-            return
+        if _is_done(state):
+            return None
         count = int(state.get("count", 0)) if state else 0
+        if limit is not None and count >= limit:
+            return state or {"inner": None, "count": 0}
         inner = self.node.flow(client, state.get("inner") if state else None)
-        while limit is None or count < limit:
-            emit = yield from advance(inner)
-            if emit is None:
-                return
+        while True:
+            emit = yield from _next(inner)
+            if isinstance(emit, _End):
+                return None if emit.state is None else {"inner": emit.state, "count": count}
             count += 1
-            if (limit is not None and count >= limit) or _is_done(emit.state):
-                yield Emit(emit.value, DONE)
-            else:
-                yield Emit(emit.value, {"inner": emit.state, "count": count})
-        inner.close()
+            position = DONE if _is_done(emit.state) else {"inner": emit.state, "count": count}
+            yield Emit(emit.value, position)
+            if limit is not None and count >= limit:
+                inner.close()
+                return None if position is DONE else position
 
 
 @dataclass(frozen=True)
@@ -447,9 +550,9 @@ class Mapped(Node[U], Generic[T, U]):
     def flow(self, client: Client, state: State | None) -> Flow[U]:
         inner = self.node.flow(client, state)
         while True:
-            emit = yield from advance(inner)
-            if emit is None:
-                return
+            emit = yield from _next(inner)
+            if isinstance(emit, _End):
+                return emit.state
             yield Emit(self.fn(emit.value), emit.state)
 
 
@@ -466,9 +569,9 @@ class Filtered(Node[T]):
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         inner = self.node.flow(client, state)
         while True:
-            emit = yield from advance(inner)
-            if emit is None:
-                return
+            emit = yield from _next(inner)
+            if isinstance(emit, _End):
+                return emit.state
             if self.keep(emit.value):
                 yield emit
 
@@ -540,12 +643,26 @@ class _Progress:
     query: str = ""
     #: Items collected by earlier runs.
     before: int = 0
+    #: The file's text as this iteration last read or wrote it, ``None`` for no file.
+    seen: str | None = None
+
+    def read(self) -> str | None:
+        """The file's text, or ``None`` if there is no file."""
+        return self.path.read_text(encoding="utf-8") if self.path.is_file() else None
+
+    def changed(self) -> bool:
+        """Whether something else has written the file since this iteration read or wrote it."""
+        try:
+            return self.read() != self.seen
+        except OSError:
+            return True
 
     def load(self) -> State | None:
-        if not self.path.is_file():
+        text = self.seen = self.read()
+        if text is None:
             return None
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(text)
         except ValueError:
             data = None
         if not isinstance(data, dict) or data.get("version") != _PROGRESS_VERSION:
@@ -568,10 +685,12 @@ class _Progress:
             "items": self.before + items,
             "checkpoint": checkpoint,
         }
+        text = json.dumps(data)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(self.path.name + ".tmp")
-        temporary.write_text(json.dumps(data), "utf-8")
+        temporary.write_text(text, "utf-8")
         temporary.replace(self.path)
+        self.seen = text
 
 
 #: One step of a query as the caller asked for it: the method's name and its arguments.
@@ -584,9 +703,11 @@ def _fingerprint(query: Query[Any]) -> str:
     A query is known by its platform, where the client gets its data (such
     as a Mastodon instance or a Stack Exchange site), and the steps it was
     built from, with the arguments given to each: what was asked for, not
-    how it is fetched. Limits are left out so that they can change between runs, and
-    so are the page sizes that follow from limits and from the client's
-    ``page_size``. A query built some other way, such as with
+    how it is fetched. The numbers given as limits are left out so that they
+    can change between runs, and so are the page sizes that follow from
+    limits and from the client's ``page_size``. Whether a step has a limit at
+    all is kept, since that can change how the step is fetched and what its
+    checkpoints hold. A query built some other way, such as with
     :meth:`Client.paginate`, is known by the requests in its nodes.
     """
     if query._steps is not None:
@@ -594,7 +715,7 @@ def _fingerprint(query: Query[Any]) -> str:
         text = json.dumps([*where, query._steps], sort_keys=True, default=str)
     else:
         text = query._client._source() + re.sub(r" at 0x[0-9a-f]+", "", repr(query._node))
-        text = re.sub(r"\blimit=(\d+|None)", "limit=", text)
+        text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -639,6 +760,9 @@ class _Cursor(Generic[T]):
         # finished with, which is what the progress file records.
         self._handled: tuple[State | None, int] = (checkpoint, 0)
         self._unsaved = False
+        # Called when the next item needs a request or a wait, before it is
+        # made, so that whoever holds the items so far can write them out.
+        self._before_io: Callable[[], None] | None = None
 
     def save_progress(self) -> None:
         """Write :attr:`checkpoint` to the query's progress file, if it has one.
@@ -676,10 +800,10 @@ class _Cursor(Generic[T]):
         self._items += 1
         return emit.value
 
-    def _steps(self) -> Generator[Effect, Any, Emit[T] | None]:
+    def _steps(self) -> Generator[Effect, Any, Emit[T] | _End]:
         if self._flow is None:
             self._flow = self._node.flow(self._client, self.checkpoint)
-        return advance(self._flow)
+        return _next(self._flow, self._before_io)
 
     def _failed(self, exc: BaseException) -> None:
         # The flow cannot continue after an exception. Dropping it makes the
@@ -692,10 +816,11 @@ class _Cursor(Generic[T]):
         if self._autosave:
             self._save()
 
-    def _finish(self) -> None:
+    def _finish(self, end: State | None) -> None:
         self._finished = True
         self._flow = None
-        self.checkpoint = dict(DONE)
+        # Where a limit stopped the query, so that a higher one continues.
+        self.checkpoint = dict(DONE) if end is None else end
         self._handle(self.checkpoint, self._items)
         if self._autosave:
             self._save()
@@ -715,10 +840,15 @@ class _Cursor(Generic[T]):
     def __del__(self) -> None:
         # A loop that stops on an exception, Ctrl-C among them, drops its
         # iterator without closing it. Progress since the last save would
-        # otherwise be collected again by the next run.
+        # otherwise be collected again by the next run. An iterator kept
+        # alive meanwhile, by a traceback for one, must not write over what
+        # a later iteration of the same query saved.
         with contextlib.suppress(Exception):
-            if self._autosave and self._unsaved:
+            if self._autosave and self._unsaved and not self._progress_changed():
                 self._save()
+
+    def _progress_changed(self) -> bool:
+        return self._progress is not None and self._progress.changed()
 
 
 class QueryIterator(_Cursor[T], Iterator[T]):
@@ -740,8 +870,8 @@ class QueryIterator(_Cursor[T], Iterator[T]):
         except BaseException as exc:
             self._failed(exc)
             raise
-        if emit is None:
-            self._finish()
+        if isinstance(emit, _End):
+            self._finish(emit.state)
             raise StopIteration
         return self._delivered(emit)
 
@@ -761,8 +891,8 @@ class AsyncQueryIterator(_Cursor[T], AsyncIterator[T]):
         except BaseException as exc:
             self._failed(exc)
             raise
-        if emit is None:
-            self._finish()
+        if isinstance(emit, _End):
+            self._finish(emit.state)
             raise StopAsyncIteration
         return self._delivered(emit)
 
@@ -811,6 +941,7 @@ class Query(Generic[T]):
             return self._start, None
         progress = replace(self._progress, query=_fingerprint(self), before=0)
         if self._start is not None:
+            progress.seen = progress.read()
             return self._start, progress
         return progress.load(), progress
 
@@ -828,6 +959,8 @@ class Query(Generic[T]):
         else:
             before = ()
         given = {key: _plain(value) for key, value in arguments.items() if key != "limit"}
+        if arguments.get("limit") is not None:
+            given["limit"] = True
         self._steps = (*before, (name, given))
 
     @property
@@ -886,19 +1019,23 @@ class Query(Generic[T]):
         again, in this process or a later one, continues after the last item
         the earlier run finished with, so a script can simply be started again
         after an interruption. A query that has finished yields nothing more
-        until the file is deleted.
+        until the file is deleted. One that stopped at a limit yields nothing
+        more with the same limit, and continues from there with a higher one.
 
         The file only records items that the loop asked past, so nothing is
         skipped: the item the loop was on when it stopped comes again, and
         after a hard crash so may the items of the last few seconds. The
         writers in :mod:`socialreaper.tools` add to their file, instead of
-        replacing it, when given a query that is continuing.
+        replacing it, when given a query that is continuing. A
+        :class:`~socialreaper.tools.CsvWriter` in a loop of your own needs
+        the iterator as its ``progress``; see there.
 
         :param path: The progress file. Use one per query.
         :param every: Seconds between saves while the query runs.
         :raises ConfigurationError: When iterated, if ``path`` holds the
             progress of a different query: one whose steps or their
-            arguments differ, or that adds or drops :meth:`limit`. The
+            arguments differ, that adds or drops :meth:`limit`, or that
+            gives a step a limit it did not have or takes one away. The
             numbers given as limits can change between runs, and so can the
             client's ``page_size``.
         """

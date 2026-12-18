@@ -21,6 +21,7 @@ from socialreaper import (
     ConfigurationError,
     ForbiddenError,
     NotFoundError,
+    Query,
     QuotaExceededError,
     Request,
 )
@@ -33,6 +34,7 @@ from socialreaper.platforms.youtube import (
     SearchResults,
     Videos,
     YouTube,
+    _Replies,
 )
 from socialreaper.testing import (
     Anonymiser,
@@ -774,6 +776,102 @@ def test_replies_use_what_the_thread_already_holds():
     client, transport = offline(json_response(threads))
     limited = client.video("v1").comments().replies(limit=1)
     assert [reply["id"] for reply in limited.limit(1)] == ["t1.r0"]
+
+
+def test_replies_resume_when_a_thread_gains_or_loses_replies():
+    # Between runs a thread can go from holding all its replies to needing the
+    # API's pages, or back. The API pages three replies at a time here.
+    total = {"replies": 5}
+
+    def answer(request: Request):
+        count = total["replies"]
+        if request.url.endswith("/commentThreads"):
+            return json_response({"items": [thread("t1", count, min(count, 5))]})
+        ids = [f"t1.r{n}" for n in range(count)]
+        if request.params.get("pageToken"):
+            return json_response(listing(*ids[3:]))
+        return json_response(listing(*ids[:3], token="PAGE2" if count > 3 else None))
+
+    transport = MockTransport(answer)
+    client = YouTube("the-api-key", transport=transport)
+    query = client.video("v1").comments().replies()
+
+    def stop_after(taken: int):
+        iterator = iter(query)
+        ids = [next(iterator)["id"] for _ in range(taken)]
+        iterator.close()
+        return ids, iterator.checkpoint
+
+    def paths() -> list[str]:
+        return [request.url.rsplit("/", 1)[-1] for request in transport.requests]
+
+    # Held replies, then held again: the rest of them, without a request for replies.
+    assert stop_after(2) == (["t1.r0", "t1.r1"], {"parent": None, "child": {"index": 2}})
+    transport.requests.clear()
+    assert [reply["id"] for reply in query.resume({"parent": None, "child": {"index": 2}})] == [
+        "t1.r2",
+        "t1.r3",
+        "t1.r4",
+    ]
+    assert paths() == ["commentThreads"]
+
+    # Held replies, then a sixth reply: the API's pages, from their start, since
+    # the API does not say that they come in the order the thread holds them.
+    _, checkpoint = stop_after(3)
+    total["replies"] = 6
+    transport.requests.clear()
+    assert [reply["id"] for reply in query.resume(checkpoint)] == [f"t1.r{n}" for n in range(6)]
+    assert paths() == ["commentThreads", "comments", "comments"]
+
+    # The API's pages, then one reply deleted: the page the checkpoint names.
+    taken, checkpoint = stop_after(4)
+    assert taken == ["t1.r0", "t1.r1", "t1.r2", "t1.r3"]
+    assert checkpoint["child"]["request"]["params"]["pageToken"] == "PAGE2"
+    total["replies"] = 5
+    transport.requests.clear()
+    assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r4"]
+    assert paths() == ["commentThreads", "comments"]
+
+    # Every reply deleted: nothing to continue and nothing to ask for.
+    total["replies"] = 0
+    transport.requests.clear()
+    assert query.resume(checkpoint).collect() == []
+    assert paths() == ["commentThreads"]
+
+
+def test_replies_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_path):
+    # replies() follows a thread step, and a thread already finished is not
+    # visited again, so the replies step runs here on its own: once with the
+    # replies a thread holds, and once with the API's pages.
+    replies = [f"t1.r{n}" for n in range(5)]
+
+    def answer(request: Request):
+        start = int(request.params.get("pageToken") or 0)
+        end = start + int(request.params["maxResults"])
+        return json_response(listing(*replies[start:end], token=str(end)))
+
+    transport = MockTransport(answer)
+    client = YouTube("the-api-key", transport=transport)
+    instant(client)
+    request = Request("GET", "comments", {"part": "id,snippet", "parentId": "t1", "maxResults": 2})
+
+    def run(held: tuple[dict, ...] | None, limit: int) -> list[str]:
+        node = _Replies(request, client._page, limit, held)
+        progress = tmp_path / ("fetched.json" if held is None else "held.json")
+        return [reply["id"] for reply in Query(client, node).resumable(progress)]
+
+    held = tuple({"id": reply} for reply in replies)
+    assert run(held, 2) == ["t1.r0", "t1.r1"]
+    assert run(held, 4) == ["t1.r2", "t1.r3"]
+    assert run(held, 4) == []
+    assert transport.requests == []
+
+    assert run(None, 2) == ["t1.r0", "t1.r1"]
+    assert run(None, 4) == ["t1.r2", "t1.r3"]
+    assert [sent.params.get("pageToken") for sent in transport.requests] == [None, "2"]
+    transport.requests.clear()
+    assert run(None, 4) == []
+    assert transport.requests == []
 
 
 def test_replies_in_another_format_are_fetched():

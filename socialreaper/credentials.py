@@ -85,8 +85,10 @@ def environment(
     """The variables to read credentials from: a ``.env`` file under the environment.
 
     Without ``env_file``, ``./.env`` is read if it exists, unless ``environ``
-    is given. Values in the environment (or ``environ``) win over the file's.
-    Nothing is written to ``os.environ``.
+    is given. Values in the environment (or ``environ``) win over the file's,
+    except empty ones: a variable that is set to nothing, as CI sets one for
+    a secret it does not have, leaves the file's value in place. Nothing is
+    written to ``os.environ``.
 
     :raises ConfigurationError: If ``env_file`` names a file that does not exist.
     """
@@ -99,7 +101,9 @@ def environment(
         path = Path(".env")
     else:
         return source
-    return {**parse_env_file(path), **source}
+    found = parse_env_file(path)
+    kept = {name: value for name, value in source.items() if value.strip() or name not in found}
+    return {**found, **kept}
 
 
 def from_env(

@@ -134,7 +134,9 @@ after it.
 comment at `snippet.topLevelComment` and its first five replies, oldest
 first, at `replies.comments`. `replies()` returns every reply as a comment of
 its own, oldest first; it uses the replies a thread already holds when those
-are all there are, and asks the API otherwise.
+are all there are, and asks the API otherwise. A query resumed after a thread
+gained replies beyond the ones it held starts that thread's replies again,
+because the API does not say that the two lists come in the same order.
 
 `parts` chooses the parts of a channel, video or playlist to ask for. The
 number of parts does not change what a request costs. Any other parameter of
@@ -174,6 +176,9 @@ the underlying API method can be passed by its own name, for example
 - `comments()` skips a video whose comments are turned off, or that was
   removed after it was listed, and logs a warning. This applies to a single
   `video(...).comments()` too, which then returns nothing.
+- The API's documentation does not say what it answers for the comments of a
+  private or members-only video. If it is a refusal (`ForbiddenError`), it
+  stops the query; add `.skip_errors()` to carry on past such videos.
 - `channel(id).comments()` cannot tell a channel id that does not exist from
   a channel with comments turned off: the API answers `commentsDisabled` to
   both, so both return nothing and log a warning. A channel given by handle

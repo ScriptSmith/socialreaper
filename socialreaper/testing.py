@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
-from .http import Headers, Request, Response
+from .http import CREDENTIAL_PARAMS, Headers, Request, Response
 from .retry import Retry
 from .transport import AsyncTransport, Transport, TransportError
 
@@ -190,8 +190,7 @@ _KEPT_RESPONSE_HEADERS = re.compile(
 )
 
 _URL_SECRET = re.compile(
-    r"(?i)\b(access_token|api_key|apikey|client_secret|input_token|key|sig|signature|token)"
-    r"=([^&\"'\s\\]+)"
+    rf"(?i)\b({'|'.join(map(re.escape, sorted(CREDENTIAL_PARAMS)))})=([^&\"'\s\\]+)"
 )
 
 

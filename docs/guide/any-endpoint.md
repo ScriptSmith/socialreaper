@@ -22,10 +22,13 @@ mastodon.paginate("api/v1/trends/tags", limit=20).collect()
 Paths are relative to the API's base URL. A full URL works too, but
 credentials are only sent to the API's own host and port, and not over plain
 HTTP unless the base URL uses it, so a link found in an item is fetched
-without them. Redirects are followed, and the credentials go along only
-where a redirect stays on that host. Both take
-`headers=` for things like a custom `Accept` media type. The asynchronous `afetch` matches `fetch`, and the query
-from `paginate` works with `async for` like any other.
+without them. A query string in the path or URL is kept on every page, as in
+`twitch.paginate("streams?game_id=33214")`, and a parameter in `params`
+replaces one of the same name there. Redirects are followed, and the
+credentials go along only where a redirect stays on that host. Both take
+`headers=` for things like a custom `Accept` media type. The asynchronous
+`afetch` matches `fetch`, and the query from `paginate` works with
+`async for` like any other.
 
 `limit` stops the query after that many items but does not change the page
 size, and neither does the client's `page_size` option. Set the API's own

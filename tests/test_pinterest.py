@@ -360,6 +360,12 @@ def test_the_token_is_sent_as_a_bearer_header():
     assert request.headers["Authorization"] == "Bearer the-access-token"
 
 
+@pytest.mark.parametrize("token", ["", "  \n", None])
+def test_a_missing_token_is_refused(token):
+    with pytest.raises(ConfigurationError, match="access_token"):
+        Pinterest(token)
+
+
 def test_from_env():
     client = Pinterest.from_env(environ={"SOCIALREAPER_PINTEREST_ACCESS_TOKEN": "from-env"})
     assert client._auth.secrets() == ("from-env",)

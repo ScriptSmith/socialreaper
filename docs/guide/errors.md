@@ -7,15 +7,23 @@ Before raising anything, a client:
 - **retries** network failures and 5xx responses, waiting about 1, 2, 4 and 8
   seconds between attempts;
 - **paces itself** using the rate-limit information the platform sends, and
-  waits before a request that would be throttled;
+  waits before a request that would be throttled. Where a platform keeps
+  separate limits for different requests, such as GitHub's for search and
+  for everything else, a used-up limit holds back only the requests it
+  counts;
 - **sits out throttling**: when the platform answers "too many requests", it
-  waits as long as the platform says and tries again;
+  waits as long as the platform says and tries again. When the platform
+  names no wait, the client waits 5 seconds, then 10, doubling each time. A
+  wait of under a second is taken once, and the doubling waits apply after
+  that;
 - **renews** credentials that expire, where the platform issues short-lived
   tokens. When the service that issues them is down or busy, that request
   is retried like any other.
 
-All of this is logged under the `socialreaper` logger: waits and retries at
-`INFO`, and every request at `DEBUG`. To see it:
+All of this is logged under the `socialreaper` logger: waits for rate limits
+and throttling at `INFO`, retries after a failure at `WARNING`, and every
+request at `DEBUG`. Python prints warnings to standard error even when
+logging is not set up. To see the rest:
 
 ```python
 import logging
@@ -48,7 +56,7 @@ Every client accepts these keyword arguments:
 | --- | --- | --- |
 | `retry` | `Retry()` | When to try a failed request again, and how long to wait first. See below. |
 | `max_wait` | 900 | Longest single wait, in seconds, that the client sits out when the API asks it to wait: throttling, a used-up rate-limit window, or a `Retry-After` on a server error. A longer wait raises the error instead. The spacing between requests (`min_interval`) does not count. `None` waits as long as it takes; `0` never waits for the API. |
-| `min_interval` | per platform | Least seconds between requests. |
+| `min_interval` | per platform | Least seconds between the starts of any two requests the client sends, from all of its queries together. |
 | `page_size` | none | Most items to ask for in one request. By default a request asks for as many as the endpoint allows, or as few as the limit needs. Lower it if an API answers that a request asks for too much data. |
 | `timeout` | 30 | Seconds to wait for each response. |
 | `user_agent` | `socialreaper/<version>` | The `User-Agent` header. |
@@ -84,20 +92,28 @@ for throttling. Exhausted quotas are never retried, since waiting does not
 refill them.
 
 Any function that takes the error and the number of times this request has
-failed (1 the first time) can be the policy instead:
+failed (1 the first time) can be the policy instead. It is asked about
+throttling too, with a {class}`~socialreaper.RateLimitError`, and a `None`
+for that raises the error at once instead of waiting. So hand the errors the
+function does not decide itself to a `Retry`:
 
 ```python
-from socialreaper import NetworkError, ServerError
+from socialreaper import NetworkError, Retry, ServerError
+
+usual = Retry()
 
 
 def patient(error, attempt):
-    if isinstance(error, (NetworkError, ServerError)) and attempt <= 10:
-        return 30 * attempt
-    return None
+    if isinstance(error, (NetworkError, ServerError)):
+        return 30 * attempt if attempt <= 10 else None
+    return usual(error, attempt)
 
 
 youtube = YouTube.from_env(retry=patient)
 ```
+
+Whatever the policy returns for a throttle, the client waits at least as long
+as the API asked.
 
 What happens when a retried request still fails is a separate choice, made
 on the query: by default the error stops it with a checkpoint to continue
@@ -143,12 +159,16 @@ except ApiError as error:
 Error messages, logs and `error.request` never contain the credentials the
 client adds. A credential you pass as a parameter yourself stays in
 `error.request` as you gave it, but messages and logs hide the values of
-parameters with names such as `access_token`, `key` and `input_token`.
+parameters with names such as `access_token`, `key` and `input_token`,
+whether you gave them in `params` or wrote them into the URL.
 
-Credentials read from the environment or a `.env` file lose any whitespace
-around them, such as the line break at the end of a token read from a file.
-If the HTTP library still refuses to send one, the `NetworkError` says so
-without showing the value, and the request is not retried.
+Credentials lose any whitespace around them, such as the line break at the
+end of a token read from a file. One with a line break or another control
+character inside, or one sent in a header with a character outside ASCII
+(such as the "…" of a shortened copy), raises `ConfigurationError` before
+anything is sent, without showing the value. If the HTTP library still
+refuses to send a request, the `NetworkError` says so without showing the
+value, and the request is not retried.
 
 An error raised while iterating a query also carries `error.checkpoint`, from
 which the query can continue. See [](resuming.md).

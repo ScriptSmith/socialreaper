@@ -35,13 +35,15 @@ __all__ = [
 ]
 
 
-def clean_credential(value: str, what: str) -> str:
+def clean_credential(value: str, what: str, *, header: bool = False) -> str:
     """A credential without the whitespace around it, such as a line break read from a file.
 
     :param what: What the value is, for the error message. The value itself
         is never shown.
+    :param header: Whether the value goes in a header, which carries only ASCII.
     :raises ConfigurationError: If a line break or other control character
-        is left inside, which no header can carry.
+        is left inside, which no header can carry, or a value for a header
+        has a character outside ASCII, such as a "…" from a shortened copy.
     """
     if not isinstance(value, str):
         return value
@@ -49,6 +51,10 @@ def clean_credential(value: str, what: str) -> str:
     if any(unicodedata.category(character) == "Cc" for character in value):
         raise ConfigurationError(
             f"the {what} has a line break or another control character inside it"
+        )
+    if header and not value.isascii():
+        raise ConfigurationError(
+            f"the {what} has a character outside ASCII inside it, which a header cannot carry"
         )
     return value
 
@@ -111,7 +117,7 @@ class HeaderAuth(Auth):
 
     def __init__(self, name: str, value: str, *, prefix: str = "") -> None:
         self.name = name
-        self.value = clean_credential(value, f"{name} header")
+        self.value = clean_credential(value, f"{name} header", header=True)
         self.prefix = prefix
 
     def apply(self, request: Request) -> Request:
@@ -167,7 +173,7 @@ class ClientCredentialsAuth(Auth):
         self.token_headers = dict(token_headers or {})
         # Often a credential too, such as the client id that some APIs want beside the token.
         self.headers = {
-            name: clean_credential(value, f"{name} header")
+            name: clean_credential(value, f"{name} header", header=True)
             for name, value in (headers or {}).items()
         }
         self.leeway = leeway

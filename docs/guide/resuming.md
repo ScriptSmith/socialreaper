@@ -6,7 +6,9 @@ start again from one instead of from the beginning.
 
 A checkpoint is a small dictionary of plain data that says where the query
 had got to: which page of which step, for which parent. It can be stored as
-JSON. It never contains credentials.
+JSON. It never contains credentials. A parameter with a credential's name,
+such as `access_token` or `key`, is kept out of it even when you put one in
+a path or in `params=`, and is taken from the query again when it resumes.
 
 ## Starting the same script again
 
@@ -41,14 +43,36 @@ has asked past, so nothing is skipped: the item the loop was on when it
 stopped comes again, and after a hard crash so may the items of the last few
 seconds.
 
+That holds as long as `save` has stored each item by the time the loop asks
+for the next, as `JsonlWriter` does. `CsvWriter` writes its file only when it
+is closed, so after a hard crash the progress file could say that items are
+done which the CSV never got. Give it the iterator, and it saves the progress
+once the CSV is written:
+
+```python
+from socialreaper.tools import CsvWriter
+
+iterator = iter(query.resumable("comments.progress"))
+with CsvWriter("comments.csv", append=True, progress=iterator) as out:
+    for comment in iterator:
+        out.write(comment)
+```
+
+`write_csv` does this by itself.
+
 Use one progress file per query. The file records which query it belongs to,
 and a different query refuses it with a `ConfigurationError`. A query is known
 by its platform and its steps, with the arguments given to each, so changing
-an argument of any step, or adding or removing a `.limit()`, makes a different
-query. The numbers given as limits can change between runs, and so can the
-client's `page_size`: a limit counts items over all the runs together. A
-progress file written by another version of socialreaper may be refused too;
-delete it to start again.
+an argument of any step, adding or removing a `.limit()`, or giving a step a
+`limit` it did not have or taking one away, makes a different query. The
+numbers given as limits can change between runs, and so can the client's
+`page_size`: a limit counts items over all the runs together. A query that
+stopped at its limit collects nothing more with the same limit, and a higher
+one continues from where it stopped. When a later step has a limit, as in
+`x.user("NASA").posts(limit=500)`, a higher limit gives more for the last
+parent reached and for the parents still to come. Parents before the last
+one are not visited again. A progress file written by another version of
+socialreaper may be refused too; delete it to start again.
 
 The command line does the same with `--checkpoint FILE`. See [](cli.md).
 
@@ -131,7 +155,9 @@ async for item in iterator:
 ```
 
 `iterator.checkpoint` is always the place to continue from after the last
-item returned. It is `{"done": True}` once the query has finished.
+item returned. It is `{"done": True}` once the query has finished. When a
+limit stopped the query it is where the query stopped instead, from which a
+query with a higher limit continues.
 
 ## What to keep in mind
 

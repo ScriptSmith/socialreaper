@@ -110,6 +110,13 @@ def _response(raw: httpx.Response, request: Request) -> Response:
 def _error(exc: Exception) -> TransportError:
     # A request the HTTP library refuses to send, such as one with a line
     # break in a header, would be refused again.
+    if isinstance(exc, UnicodeEncodeError):
+        # Only headers are encoded as ASCII. The value is left out of the
+        # message, since it may be a credential.
+        return TransportError(
+            f"{type(exc).__name__}: a header has a character outside ASCII, which HTTP cannot send",
+            retryable=False,
+        )
     retryable = isinstance(exc, (httpx.TransportError, httpx.DecodingError)) and not isinstance(
         exc, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)
     )
@@ -183,7 +190,7 @@ class HttpxTransport:
     def send(self, request: Request) -> Response:
         try:
             raw = self._client.request(request.method, request.url, **_request_kwargs(request))
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
             raise _error(exc) from exc
         return _response(raw, request)
 
@@ -212,7 +219,7 @@ class AsyncHttpxTransport:
             raw = await self._client.request(
                 request.method, request.url, **_request_kwargs(request)
             )
-        except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
             raise _error(exc) from exc
         return _response(raw, request)
 

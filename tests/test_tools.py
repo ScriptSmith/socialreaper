@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import http.server
 import json
@@ -250,6 +251,60 @@ def test_csv_progress_is_saved_once_the_rows_are_written(tmp_path):
 def test_a_json_array_is_extended_when_a_query_continues(tmp_path):
     assert _interrupted(tmp_path, write_json, "items.json") == 4
     assert [item["id"] for item in json.loads((tmp_path / "items.json").read_text())] == EVERYTHING
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_a_csv_writer_holds_the_progress_of_the_iterator_it_is_given(tmp_path, asynchronous):
+    progress = tmp_path / "posts.progress"
+    path = tmp_path / "posts.csv"
+    client, _, _ = toy(ToyServer(posts=10, page_size=5))
+
+    async def collect(killed_after: int | None = None) -> None:
+        query = client.posts().resumable(progress, every=0)
+        iterator = aiter(query) if asynchronous else iter(query)
+        out = CsvWriter(path, append=True, progress=iterator)
+        for count in range(1, 100):
+            try:
+                post = await anext(iterator) if asynchronous else next(iterator)
+            except (StopIteration, StopAsyncIteration):
+                break
+            out.write(post)
+            if count == killed_after:
+                # Stopped outright, by kill -9 or a power cut: the CSV is never
+                # written, and only the operating system closes the temporary file.
+                assert out._spool is not None
+                out._spool.close()
+                return
+        out.close()
+
+    asyncio.run(collect(killed_after=6))
+    assert not path.exists()
+    asyncio.run(collect())
+    assert [row["id"] for row in rows(path)] == [f"p{n}" for n in range(10)]
+
+
+def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
+    client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
+    server.broken.add("p1")
+    progress = tmp_path / "progress.json"
+    path = tmp_path / "items.csv"
+
+    def copy() -> None:
+        iterator = iter(client.posts().comments().resumable(progress))
+        with CsvWriter(path, append=True, progress=iterator) as out:
+            for item in iterator:
+                out.write(item)
+
+    with pytest.raises(NotFoundError):
+        copy()
+    assert json.loads(progress.read_text())["items"] == 2
+    server.broken.clear()
+    copy()
+    assert [row["id"] for row in rows(path)] == EVERYTHING
+    # An iterator without a progress file has nothing to hold.
+    with CsvWriter(tmp_path / "plain.csv", progress=iter(client.posts())) as out:
+        out.write({"id": "x"})
+    assert [row["id"] for row in rows(tmp_path / "plain.csv")] == ["x"]
 
 
 # -- text that a file cannot hold ------------------------------------------------

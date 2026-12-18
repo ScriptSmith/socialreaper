@@ -59,7 +59,16 @@ Three things in this module follow from that:
   search pays for 10 posts. X often returns a few posts fewer than a page
   asked for, so each page after the first asks only for what the limit still
   needs. A `max_results` that you pass yourself is used for every page.
+  Only the `limit` of `search()` and `.posts()` sizes pages. `.limit(n)` on
+  the query, and `--total` on the command line, stop after `n` posts but
+  leave the pages at full size, so `x.search(..., limit=None).limit(10)`
+  pays for a page of 100.
 - No expansions are asked for unless you name them.
+
+A query that continues from a checkpoint, or from a progress file of
+`resumable()` or `--checkpoint`, asks again for the page it stopped in and
+skips the posts it already gave. X bills that page again, unless both runs
+fall on the same UTC day.
 
 `x.fetch("usage/credits")` returns the balance in dollars and
 `x.fetch("usage/tweets")` the number of posts read in the billing month.
@@ -203,7 +212,8 @@ second set of names. Everything read this way is billed in the same way.
 - Rate limits are per endpoint and per app, in windows of 15 minutes: 450
   recent searches, 300 user lookups, 10,000 timeline requests. The client
   reads X's rate-limit headers for each endpoint, waits when a window is
-  used up, and sends full-archive searches no faster than one a second.
+  used up, and sends full-archive searches no faster than one a second,
+  counting every query on the same client.
 - Running out of credits (HTTP 402) and reaching the monthly cap (HTTP 429,
   `usage-capped`) raise `QuotaExceededError` at once. Waiting does not help
   with either.

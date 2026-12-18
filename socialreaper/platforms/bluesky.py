@@ -97,6 +97,10 @@ _MISSING_NAMES = frozenset(
         "AccountDeactivated",
     }
 )
+#: Error names that mean an account is suspended or switched off. About someone
+#: else's account they mean it is not there to read; the account's own server
+#: answers them with 401 to every request of that account's session.
+_ACCOUNT_OFF = frozenset({"AccountTakedown", "AccountDeactivated"})
 # A missing profile or handle is a plain InvalidRequest; only the message tells.
 _MISSING_TEXT = re.compile(r"not found|could not (?:find|locate)|unable to resolve", re.IGNORECASE)
 
@@ -139,6 +143,11 @@ class _Session(Auth):
     def renewable(self) -> bool:
         """Whether a new access token can be had without logging in."""
         return self._refresh is not None
+
+    @property
+    def replaceable(self) -> bool:
+        """Whether a new access token can be had at all, by renewing or by logging in."""
+        return self.renewable or bool(self.identifier and self.password)
 
     def needs(self, request: Request) -> bool:
         return request.url.startswith(self.service + "/")
@@ -584,7 +593,7 @@ class Bluesky(Client):
     name: ClassVar[str] = "bluesky"
     title: ClassVar[str] = "Bluesky"
     base_url: ClassVar[str] = "https://public.api.bsky.app/xrpc"
-    env: ClassVar[tuple[str, ...]] = ("identifier", "app_password")
+    env: ClassVar[tuple[str, ...]] = ("identifier", "app_password", "session")
     openapi_url: ClassVar[str | None] = "https://endpoints.bsky.app/openapi.bluesky-app.json"
 
     def __init__(
@@ -691,6 +700,9 @@ class Bluesky(Client):
         if name in ("ExpiredToken", "InvalidToken"):
             error = self._fail(response, AuthenticationError, message=message, code=code)
             return self._expired(response, error)
+        if name in _ACCOUNT_OFF and status == 401:
+            # The session's own account: no other parent would fare any better.
+            return self._fail(response, AuthenticationError, message=message or name, code=code)
         if name in _MISSING_NAMES or (status == 400 and _MISSING_TEXT.search(message)):
             return self._fail(response, NotFoundError, message=message or name, code=code)
         if name in ("BlockedActor", "BlockedByActor"):
@@ -737,10 +749,10 @@ class Bluesky(Client):
             # The client retries after an authentication error, and from now
             # on this method goes through the session. That retry is the
             # client's one chance to renew the access token, which may be a
-            # saved one that has run out, so it is renewed first if that needs
-            # no login.
+            # saved one that has run out, so it is replaced first, by renewing
+            # it or by logging in. Without either it is tried as it is.
             self._session_only.add(method)
-            if self._session.renewable:
+            if self._session.replaceable:
                 self._session.expire()
         text = message or f"{method} was refused without a session"
         return self._fail(response, AuthenticationError, message=text, code=code)
@@ -805,7 +817,8 @@ class Bluesky(Client):
         """One account, with its description and its follower, follow and post counts.
 
         Its edges, such as ``.posts()``, go straight to their own request
-        without looking the profile up first.
+        without looking the profile up first, so ``with_parent()`` on them
+        adds the handle or DID read from ``actor``, not one looked up.
 
         :param actor: A handle (``bsky.app`` or ``@bsky.app``), a DID
             (``did:plc:...``) or a bsky.app profile URL.

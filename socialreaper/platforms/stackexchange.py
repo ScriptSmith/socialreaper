@@ -548,9 +548,14 @@ class StackExchange(Client):
             stated = _SECONDS.search(message)
             wait = float(stated.group(1)) if stated else None
             # Throttling for speed lasts minutes at most, so a wait of hours
-            # can only be the daily quota.
-            spent = self.quota_remaining is not None and self.quota_remaining <= 0
-            if spent or (wait is not None and wait >= 3600):
+            # can only be the daily quota. The last quota figure decides only
+            # when no wait is stated: the quota may have been renewed after
+            # that figure was read.
+            if wait is not None:
+                spent = wait >= 3600
+            else:
+                spent = self.quota_remaining is not None and self.quota_remaining <= 0
+            if spent:
                 cls = QuotaExceededError
             return self._fail(response, cls, message=message, code=code, retry_after=wait)
         if cls is BadRequestError and "`key`" in message:
@@ -585,12 +590,15 @@ class StackExchange(Client):
     def _lookup(
         self, path: str, ids: Sequence[Any], site: str, params: dict[str, Any]
     ) -> Node[Item]:
-        """A node that fetches objects by id, 100 per request. ``path`` has ``{ids}``."""
+        """A node that fetches objects by id, 100 per request or the client's smaller page size.
+
+        ``path`` has ``{ids}``.
+        """
         nodes = [
             self._list(
                 path.format(ids=_vector(part)), None, site, {"pagesize": len(part), **params}
             )
-            for part in chunks(ids, BATCH)
+            for part in chunks(ids, self._page_size(None, BATCH))
         ]
         return nodes[0] if len(nodes) == 1 else Concat(nodes)
 

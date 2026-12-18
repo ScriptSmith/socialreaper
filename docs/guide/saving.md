@@ -6,8 +6,10 @@ Items are dictionaries, so anything that stores dictionaries will do.
 ## One call
 
 Each function takes any iterable of items, a query included, and returns how
-many it wrote. The query is collected as it is written, so results are not
-held in memory first.
+many it wrote. `write_jsonl` and `write_csv` collect the query as they write
+it, so results are not held in memory first. `write_json` holds them all in
+memory and writes the array at the end, so for a long collection use one of
+the others.
 
 ```python
 from socialreaper.tools import write_csv, write_json, write_jsonl
@@ -75,6 +77,22 @@ with JsonlWriter("items.jsonl", append=True) as out:
 know its columns until it has seen every item, so it keeps rows in a
 temporary file and writes the CSV when it is closed; memory use stays flat
 however many items there are.
+
+With a {meth}`~socialreaper.Query.resumable` query, give `CsvWriter` the
+query's iterator as `progress`. Otherwise the query saves its progress while
+the rows are still in the temporary file, and if the process is killed the
+next run skips items that the CSV never got. With `progress`, the progress is
+saved once the CSV is written:
+
+```python
+query = query.resumable("items.progress")
+iterator = aiter(query)
+with CsvWriter("items.csv", append=True, progress=iterator) as out:
+    async for item in iterator:
+        out.write(item)
+```
+
+`write_csv` does this by itself, and `JsonlWriter` needs nothing of the kind.
 
 ## Flattening yourself
 

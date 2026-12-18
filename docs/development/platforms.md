@@ -45,7 +45,12 @@ optional in the environment too.
 (`socialreaper/auth.py`), which adds them just before sending. Requests end up
 in logs, error messages, checkpoints and cassettes. If the API returns
 ready-made "next page" URLs that embed a token, build the next request with
-`Request.from_url(url, drop=["access_token"])`.
+`Request.from_url(url, drop=["access_token"])`. Any `Request` moves a query
+string in its URL into `params` when it is made, so `request.url` never has
+one and adding a parameter later cannot lose it. A credential that goes in a
+header of the module's own `Auth` should pass through
+`clean_credential(value, what, header=True)`, which refuses a line break or a
+character outside ASCII without showing the value.
 
 Override these hooks as the API needs:
 
@@ -183,7 +188,9 @@ API's real error bodies. They are the tests that run everywhere, so they
 should cover the module's own logic. Cover at least: how credentials are sent, bad
 credentials, a missing resource, a bad parameter, throttling (and that the
 client waits the right time), quota exhaustion if the API has quotas, and any
-pagination quirk the module handles.
+pagination quirk the module handles. `MockTransport` receives each `Request`
+as data and never builds a URL. To check what goes over the wire, put an
+`httpx.MockTransport` behind `HttpxTransport` instead.
 
 If an endpoint cannot be recorded (no working credential, a paid call, an
 empty quota), write the cassette by hand from the documented response shape,

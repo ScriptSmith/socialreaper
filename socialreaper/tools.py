@@ -24,7 +24,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 import httpx
 
-from .query import Query, QueryIterator
+from .query import AsyncQueryIterator, Query, QueryIterator
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -128,6 +128,19 @@ class CsvWriter:
     Text that ``encoding`` cannot hold, such as half of an emoji that an API
     cut off, is written as a backslash escape like ``\\ud83d``.
 
+    A :meth:`~socialreaper.Query.resumable` query saves its progress as the
+    loop goes, while the rows are still in the temporary file. If the
+    process is then killed, the progress file says those items are done and
+    the CSV does not have them. Pass the query's iterator as ``progress``
+    and its progress is saved only once the CSV is written::
+
+        iterator = iter(query.resumable("posts.progress"))
+        with CsvWriter("posts.csv", append=True, progress=iterator) as out:
+            for post in iterator:
+                out.write(post)
+
+    :func:`write_csv` does this by itself.
+
     :param path: The file to write.
     :param fields: The columns, in order. Other keys are left out.
     :param append: Add to an existing file instead of replacing it. If the new
@@ -136,6 +149,9 @@ class CsvWriter:
     :param separator: The separator :func:`flatten` uses.
     :param headers: Write the header row.
     :param encoding: Text encoding of the file.
+    :param progress: The iterator of a resumable query whose items are
+        written here, synchronous or asynchronous. Its progress is saved
+        when the CSV has been written, and not before.
     """
 
     def __init__(
@@ -148,6 +164,7 @@ class CsvWriter:
         separator: str = ".",
         headers: bool = True,
         encoding: str = "utf-8",
+        progress: QueryIterator[Any] | AsyncQueryIterator[Any] | None = None,
     ) -> None:
         self.path = Path(path)
         self.count = 0
@@ -158,6 +175,7 @@ class CsvWriter:
         self._separator = separator
         self._headers = headers
         self._encoding = encoding
+        self._held = _hold(progress)
         self._spool: IO[str] | None = tempfile.TemporaryFile(  # noqa: SIM115
             "w+", encoding="utf-8", newline="\n"
         )
@@ -172,7 +190,7 @@ class CsvWriter:
         self.count += 1
 
     def close(self) -> None:
-        """Write the CSV file."""
+        """Write the CSV file, then save the progress of the ``progress`` iterator."""
         spool, self._spool = self._spool, None
         if spool is None:
             return
@@ -180,6 +198,8 @@ class CsvWriter:
             self._finish(spool)
         finally:
             spool.close()
+        if self._held is not None:
+            self._held._save()
 
     def _existing_fields(self) -> list[str] | None:
         if not (self._append and self.path.is_file() and self.path.stat().st_size > 0):
@@ -265,9 +285,6 @@ def write_csv(
     """
     append = append or _continuing(items)
     iterator = iter(items)
-    # Rows reach the file only when the writer closes, so the query's progress
-    # is saved after that, never ahead of what the file holds.
-    held = _hold(iterator)
     writer = CsvWriter(
         path,
         fields=fields,
@@ -276,14 +293,13 @@ def write_csv(
         separator=separator,
         headers=headers,
         encoding=encoding,
+        progress=iterator if isinstance(iterator, QueryIterator) else None,
     )
     try:
         for item in iterator:
             writer.write(item)
     finally:
         writer.close()
-        if held is not None:
-            held._save()
     return writer.count
 
 
@@ -374,9 +390,11 @@ def _replace(target: Path, text: str) -> None:
         raise
 
 
-def _hold(iterator: Iterator[Any]) -> QueryIterator[Any] | None:
+def _hold(
+    iterator: Iterator[Any] | QueryIterator[Any] | AsyncQueryIterator[Any] | None,
+) -> QueryIterator[Any] | AsyncQueryIterator[Any] | None:
     """A resumable query's iterator, set to save progress only when told to."""
-    if isinstance(iterator, QueryIterator) and iterator._progress is not None:
+    if isinstance(iterator, (QueryIterator, AsyncQueryIterator)) and iterator._progress is not None:
         iterator._autosave = False
         return iterator
     return None

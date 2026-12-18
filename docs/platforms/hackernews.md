@@ -108,7 +108,8 @@ Paths given to `fetch()` and `paginate()` go to the search API when they
 start with `search`, `search_by_date`, `items` or `users`, and to the
 official API otherwise, which gets `.json` added: `hn.fetch("maxitem")` is the
 newest item's id, and `hn.fetch("updates")` lists the items and profiles that
-changed lately.
+changed lately. A query string in the path is kept, and `.json` goes before
+it: `hn.paginate("search?query=rust&tags=story")`.
 
 ## Comments
 

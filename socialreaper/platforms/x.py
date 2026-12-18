@@ -187,8 +187,7 @@ class _Billed(Paged[Item]):
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         limit = self.limit
         if limit is None or not isinstance(client, X):
-            yield from super().flow(client, state)
-            return
+            return (yield from super().flow(client, state))
         size = client._max_results
         # Items delivered so far, and how many of the next page were delivered
         # before the run that ``state`` continues.
@@ -206,7 +205,7 @@ class _Billed(Paged[Item]):
             left = size(limit - seen, self.minimum, self.maximum)
             return replace(page, next=page.next.with_params(max_results=left))
 
-        yield from Paged.flow(replace(self, parse=sized), client, state)
+        return (yield from Paged.flow(replace(self, parse=sized), client, state))
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -348,6 +347,14 @@ def _name(username: str) -> str:
     return username.strip().removeprefix("@")
 
 
+def _left(remaining: Any) -> bool:
+    """Whether a window's ``remaining``, as X gave it, says requests are left."""
+    try:
+        return int(remaining) > 0
+    except (TypeError, ValueError):
+        return False
+
+
 class X(Client):
     """Client for the X API v2.
 
@@ -378,6 +385,10 @@ class X(Client):
         if not bearer_token:
             raise ConfigurationError("X needs a bearer_token")
         super().__init__(BearerAuth(bearer_token), **options)
+        # Full-archive search also allows one request a second, which no
+        # header reports. Each request reserves its slot, so searches running
+        # together on one client share the pace.
+        self._limiter.space(ARCHIVE, 1.0)
 
     # -- hooks ---------------------------------------------------------------
 
@@ -418,10 +429,6 @@ class X(Client):
             if remaining <= 0:
                 return limit
             found = found or limit
-        if bucket == ARCHIVE:
-            # Full-archive search also allows one request a second, which no
-            # header reports. Calling the window empty for a second spaces them.
-            return RateLimit(0, 1.0, bucket)
         return found
 
     def _error(self, response: Response) -> ApiError | None:
@@ -461,18 +468,24 @@ class X(Client):
         return self._fail(response, message=message, code=code)
 
     def _wait(self, response: Response, problem: Mapping[str, Any]) -> float | None:
-        """Seconds until a throttled request may be sent again, if X said."""
+        """Seconds until a throttled request may be sent again, if X said.
+
+        A window's reset counts only when that window has no requests left.
+        Otherwise something else throttled the request, such as the archive's
+        one request a second, and the client backs off instead.
+        """
         wait = self._retry_after(response)
         stated, reset = problem.get("retry_after"), problem.get("reset")
         if wait is None and isinstance(stated, (int, float)):
             wait = float(stated)
-        if wait is None and isinstance(reset, (int, float)):
+        if wait is None and isinstance(reset, (int, float)) and not _left(problem.get("remaining")):
             # When the window that blocked the request resets, 24 hours or 15 minutes.
             wait = self._until(reset)
         if wait is None:
             daily = response.headers.get("x-app-limit-24hour-remaining") == "0"
             prefix = "x-app-limit-24hour" if daily else "x-rate-limit"
-            wait = self._until(response.headers.get(f"{prefix}-reset"))
+            if not _left(response.headers.get(f"{prefix}-remaining")):
+                wait = self._until(response.headers.get(f"{prefix}-reset"))
         return None if wait is None else max(wait, 1.0)
 
     def _operation_request(
@@ -710,5 +723,8 @@ class X(Client):
         if not archive:
             return Posts(self, self._list("tweets/search/recent", limit, 10, BATCH, options))
         # X caps archive pages at 100 when they carry context annotations.
-        annotated = "context_annotations" in str(options.get(POST_FIELDS, "")).split(",")
+        annotated = any(
+            "context_annotations" in str(options.get(name, "")).split(",")
+            for name in (POST_FIELDS, OTHER_POST_FIELDS)
+        )
         return Posts(self, self._list(ARCHIVE, limit, 10, BATCH if annotated else 500, options))

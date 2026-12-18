@@ -33,7 +33,21 @@ from ..exceptions import (
     RateLimitError,
 )
 from ..http import Request, Response
-from ..query import DONE, Emit, Fixed, Flow, Item, Node, Page, Paged, Query, State
+from ..query import (
+    DONE,
+    Emit,
+    Fixed,
+    Flow,
+    Item,
+    Node,
+    Page,
+    Paged,
+    Query,
+    State,
+    _fits,
+    _restored,
+    _saved,
+)
 from ..ratelimit import RateLimit
 from ..util import compact, listify, rfc3339
 
@@ -62,6 +76,12 @@ _LISTS = (
 
 #: The error code of a route that wants a logged-in user.
 _LOGIN_REQUIRED = 1034
+
+# Parameters that say where a page starts. A next link that leaves them out
+# starts somewhere else, and some may not be sent together.
+_PLACES = frozenset(
+    {"offset", "page", "page_number", "before", "after", "before_timestamp", "since_id"}
+)
 
 
 class _Query(Query[Item]):
@@ -210,6 +230,10 @@ class Posts(_Query):
         return self._each(child, Query)
 
 
+#: What a checkpoint of :class:`_Tagged` holds.
+_TAGGED = frozenset({"request", "index", "count", "seen"})
+
+
 @dataclass(frozen=True)
 class _Tagged(Node[Item]):
     """Follows ``/tagged``, which has no next link.
@@ -226,17 +250,20 @@ class _Tagged(Node[Item]):
     limit: int | None = None
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        if (state and state.get("done") is True) or (self.limit is not None and self.limit <= 0):
-            return
+        state = _fits(state, "tagged", _TAGGED, "request")
+        if state and state.get("done") is True:
+            return None
         request: Request | None = self.request
         index = 0
         count = 0
         seen: dict[str, int | None] = {}
         if state:
-            request = Request.from_dict(state["request"])
+            request = _restored(state["request"], self.request)
             index = int(state.get("index", 0))
             count = int(state.get("count", 0))
             seen = _seen(state.get("seen"))
+        if self.limit is not None and count >= self.limit:
+            return state or {"request": _saved(self.request), "index": 0, "count": 0}
         while request is not None:
             response = yield from client._exchange(request)
             posts = _tagged_posts(response)
@@ -249,25 +276,25 @@ class _Tagged(Node[Item]):
                 if position < index:
                     continue
                 count += 1
-                if self.limit is not None and count >= self.limit:
-                    yield Emit(posts[position], DONE)
-                    return
                 if place + 1 < len(fresh):
                     after: State = {
-                        "request": request.to_dict(),
+                        "request": _saved(request),
                         "index": fresh[place + 1],
                         "seen": seen,
                     }
                 elif following is not None:
-                    after = {"request": following.to_dict(), "index": 0, "seen": carried}
+                    after = {"request": _saved(following), "index": 0, "seen": carried}
                 else:
                     after = DONE
                 if after is not DONE and self.limit is not None:
                     after["count"] = count
                 yield Emit(posts[position], after)
+                if self.limit is not None and count >= self.limit:
+                    return None if after is DONE else after
             index = 0
             seen = carried
             request = following
+        return None
 
 
 def _post_id(post: Item) -> str:
@@ -403,6 +430,11 @@ def _indexed(name: str, values: Any) -> dict[str, Any]:
     return {f"{name}[{number}]": item for number, item in enumerate(items)}
 
 
+def _base(name: str) -> str:
+    """A parameter's name without the index that Tumblr puts after a list's name."""
+    return name.split("[", 1)[0]
+
+
 def _flatten(params: Mapping[str, Any]) -> dict[str, Any]:
     """Query parameters from a next link, with lists and objects spelled the way Tumblr reads them."""
     flat: dict[str, Any] = {}
@@ -520,10 +552,16 @@ class Tumblr(Client):
             if not isinstance(href, str):
                 return None
             params = dict(parse_qsl(urlsplit(href).query, keep_blank_values=True))
-        # The link repeats every parameter of the request and adds the cursor.
-        # It names no key today, and must not put one into a request if it ever does.
+        # The link of a list of posts repeats every parameter of the request
+        # and adds the cursor, but those in Tumblr's documentation name only
+        # the cursor. What the request asked for, apart from where to start,
+        # carries over unless the link says otherwise. The link names no key
+        # today, and must not put one into a request if it ever does.
         params = {name: value for name, value in params.items() if name != "api_key"}
-        return request.replace(params=_flatten(params))
+        following = _flatten(params)
+        named = {_base(name) for name in following} | _PLACES
+        kept = {name: value for name, value in request.params.items() if _base(name) not in named}
+        return request.replace(params={**kept, **following})
 
     def _blog_page(self, response: Response) -> Page[Item]:
         data = _unwrap(response)

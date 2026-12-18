@@ -504,6 +504,16 @@ def test_an_earlier_session_is_used_instead_of_logging_in():
     assert transport.requests[1].headers["Authorization"] == "Bearer refresh-0"
 
 
+def test_a_session_can_come_from_the_environment():
+    earlier = {"accessJwt": "access-0", "refreshJwt": "refresh-0", "did": "did:plc:me"}
+    transport = MockTransport([FEED_PAGE])
+    environ = {"SOCIALREAPER_BLUESKY_SESSION": json.dumps(earlier)}
+    client = Bluesky.from_env(environ=environ, transport=transport)
+    client.timeline().collect()
+    (request,) = transport.requests
+    assert request.headers["Authorization"] == "Bearer access-0"
+
+
 def test_a_refresh_token_that_is_turned_down_means_logging_in_again():
     earlier = {"accessJwt": "access-0", "refreshJwt": "refresh-0"}
     client, transport = signed_in(EXPIRED, EXPIRED, session(1), FEED_PAGE, session=earlier)
@@ -562,6 +572,23 @@ def test_a_saved_session_is_renewed_when_a_method_moves_to_it():
     )
     assert len(client.search("cats").collect()) == 2
     assert transport.requests[2].headers["Authorization"] == "Bearer access-0"
+
+    # With a password as well, a login replaces it.
+    client, transport = signed_in(
+        page("at://a/x/1", cursor="abc"),
+        json_response(text="", status=403),
+        session(1),
+        page("at://a/x/2"),
+        session={"accessJwt": "access-0"},
+    )
+    assert len(client.search("cats").collect()) == 2
+    assert [request.url.rsplit(".", 1)[-1] for request in transport.requests] == [
+        "searchPosts",
+        "searchPosts",
+        "createSession",
+        "searchPosts",
+    ]
+    assert transport.requests[3].headers["Authorization"] == "Bearer access-1"
 
 
 def test_concurrent_queries_renew_an_expired_token():
@@ -809,6 +836,25 @@ def test_errors_are_told_apart_by_name(status, body, error, code):
     assert len(transport.requests) == 1
 
 
+def test_a_suspended_account_is_missing_unless_it_is_the_sessions_own():
+    # What the App View and the account's server answer, from Bluesky's own source.
+    suspended = json_response(
+        {"error": "AccountTakedown", "message": "Account has been suspended"}, 400
+    )
+    client, _ = offline(suspended)
+    with pytest.raises(NotFoundError, match="suspended"):
+        client.profile("a.example").collect()
+
+    taken_down = {"error": "AccountTakedown", "message": "Account has been taken down"}
+    client, transport = signed_in(
+        session(), json_response(taken_down, 401), json_response(taken_down, 401)
+    )
+    with pytest.raises(AuthenticationError, match="taken down") as caught:
+        client.profile("me.example").likes().skip_errors().collect()
+    assert caught.value.code == "AccountTakedown"
+    assert len(transport.requests) == 3
+
+
 def test_a_page_of_html_is_still_an_error():
     html = "<html><head><title>403 Forbidden</title></head><body>403</body></html>"
     client, _ = offline(json_response(text=html, status=403))
@@ -915,6 +961,23 @@ def test_replies_are_the_direct_replies_in_the_thread():
         "at://b/x/1",
         "at://b/x/3",
     ]
+
+
+def test_a_reply_deleted_between_runs_is_passed_over():
+    def thread(*replies: Any) -> Any:
+        return json_response({"thread": {"post": {"uri": POST}, "replies": list(replies)}})
+
+    reply = {"post": {"uri": "at://b/x/1"}}
+    likes = json_response({"likes": [{"actor": {"did": "did:plc:a"}}], "cursor": "c1"})
+    client, _ = offline(thread(reply), likes)
+    iterator = iter(client.post(POST).replies().likes())
+    next(iterator)
+    saved = iterator.checkpoint
+    gone = {"$type": "app.bsky.feed.defs#notFoundPost", "uri": "at://b/x/1", "notFound": True}
+    later = {"post": {"uri": "at://b/x/2"}}
+    client, transport = offline(thread(gone, later), json_response({"likes": []}))
+    assert client.post(POST).replies().likes().resume(saved).collect() == []
+    assert [request.params["uri"] for request in transport.requests] == [POST, "at://b/x/2"]
 
 
 def test_replies_of_replies_go_past_a_deleted_or_blocked_reply():

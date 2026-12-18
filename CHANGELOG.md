@@ -13,7 +13,7 @@ for how to update 1.x code.
 - Chained, lazy queries that work with both `for` and `async for`.
 - Checkpoints: any query can continue from where an error or interruption
   stopped it, and `query.resumable(path)` does so by itself when a script is
-  run again.
+  run again. A run with a higher limit continues where a lower one stopped.
 - Calls to any endpoint by path (`fetch`, `paginate`), by OpenAPI operation id
   (`call`, `operations`) and with GraphQL (`graphql`).
 - The `socialreaper` command, with indented and coloured output on a
@@ -26,6 +26,8 @@ for how to update 1.x code.
 - Credentials go only to the platform's own host and only over HTTPS, also
   when a request is redirected, and logs and error messages hide them.
 - `tools.write_csv`, `write_jsonl`, `write_json`, `CsvWriter` and `JsonlWriter`.
+  `CsvWriter(progress=iterator)` saves a resumable query's progress only once
+  its rows are written.
 - `socialreaper.testing`, with mock, recording and replaying transports, and
   an anonymiser for recordings.
 - Retry policies: `Retry(...)` or any function, through the `retry` option.

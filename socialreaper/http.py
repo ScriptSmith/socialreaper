@@ -17,7 +17,7 @@ import json as jsonlib
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, cast
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode
 
 from .exceptions import ResponseError
 
@@ -62,6 +62,33 @@ def clean_params(params: Params | None) -> dict[str, str | list[str]]:
     return cleaned
 
 
+def split_query(url: str, drop: Iterable[str] = ()) -> tuple[str, dict[str, str | list[str]]]:
+    """``url`` without its query string and fragment, and the parameters of that query.
+
+    The parameters keep their order, and a name that appears more than once
+    gets a list. A URL without a query string or fragment comes back as it is.
+
+    :param drop: Names of parameters to leave out.
+    """
+    head, hash_mark, _ = url.partition("#")
+    bare, question_mark, query = head.partition("?")
+    if not (hash_mark or question_mark):
+        return url, {}
+    dropped = set(drop)
+    params: dict[str, str | list[str]] = {}
+    for name, value in parse_qsl(query, keep_blank_values=True):
+        if name in dropped:
+            continue
+        existing = params.get(name)
+        if existing is None:
+            params[name] = value
+        elif isinstance(existing, list):
+            existing.append(value)
+        else:
+            params[name] = [existing, value]
+    return bare, params
+
+
 @dataclass(frozen=True, slots=True)
 class Request:
     """One HTTP request, as data.
@@ -70,6 +97,11 @@ class Request:
     URL. ``params`` are query parameters: ``None`` values are dropped,
     booleans become ``true``/``false`` and sequences repeat the parameter.
     ``json`` is a JSON body and ``data`` a form-encoded body.
+
+    A query string in ``url`` is moved into ``params``, in its order and
+    before them, so that adding a parameter later cannot lose it. A
+    parameter in ``params`` wins over one of the same name in the query
+    string. The fragment is dropped, since it never reaches the server.
     """
 
     method: str
@@ -81,7 +113,12 @@ class Request:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "method", self.method.upper())
-        object.__setattr__(self, "params", clean_params(self.params))
+        params = clean_params(self.params)
+        url, found = split_query(self.url)
+        if url != self.url:
+            object.__setattr__(self, "url", url)
+            params = {**found, **params}
+        object.__setattr__(self, "params", params)
         object.__setattr__(self, "headers", dict(self.headers))
         if self.data is not None:
             object.__setattr__(self, "data", clean_params(self.data))
@@ -99,20 +136,7 @@ class Request:
         ready-made "next page" URL often embed the access token in it, and
         that must not end up in a request.
         """
-        parts = urlsplit(url)
-        dropped = set(drop)
-        params: dict[str, str | list[str]] = {}
-        for name, value in parse_qsl(parts.query, keep_blank_values=True):
-            if name in dropped:
-                continue
-            existing = params.get(name)
-            if existing is None:
-                params[name] = value
-            elif isinstance(existing, list):
-                existing.append(value)
-            else:
-                params[name] = [existing, value]
-        bare = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+        bare, params = split_query(url, drop)
         return cls(method, bare, params)
 
     def replace(self, **changes: Any) -> Request:

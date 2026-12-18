@@ -576,6 +576,32 @@ def test_next_links_are_followed_and_a_key_in_one_is_dropped():
     assert len(transport.requests) == 2
 
 
+def test_a_next_link_that_names_only_its_cursor_keeps_the_format_and_filters_asked_for():
+    # Tumblr's documentation shows links that carry nothing but the cursor.
+    link = next_link("blog/staff/posts", page_number="n2")
+    client, transport, _ = offline(ok({"posts": [{"id": 1}], "_links": link}), ok({"posts": []}))
+    client.blog("staff").posts(
+        tag=["a", "b"], npf=False, filter="text", notes_info=True, reblog_info=True
+    ).collect()
+    first, second = transport.requests
+    assert second.params == {**first.params, "page_number": "n2"}
+
+
+def test_a_next_link_replaces_the_place_the_request_started_from():
+    # Tumblr refuses offset together with before or after.
+    link = next_link("blog/staff/likes", before="1700000000")
+    client, transport, _ = offline(
+        ok({"liked_posts": [{"id": 1}], "_links": link}), ok({"liked_posts": []})
+    )
+    client.blog("staff").likes(after=1600000000, offset=0).collect()
+    assert transport.requests[1].params == {
+        "limit": "20",
+        "npf": "true",
+        "before": "1700000000",
+        "api_key": "the-api-key",
+    }
+
+
 def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
     # Following the link of a list sorted oldest first gives an empty page.
     link = next_link("blog/staff/posts", limit="2", sort="asc", tumblelog="staff", page_number="x")
@@ -858,6 +884,41 @@ def test_tagged_keeps_its_limit_and_resumes_exactly():
     iterator = iter(query)
     assert next(iterator)["id"] == 4
     assert [post["id"] for post in query.resume(iterator.checkpoint)] == [2, 3, 1]
+
+
+def test_tagged_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path):
+    posts = [{"id": n, "timestamp": 1000 - n} for n in range(10)]
+
+    def answer(request):
+        before = int(request.params.get("before", 10_000))
+        older = [post for post in posts if post["timestamp"] < before]
+        return ok(older[: int(request.params["limit"])])
+
+    transport = MockTransport(answer)
+    client = Tumblr("the-api-key", transport=transport)
+    instant(client)
+    progress = tmp_path / "tagged.json"
+
+    def run(limit: int) -> list[int]:
+        query = client.tagged("x", limit=limit, api_key="a-made-up-key")
+        return [post["id"] for post in query.resumable(progress)]
+
+    assert run(2) == [0, 1]
+    assert "a-made-up-key" not in progress.read_text()
+    transport.requests.clear()
+    assert run(4) == [2, 3]
+    assert [sent.params["before"] for sent in transport.requests] == ["999"]
+    transport.requests.clear()
+    assert run(4) == []
+    assert transport.requests == []
+
+
+def test_tagged_refuses_a_checkpoint_of_another_query():
+    client, transport, _ = offline()
+    for other in ({"skip": 3}, {"parent": None, "child": None}):
+        with pytest.raises(ConfigurationError, match="a tagged step cannot continue"):
+            client.tagged("x").resume(other).collect()
+    assert transport.requests == []
 
 
 def test_generic_pagination_reads_every_shape_of_list():

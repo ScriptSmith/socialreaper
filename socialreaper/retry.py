@@ -4,12 +4,16 @@ A client asks its retry policy about every failed request it could try again:
 network failures, server errors, throttling, and anything else the API
 refused. The policy answers with the seconds to wait, or ``None`` to give up
 and raise. :class:`Retry` is the default; any function with the same
-signature can replace it::
+signature can replace it. A function that returns ``None`` for a
+:class:`~socialreaper.RateLimitError` makes throttles raise at once, so hand
+what it does not decide itself to a :class:`Retry`::
+
+    usual = Retry()
 
     def patient(error: ApiError, attempt: int) -> float | None:
-        if isinstance(error, (NetworkError, ServerError)) and attempt <= 10:
-            return 30.0 * attempt
-        return None
+        if isinstance(error, (NetworkError, ServerError)):
+            return 30.0 * attempt if attempt <= 10 else None
+        return usual(error, attempt)
 
     youtube = YouTube.from_env(retry=patient)
 """
@@ -43,7 +47,9 @@ class Retry:
 
     Throttling is waited out up to ``throttles`` times for one request, for as
     long as the API says (or 5 seconds, then 10, doubling up to 5 minutes, when
-    it does not say). The client's ``max_wait`` still caps any one wait.
+    it does not say). A stated wait of under a second is taken once, and
+    counts as not stated after that. The client's ``max_wait`` still caps any
+    one wait.
     Exhausted quotas are never retried: waiting does not refill them.
 
     :param attempts: Retries after a failure of a type in ``on``. ``0`` never retries.

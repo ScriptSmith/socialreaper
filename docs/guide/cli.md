@@ -105,10 +105,12 @@ crash, run the same command again: it continues from where it stopped and adds
 to the output. When the collection has finished, running it again does
 nothing.
 
-- JSON Lines output is cut back to the last recorded point before the run
-  continues, so no item is written twice. Only the file the checkpoint was
-  recorded with is cut: a run that writes to another file adds to it and
-  leaves the rest of it alone.
+- JSON Lines output, to a file or to standard output, gets the items a page
+  at a time, just before the next request, and progress is recorded right
+  after. So even a run that is killed outright leaves no item in the output
+  that its checkpoint does not cover, and nothing is ever cut from the file.
+  Several commands can add to one file with `--append`, each with its own
+  checkpoint.
 - CSV is written when the run ends, so a run that crashes outright starts
   again from the last run that ended.
 - JSON output cannot be added to, so it does not work with `--checkpoint`.
@@ -116,7 +118,10 @@ nothing.
   counts is the platform, the steps and their arguments. Settings after the
   platform name, credentials among them, are not stored in the file and can
   change between runs, and so can options such as `-o`, `--total` and `-v`.
-  A `--total` counts the items of every run together.
+  The value of a parameter with a credential's name, such as
+  `access_token=...` after `paginate`, is not stored either.
+- A `--total` counts the items of every run together. A run that stopped at
+  its `--total` can be continued with a higher one, or with none.
 - A checkpoint file made by another version of socialreaper may be refused;
   delete it to start again.
 
@@ -139,11 +144,18 @@ output stopped early, as `head` does. That last stop is silent, and with
 - A positional value that starts with `-` goes after `--`, which makes the
   next word a value whatever it looks like:
   `socialreaper youtube video -- -kJQP7kiw5Fk comments`.
+- A word that names a step that can follow starts that step, unless the step
+  before it still needs a required value. So
+  `socialreaper stackexchange questions answers` gives the answers to every
+  question, and `socialreaper youtube search comments` gives the comments on
+  every video a search with no words finds. To search for "comments", put
+  `--` before it: `socialreaper youtube search -- comments`.
 - Its options are `--name value` or `--name=value`. Yes-or-no options are
   `--name` and `--no-name`.
 - An option given more than once becomes a list: `--language en --language de`.
 - `-P name=value` passes any other parameter straight to the API:
-  `-P first=50`.
+  `-P first=50`. A name the step has an option for, such as `limit`, is
+  refused: use the option.
 
 ## Any endpoint
 

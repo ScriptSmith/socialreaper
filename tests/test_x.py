@@ -12,6 +12,7 @@ for errors, throttling and paging that cannot be recorded on demand.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 
 import pytest
@@ -682,6 +683,30 @@ def test_resuming_after_a_short_page_asks_for_what_is_left(taken, expected):
     assert transport.requests[-1].params["pagination_token"] == f"t{len(expected) - 1}"
 
 
+def test_a_search_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path):
+    # Every post on a page is billed, so a higher limit must not ask for the first posts again.
+    def handle(request):
+        start = int(request.params.get("pagination_token", 0))
+        end = start + int(request.params["max_results"])
+        return json_response(page(*map(str, range(start, end)), next_token=str(end)))
+
+    transport = MockTransport(handle)
+    client = X("the-bearer-token", transport=transport)
+    instant(client)
+    progress = tmp_path / "search.json"
+
+    def run(limit: int) -> list[str]:
+        return [post["id"] for post in client.search("python", limit=limit).resumable(progress)]
+
+    assert run(10) == [str(n) for n in range(10)]
+    transport.requests.clear()
+    assert run(25) == [str(n) for n in range(10, 25)]
+    assert [request.params["pagination_token"] for request in transport.requests] == ["10", "20"]
+    transport.requests.clear()
+    assert run(25) == []
+    assert transport.requests == []
+
+
 def test_a_limit_stops_before_the_next_page():
     client, transport = offline(json_response(page("1", "2", "3", "4", "5", next_token="t1")))
     assert len(client.user(id=5).posts(limit=3).collect()) == 3
@@ -845,6 +870,47 @@ def test_archive_search_is_spaced_a_second_apart():
     # X caps these pages at 100 when they carry context annotations.
     client.search("python", archive=True, limit=None, fields="context_annotations").collect()
     assert transport.requests[2].params["max_results"] == "100"
+
+
+def test_the_cap_for_context_annotations_holds_in_the_post_vocabulary():
+    client, transport = offline(json_response(page("1")))
+    client.search("python", archive=True, limit=None, post_fields="context_annotations").collect()
+    assert transport.requests[0].params["max_results"] == "100"
+
+
+def test_archive_searches_running_together_on_one_client_are_spaced_out():
+    class Awaiting(MockTransport):
+        async def asend(self, request):
+            await asyncio.sleep(0)
+            return self._answer(request)
+
+    window = {"x-rate-limit-remaining": "290", "x-rate-limit-reset": "1000900"}
+    transport = Awaiting(lambda request: json_response(page("1"), headers=window))
+    client = X("the-bearer-token", transport=transport)
+    clock = instant(client)
+
+    async def together():
+        await asyncio.gather(
+            *(client.search(f"q{n}", archive=True, limit=10).acollect() for n in range(3))
+        )
+
+    asyncio.run(together())
+    assert len(transport.requests) == 3
+    assert clock.sleeps == [1.0, 1.0]
+    # What X reported, not the spacing.
+    assert client.stats.remaining == 290
+
+
+def test_a_throttle_with_requests_left_in_the_window_is_not_waited_out_to_the_reset():
+    # The archive's one request a second can throttle while the 15-minute
+    # window still has requests, and its reset is then no measure of the wait.
+    client, transport = offline()
+    headers = {"x-rate-limit-remaining": "280", "x-rate-limit-reset": str(client._time() + 850)}
+    busy = {"title": "Too Many Requests", "type": "about:blank", "status": 429}
+    transport._queue.extend([json_response(busy, 429, headers), json_response(page("1"))])
+    assert client.search("python", archive=True, limit=10).collect() == [{"id": "1"}]
+    assert client._sleep.__self__.sleeps[0] < 60
+    assert client.stats.remaining == 280
 
 
 def test_a_user_given_by_id_is_not_looked_up():

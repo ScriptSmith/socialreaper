@@ -128,6 +128,8 @@ Other methods of the API are reachable with `se.paginate(path)` and
 `se.fetch(path)`, which add the client's `site` and `filter` where the path
 takes them: `se.paginate("questions/1/linked")`, `se.paginate("posts/1;475")`,
 `se.paginate("search/excerpts", params={"q": "oauth"})`, `se.fetch("info")`.
+Parameters can also be written into the path, as in
+`se.paginate("questions?tagged=python&sort=votes")`.
 
 ## Filters
 
@@ -170,7 +172,10 @@ with `"unsafe": "true"` returns it raw.
 - The daily allowance and what is left of it come back with every response.
   After a request they are in `se.quota_max` and `se.quota_remaining`; the
   second lags by a few requests. When the allowance is used up the client
-  raises `QuotaExceededError`.
+  raises `QuotaExceededError`. It goes by the wait the API names: a wait of
+  an hour or more means the allowance is used up, and a shorter one is sat
+  out, even after a response that showed none left, because the allowance
+  renews each day.
 - The API cuts off an IP address that makes more than 30 requests a second.
   The client stays under 25.
 - A response can carry a `backoff`: a number of seconds to leave that method
@@ -182,7 +187,9 @@ with `"unsafe": "true"` returns it raw.
 - Every error from the API arrives as HTTP 400. The exception's `code` is the
   API's own `error_id`, and its class follows from that.
 - A question, answer or user that does not exist is left out of lookups by
-  `ids` and raises `NotFoundError` for a single lookup.
+  `ids` and raises `NotFoundError` for a single lookup. A lookup by `ids`
+  asks for 100 of them in one request, or for the client's `page_size` if
+  that is smaller.
 - A deleted user's posts keep an `owner` with `user_type` set to
   `does_not_exist` and no `user_id`.
 

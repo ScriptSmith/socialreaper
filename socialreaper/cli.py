@@ -26,15 +26,18 @@ import sys
 import textwrap
 import threading
 import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
+from urllib.parse import parse_qsl, urlencode
 
 from . import credentials
 from .client import Client, __version__
 from .exceptions import ApiError, ConfigurationError, SocialReaperError
-from .query import Limited, Query
+from .http import CREDENTIAL_PARAMS
+from .query import DONE, Limited, Query, State
 from .tools import CsvWriter, JsonlWriter, flatten
 
 __all__ = ["main"]
@@ -367,6 +370,12 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             key, value = _pair(words.value(word))
             if not takes_extra:
                 raise UsageError(f"{name} takes no extra parameters")
+            own = signature.parameters.get(key)
+            if own is not None and own.kind in (own.POSITIONAL_OR_KEYWORD, own.KEYWORD_ONLY):
+                raise UsageError(
+                    f"{name} has an option for {key}: use --{_command(key)} {shlex.quote(value)} "
+                    f"instead of {word}"
+                )
             _collect(kwargs, key, value)
             continue
         if word == "--":
@@ -933,80 +942,93 @@ def _load_checkpoint(path: Path, query: Sequence[str], source: str) -> dict[str,
 
 
 def _save_checkpoint(
-    path: Path,
-    query: Sequence[str],
-    source: str,
-    checkpoint: dict[str, Any] | None,
-    count: int,
-    writer: Any,
+    path: Path, query: Sequence[str], source: str, checkpoint: State | None, count: int
 ) -> None:
     """Record progress in ``path``.
 
     Only the words that say what to collect are kept, with where the data
     comes from, never the settings after the platform name, which may hold
-    credentials. JSON Lines output
-    is recorded with its size, so that a later run can cut off what a run
-    that was killed wrote after this point.
+    credentials.
     """
     data: dict[str, Any] = {
         "version": _CHECKPOINT_VERSION,
         "query": list(query),
         "source": source,
         "items": count,
+        "checkpoint": checkpoint,
     }
-    if isinstance(writer, JsonlWriter):
-        data["output"] = str(writer.path.resolve())
-        data["output_bytes"] = _whole_lines(writer.path)
-    data["checkpoint"] = checkpoint
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(data), encoding="utf-8")
     temporary.replace(path)
 
 
-def _whole_lines(path: Path) -> int:
-    """The size of ``path`` up to the end of its last complete line."""
-    size = path.stat().st_size
-    with path.open("rb") as file:
-        end = size
-        while end > 0:
-            start = max(0, end - 4096)
-            file.seek(start)
-            newline = file.read(end - start).rfind(b"\n")
-            if newline >= 0:
-                return start + newline + 1
-            end = start
-    return 0
+def _without_credentials(words: Sequence[str]) -> list[str]:
+    """The words with the values of credential parameters hidden, as a checkpoint keeps them.
 
-
-def _trim_to(
-    saved: Mapping[str, Any], settings: _Settings, checkpoint: Path, stderr: IO[str]
-) -> None:
-    """Drop JSON Lines written after the last checkpoint, by a run that was killed.
-
-    Only the file that the checkpoint was saved with is cut, and only where
-    a line ended when it was saved.
+    A credential can be given as ``name=value`` or inside the query string of
+    a path. Hiding its value also lets it change between runs.
     """
-    size, recorded = saved.get("output_bytes"), saved.get("output")
-    if not settings.output or _format(settings) != "jsonl":
-        return
-    if not isinstance(size, int) or not isinstance(recorded, str):
-        return
-    path = Path(settings.output)
-    if not (path.is_file() and Path(recorded).is_file() and path.samefile(recorded)):
-        return
-    if path.stat().st_size <= size:
-        return
-    with path.open("r+b") as file:
-        if size > 0:
-            file.seek(size - 1)
-            if file.read(1) != b"\n":
-                stderr.write(
-                    f"{settings.output} has changed since {checkpoint} was saved, so nothing "
-                    "is cut from it; new items are added at its end\n"
-                )
-                return
-        file.truncate(size)
+    hidden: list[str] = []
+    for word in words:
+        name, separator, _ = word.partition("=")
+        if separator and name.lower() in CREDENTIAL_PARAMS:
+            word = f"{name}=REDACTED"
+        elif "?" in word:
+            path, _, query = word.partition("?")
+            pairs = parse_qsl(query, keep_blank_values=True)
+            if any(key.lower() in CREDENTIAL_PARAMS for key, _ in pairs):
+                shown = [
+                    (key, "REDACTED" if key.lower() in CREDENTIAL_PARAMS else value)
+                    for key, value in pairs
+                ]
+                word = f"{path}?{urlencode(shown)}"
+        hidden.append(word)
+    return hidden
+
+
+class _Pending:
+    """Items the query has delivered that are not in the output yet.
+
+    With ``hold``, they are written when the query is about to send a
+    request or wait, and progress is recorded right after, so that the
+    output never holds an item that the checkpoint does not cover, even
+    after a run that was killed. Without it, each item is written at once.
+    """
+
+    def __init__(self, writer: Any, checkpoint: State | None, *, hold: bool) -> None:
+        self.writer = writer
+        #: Where to continue after the last item written.
+        self.written = checkpoint
+        self._hold = hold
+        self._items: deque[tuple[Any, State | None]] = deque()
+        self._broken = False
+
+    def add(self, item: Any, after: State | None) -> None:
+        self._items.append((item, after))
+        if not self._hold:
+            self.flush()
+
+    def flush(self) -> bool:
+        """Write the items held, and say whether there were any."""
+        wrote = False
+        while self._items and not self._broken:
+            item, after = self._items.popleft()
+            try:
+                self.writer.write(item)
+            except BaseException:
+                # The item may be half written: write nothing after it.
+                self._broken = True
+                raise
+            self.written = after
+            wrote = True
+        return wrote
+
+
+def _reaches(checkpoint: State | None, total: int | None) -> bool:
+    """Whether the checkpoint of a whole run counts as many items as ``--total`` allows."""
+    count = checkpoint.get("count") if isinstance(checkpoint, dict) else None
+    return total is not None and isinstance(count, int) and count >= total
 
 
 def _run(
@@ -1045,18 +1067,27 @@ def _run(
                 "delete it to run the command again\n"
             )
             return 0
+        if _reaches(resumed, settings.total):
+            stderr.write(
+                f"{checkpoint_path} records {_plural(resumed['count'], 'item', 'items')}, which "
+                f"reaches --total {settings.total:,}; give a higher --total to collect more\n"
+            )
+            return 0
         query = query.resume(resumed)
-        _trim_to(saved or {}, settings, checkpoint_path, stderr)
         stderr.write(f"continuing from {checkpoint_path}\n")
     writer = _writer(settings, settings.append or resumed is not None, stdout)
     iterator = iter(query)
-    # Where to continue after the last item the writer took, which is behind
-    # the iterator's own checkpoint when writing an item fails.
-    written = iterator.checkpoint
-    saved_at = time.monotonic()
     # CSV rows reach the file only when the writer closes, so saving progress
     # before then could get ahead of the file.
     save_as_we_go = checkpoint_path is not None and not isinstance(writer, CsvWriter)
+    pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go)
+
+    def write_out() -> None:
+        if pending.flush() and checkpoint_path is not None:
+            _save_checkpoint(checkpoint_path, words, source, pending.written, before + writer.count)
+
+    if save_as_we_go:
+        iterator._before_io = write_out
     label = client.title or client.name
     if settings.output:
         label += f" \u2192 {settings.output}"
@@ -1068,18 +1099,16 @@ def _run(
     status = 0
     message = ""
     stopped: BaseException | None = None
+    finished = False
     try:
         for item in iterator:
-            writer.write(flatten(item) if settings.flatten and isinstance(item, Mapping) else item)
-            written = iterator.checkpoint
+            pending.add(
+                flatten(item) if settings.flatten and isinstance(item, Mapping) else item,
+                iterator.checkpoint,
+            )
             if display is not None:
                 display.advance()
-            if checkpoint_path and save_as_we_go and time.monotonic() - saved_at > 10:
-                _save_checkpoint(
-                    checkpoint_path, words, source, written, before + writer.count, writer
-                )
-                saved_at = time.monotonic()
-        written = iterator.checkpoint
+        finished = True
     except ApiError as exc:
         message = f"error: {exc}\n"
         status = 1
@@ -1094,15 +1123,24 @@ def _run(
         if display is not None:
             display.stop(finished=status == 0)
     try:
-        writer.close()
+        try:
+            pending.flush()
+        finally:
+            writer.close()
     except BrokenPipeError as exc:
         stopped = stopped or exc
     except BaseException:
         # The output is not all there, so progress is not saved.
         stderr.write(message)
         raise
+    written = pending.written
+    if finished and stopped is None:
+        written = iterator.checkpoint
+        if not _reaches(written, settings.total):
+            # Only a step's own limit stopped it, and another limit makes another command.
+            written = dict(DONE)
     if checkpoint_path:
-        _save_checkpoint(checkpoint_path, words, source, written, before + writer.count, writer)
+        _save_checkpoint(checkpoint_path, words, source, written, before + writer.count)
     if stopped is not None:
         if checkpoint_path and not isinstance(stopped, BrokenPipeError):
             stderr.write(f"progress saved to {checkpoint_path}\n")
@@ -1386,7 +1424,7 @@ def _main(
         client = _make_client(cls, words, env_file=early.env_file)
         # What a checkpoint is kept for: the platform and the steps, without
         # the settings, which may hold credentials, or the run-wide options.
-        query_words = [name.lower(), *_query_words(words.remaining())]
+        query_words = [name.lower(), *_without_credentials(_query_words(words.remaining()))]
         # Starting points build their first request as soon as they are
         # called, so the client needs the page size before any step is read.
         if early.page_size is not None:

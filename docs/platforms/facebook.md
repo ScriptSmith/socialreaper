@@ -86,7 +86,7 @@ how to trade it for a
 | --- | --- |
 | `access_token` | `SOCIALREAPER_FACEBOOK_ACCESS_TOKEN` |
 | `version` (optional, `"v27.0"`) | |
-| `app_secret` (optional) | |
+| `app_secret` (optional) | `SOCIALREAPER_FACEBOOK_APP_SECRET` |
 
 ```python
 from socialreaper import Facebook
@@ -205,6 +205,9 @@ async for attachment in facebook.page("1234567890").posts(limit=20).edge("attach
 `page()` takes a Page's numeric id or its username, the name in its
 `facebook.com` address. A starting point that names one object does not fetch
 it when only its edges are used: `facebook.page(id).posts()` is one request.
+For that reason `with_parent()` on such an edge adds the id or username as it
+was given, and `"me"` on an edge of `me()`. Name a Page by its numeric id to
+have ids there.
 
 The methods take `fields`, a list of the fields to return (`insights()` takes
 metric names instead). Without it the API returns a few defaults, such as `id`, `created_time` and `message` for a
@@ -212,6 +215,12 @@ post. A field can be a nested request in the API's own syntax, as in
 `"comments.limit(5){message,from}"`. Meta's
 [Graph API reference](https://developers.facebook.com/docs/graph-api/reference)
 lists the fields and edges of each kind of object.
+
+A nested list such as `comments.summary(true)` holds only its first page,
+with `paging` links to the rest. The API puts the access token, and the
+`appsecret_proof`, in those links; the client takes both out, there and in
+what `fetch()` returns, so that they are not saved with the items. Use the
+edge, such as `.comments()`, to collect a whole list.
 
 `posts()` and `feed()` take `since` and `until`. `comments()` takes `order`
 (`chronological` or `reverse_chronological`) and `filter` (`toplevel`, the

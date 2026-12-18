@@ -164,6 +164,11 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   minutes.
 - Trends and the directory are ordered by activity and change while you page
   through them, so a long crawl can see an item twice or miss one.
+- The directory and searches with a token are paged by counting results, and
+  only an empty page ends them, which costs one request at the end. A shorter
+  page is not taken as the last: a server can allow fewer results than asked
+  for, and Mastodon's status search leaves out, after cutting a page, the
+  statuses of accounts the token's user blocks or mutes.
 - A revoked token makes every request fail, including the ones that work
   without a token. A token the instance has never seen is ignored on public
   endpoints, so a mistyped one only shows where a token is needed.

@@ -22,8 +22,9 @@ from socialreaper import (
     Query,
     RateLimitError,
     ResponseError,
+    ServerError,
 )
-from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users
+from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users, _Commits
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
 
 DESCRIPTION = "github/rest-api-description"
@@ -657,6 +658,37 @@ def test_a_secondary_limit_without_retry_after_waits_a_minute():
     assert sleeps(client) == [60.0]
 
 
+def test_the_older_wording_of_a_secondary_limit_is_waited_out():
+    # What GitHub called these limits before 2021, and what older servers may still say.
+    abuse = {
+        "message": "You have triggered an abuse detection mechanism. Please wait a few "
+        "minutes before you try again.",
+        "documentation_url": "https://docs.github.com/rest/overview/resources-in-the-rest-api"
+        "#abuse-rate-limits",
+    }
+    client, transport = offline()
+    headers = {**limit_headers(client, 4990, 3000), "retry-after": "30"}
+    transport._queue.extend(
+        [
+            json_response(abuse, 403, headers),
+            json_response(abuse, 403, limit_headers(client, 4990, 3000)),
+            json_response([]),
+        ]
+    )
+    assert client.events().collect() == []
+    assert sleeps(client) == [30.0, 60.0]
+
+
+def test_a_refusal_that_says_when_to_try_again_is_a_rate_limit():
+    # GitHub's rule: a 403 or 429 with Retry-After is not to be retried before then.
+    client, transport = offline()
+    transport._queue.extend(
+        [json_response({"message": "Forbidden"}, 403, {"retry-after": "12"}), json_response([])]
+    )
+    assert client.events().collect() == []
+    assert sleeps(client) == [12.0]
+
+
 def test_forbidden_is_not_mistaken_for_a_rate_limit():
     client, transport = offline()
     transport._queue.append(json_response(NOT_ACCESSIBLE, 403, limit_headers(client, 4990, 3000)))
@@ -677,6 +709,17 @@ def test_a_limit_of_zero_means_a_token_is_needed():
     # It neither waits for the window nor holds later requests back.
     assert sleeps(client) == []
     assert len(transport.requests) == 2
+
+    # With a token, a limit of zero is not for want of one.
+    client, transport = offline()
+    headers = {**limit_headers(client, 0, 3600, "graphql"), "x-ratelimit-limit": "0"}
+    transport._queue.append(json_response(RATE_LIMIT_EXCEEDED, 403, headers))
+    with pytest.raises(AuthenticationError) as caught:
+        client.fetch("graphql", method="POST", json={"query": "query { viewer { login } }"})
+    assert "needs a token" not in str(caught.value)
+    assert "API rate limit exceeded" in str(caught.value)
+    assert "none of these requests" in str(caught.value)
+    assert sleeps(client) == []
 
 
 def test_an_empty_window_holds_back_only_its_own_kind_of_request():
@@ -860,6 +903,34 @@ def test_an_empty_repository_has_no_commits():
         client.repo("acme/gone").commits().collect()
 
 
+def test_commits_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_path):
+    # commits() follows a repository step, and a repository already finished
+    # is not visited again, so the commits step runs here on its own.
+    def answer(request):
+        page = int(request.params.get("page", 1))
+        size = int(request.params["per_page"])
+        shas = [{"sha": str(n)} for n in range((page - 1) * size, page * size)]
+        link = f'<{API}/repos/o/r/commits?per_page={size}&page={page + 1}>; rel="next"'
+        return json_response(shas, headers={"link": link})
+
+    transport = MockTransport(answer)
+    client = GitHub("the-token", transport=transport)
+    instant(client)
+    progress = tmp_path / "commits.json"
+
+    def run(limit: int) -> list[str]:
+        node = _Commits(client._list("repos/o/r/commits", limit, {"per_page": 2}))
+        return [commit["sha"] for commit in Query(client, node).resumable(progress)]
+
+    assert run(2) == ["0", "1"]
+    transport.requests.clear()
+    assert run(4) == ["2", "3"]
+    assert [request.params["page"] for request in transport.requests] == ["2"]
+    transport.requests.clear()
+    assert run(4) == []
+    assert transport.requests == []
+
+
 def test_a_repository_name_needs_its_owner():
     client, _ = offline()
     for name in ("Hello-World", "octocat/", "a/b/c"):
@@ -946,6 +1017,39 @@ def test_graphql_errors_are_classified_by_type():
     # Errors next to data do not stop the query.
     assert query.collect() == [{"viewer": {"login": "octocat"}}]
     assert len(transport.requests) == 4
+
+
+def test_a_graphql_query_that_failed_while_running_is_tried_again():
+    # The GraphQL specification tells the two apart: an answer without "data"
+    # was turned down before it ran, as an unknown field is, and "data": null
+    # means it failed while running. The message is the one GitHub users report
+    # for timeouts, which GitHub's documentation says come as a 502 or a 504.
+    message = (
+        "Something went wrong while executing your query. This may be the result of a "
+        "timeout, or it could be a GitHub bug. Please include `0400:1A2B:3C4D5E:6F7A8B:"
+        "69420000` when reporting this issue."
+    )
+    failed = {"data": None, "errors": [{"message": message}]}
+    worked = {"data": {"viewer": {"login": "octocat"}}}
+    for status in (200, 502):
+        client, transport = offline(json_response(failed, status), json_response(worked))
+        assert client.graphql("query { viewer { login } }").collect() == [worked["data"]]
+        assert len(transport.requests) == 2
+        assert len(sleeps(client)) == 1
+
+    client, transport = offline(*[json_response(failed)] * 5)
+    with pytest.raises(ServerError, match="Something went wrong") as caught:
+        client.graphql("query { viewer { login } }").collect()
+    assert caught.value.status == 200
+    assert len(transport.requests) == 5
+
+    # An error the client does not know, with a type, stays the query's own fault.
+    refused = {"data": None, "errors": [{"type": "SOME_NEW_TYPE", "message": "Not like that."}]}
+    client, transport = offline(json_response(refused))
+    with pytest.raises(BadRequestError, match="Not like that") as caught:
+        client.graphql("query { viewer { login } }").collect()
+    assert caught.value.code == "SOME_NEW_TYPE"
+    assert len(transport.requests) == 1
 
 
 def test_a_connection_that_failed_part_way_is_an_error_not_the_end():

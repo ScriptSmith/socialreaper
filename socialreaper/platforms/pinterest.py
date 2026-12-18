@@ -36,7 +36,13 @@ from urllib.parse import quote
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
-from ..exceptions import ApiError, ForbiddenError, QuotaExceededError, RateLimitError
+from ..exceptions import (
+    ApiError,
+    ConfigurationError,
+    ForbiddenError,
+    QuotaExceededError,
+    RateLimitError,
+)
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
 from ..query import Fixed, Item, Mapped, Node, Page, Paged, Query
@@ -186,9 +192,12 @@ class Pinterest(Client):
     def __init__(
         self, access_token: str, *, sandbox: bool = False, **options: Unpack[ClientOptions]
     ) -> None:
+        auth = BearerAuth(access_token or "")
+        if not auth.value:
+            raise ConfigurationError("Pinterest needs an access_token")
         if sandbox:
             options["base_url"] = SANDBOX_URL
-        super().__init__(BearerAuth(access_token), **options)
+        super().__init__(auth, **options)
 
     # -- hooks ---------------------------------------------------------------
 

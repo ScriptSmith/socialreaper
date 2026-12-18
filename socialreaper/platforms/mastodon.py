@@ -307,9 +307,13 @@ def _number(request: Request, name: str) -> int:
 
 
 def _after(request: Request, count: int) -> Request | None:
-    """The next page of a list that is paged by ``offset``, given how many items came back."""
-    size = _number(request, "limit")
-    if not count or (size and count < size):
+    """The next page of a list that is paged by ``offset``, given how many items came back.
+
+    Only an empty page ends the list. A short one need not: a server can
+    allow fewer items than the client asked for, and Mastodon's search drops
+    statuses of accounts the user blocks or mutes after cutting the page.
+    """
+    if not count:
         return None
     return request.with_params(offset=_number(request, "offset") + count)
 

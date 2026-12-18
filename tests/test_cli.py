@@ -363,18 +363,64 @@ def test_a_checkpoint_belongs_to_one_command(tmp_path):
     assert not (tmp_path / "q.jsonl").exists()
 
 
-def test_lines_written_after_the_last_checkpoint_are_dropped(tmp_path, monkeypatch):
-    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p2"))
-    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
-    assert run(*argv)[0] == 1
-    # A run killed outright leaves lines that the checkpoint does not cover.
-    with (tmp_path / "c.jsonl").open("a") as output:
-        output.write('{"id": "p2c0"}\n{"id": "p2c1"}\n')
-    monkeypatch.setattr(CliToy, "on_create", None)
-    assert run(*argv)[0] == 0
-    ids = [c["id"] for c in lines((tmp_path / "c.jsonl").read_text())]
-    assert ids == [f"p{p}c{c}" for p in range(5) for c in range(3)]
-    assert json.loads((tmp_path / "state.json").read_text())["items"] == len(ids)
+KILL_SCRIPT = """
+import os
+import sys
+
+from socialreaper import cli
+from tests.test_cli import CliToy
+
+when, number = sys.argv[1], int(sys.argv[2])
+items = []
+
+
+def on_create(client):
+    server = client.server
+
+    def handle(request):
+        if when == "request" and len(server.paths) == number - 1:
+            os._exit(9)
+        return server(request)
+
+    client._transport._handler = handle
+
+
+def flatten(item):
+    items.append(item)
+    if when == "item" and len(items) == number:
+        os._exit(9)
+    return item
+
+
+CliToy.on_create = on_create
+cli.flatten = flatten
+cli.main(sys.argv[3:], platforms={"toy": CliToy})
+"""
+
+
+def run_until_killed(tmp_path: Path, when: str, number: int, *argv: str) -> None:
+    """Run the command in another process and kill it outright at request or item ``number``."""
+    result = subprocess.run(  # noqa: S603 - runs this interpreter
+        [sys.executable, "-c", KILL_SCRIPT, when, str(number), *argv],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 9, result.stderr
+
+
+@pytest.mark.parametrize(("when", "number"), [("request", 5), ("item", 5), ("item", 7)])
+def test_a_killed_run_leaves_nothing_its_checkpoint_does_not_cover(tmp_path, when, number):
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json", "--flatten"]
+    run_until_killed(tmp_path, when, number, *argv)
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert saved["items"] == len(file_ids(tmp_path / "c.jsonl"))
+    status, _, err = run(*argv)
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
 
 
 def test_a_checkpoint_needs_output_that_can_be_added_to():
@@ -590,8 +636,6 @@ def test_resuming_leaves_another_output_file_alone(tmp_path, monkeypatch):
     checkpoint = ["--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     assert run("toy", "posts", "comments", "-o", "part.jsonl", *checkpoint)[0] == 1
-    saved = json.loads((tmp_path / "state.json").read_text())
-    assert saved["output"] == str((tmp_path / "part.jsonl").resolve())
     part = file_ids(tmp_path / "part.jsonl")
 
     monkeypatch.setattr(CliToy, "on_create", None)
@@ -606,14 +650,31 @@ def test_an_output_file_that_changed_in_between_is_not_cut(tmp_path, monkeypatch
     argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     assert run(*argv)[0] == 1
-    # Something else rewrote the file, so the recorded size no longer falls between lines.
+    # Something else rewrote the file in between.
     replaced = json.dumps({"id": "other", "text": "x" * 500}) + "\n"
     (tmp_path / "c.jsonl").write_text(replaced)
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv)
-    assert status == 0
-    assert "c.jsonl has changed since state.json was saved" in err
-    assert (tmp_path / "c.jsonl").read_text().startswith(replaced)
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == ["other", *ALL_COMMENTS[5:]]
+
+
+@pytest.mark.parametrize("stop", ["error", "kill"])
+def test_commands_that_share_an_output_file_keep_each_others_lines(tmp_path, monkeypatch, stop):
+    first = ["toy", "posts", "comments", "-o", "all.jsonl", "--checkpoint", "a.state"]
+    if stop == "kill":
+        run_until_killed(tmp_path, "request", 5, *first)
+    else:
+        monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+        assert run(*first)[0] == 1
+        monkeypatch.setattr(CliToy, "on_create", None)
+    assert file_ids(tmp_path / "all.jsonl") == ALL_COMMENTS[:5]
+    second = ["toy", "posts", "-o", "all.jsonl", "--append", "--checkpoint", "b.state"]
+    assert run(*second)[0] == 0
+    status, _, err = run(*first)
+    assert status == 0, err
+    posts = ["p0", "p1", "p2", "p3", "p4"]
+    assert file_ids(tmp_path / "all.jsonl") == [*ALL_COMMENTS[:5], *posts, *ALL_COMMENTS[5:]]
 
 
 @pytest.mark.parametrize(
@@ -893,3 +954,101 @@ def test_a_value_that_starts_with_a_dash_goes_after_a_double_dash(monkeypatch):
     assert len(lines(out)) == 1
     saved = json.loads(Path("state.json").read_text())
     assert saved["query"] == ["toy", "search", "--", "-o", "--limit", "1"]
+
+
+def test_a_total_that_was_reached_can_be_raised(tmp_path, monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    assert run(*argv, "--total", "4")[0] == 0
+    status, _, err = run(*argv, "--total", "4")
+    assert status == 0
+    assert "state.json records 4 items, which reaches --total 4" in err
+    assert clients[-1].server.paths == []
+    status, _, err = run(*argv, "--total", "8")
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS[:8]
+    assert run(*argv)[0] == 0
+    assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
+    status, _, err = run(*argv, "--total", "100")
+    assert "records a finished run of this command" in err
+
+
+def test_param_refuses_a_name_that_the_step_has_an_option_for():
+    for argv, message in [
+        (("toy", "search", "x", "-P", "limit=5"), "search has an option for limit: use --limit 5"),
+        (("toy", "search", "x", "-P", "exact=yes"), "use --exact yes"),
+        (("toy", "search", "--param", "query=x"), "use --query x"),
+    ]:
+        status, out, err = run(*argv)
+        assert (status, out) == (2, ""), argv
+        assert message in err, (argv, err)
+
+
+class Searching(CliToy):
+    """Toy API client whose search needs no words."""
+
+    def search(
+        self, query: str | None = None, *, sort: str = "new", limit: int | None = None
+    ) -> Posts:
+        """Posts that match a search, or every post."""
+        self.searched = {"query": query, "sort": sort}
+        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+
+
+def test_a_word_that_names_a_step_is_the_step_unless_it_follows_a_double_dash(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    searching: dict[str, type[CliToy]] = {"toy": Searching}
+    argv = ["toy", "search", "comments", "--limit", "1", "--total", "2"]
+    status, out, err = run(*argv, platforms=searching)
+    assert status == 0, err
+    assert clients[-1].searched == {"query": None, "sort": "new"}
+    assert [item["id"] for item in lines(out)] == ["p0c0", "p1c0"]
+    status, out, err = run("toy", "search", "--", "comments", "--limit", "1", platforms=searching)
+    assert status == 0, err
+    assert clients[-1].searched == {"query": "comments", "sort": "new"}
+    assert [item["id"] for item in lines(out)] == ["p0"]
+    argv = ["toy", "search", "--sort", "top", "comments", "--limit", "1", "--total", "2"]
+    status, out, err = run(*argv, platforms=searching)
+    assert status == 0, err
+    assert clients[-1].searched == {"query": None, "sort": "top"}
+    assert [item["id"] for item in lines(out)] == ["p0c0", "p1c0"]
+    argv = ["toy", "search", "--sort", "top", "--", "comments", "--limit", "1"]
+    status, out, err = run(*argv, platforms=searching)
+    assert status == 0, err
+    assert clients[-1].searched == {"query": "comments", "sort": "top"}
+
+
+def test_a_checkpoint_keeps_no_credential_parameters(tmp_path, monkeypatch):
+    clients: list[CliToy] = []
+    for path in ("posts", "posts?access_token=SECRET-1"):
+        Path("state.json").unlink(missing_ok=True)
+        argv = [
+            "toy",
+            "paginate",
+            path,
+            "Key=SECRET-2",
+            "-o",
+            "p.jsonl",
+            "--checkpoint",
+            "state.json",
+        ]
+
+        def failing(client: CliToy) -> None:
+            fail_on_request(2)(client)
+            clients.append(client)
+
+        monkeypatch.setattr(CliToy, "on_create", failing)
+        assert run(*argv)[0] == 1
+        assert "SECRET" not in (tmp_path / "state.json").read_text()
+
+        # A renewed credential is the same command.
+        monkeypatch.setattr(CliToy, "on_create", clients.append)
+        status, _, err = run(*[word.replace("SECRET", "RENEWED") for word in argv])
+        assert status == 0, err
+        assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+        requests = clients[-1]._transport.requests
+        assert requests
+        assert all(request.params["Key"] == "RENEWED-2" for request in requests)
+        assert "SECRET" not in (tmp_path / "state.json").read_text()

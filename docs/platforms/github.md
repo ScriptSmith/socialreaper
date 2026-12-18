@@ -159,6 +159,8 @@ such as the one for your Enterprise Server version.
 - GitHub also has undisclosed "secondary" limits against bursts. The client
   sends one request at a time and waits as long as GitHub asks when it meets
   one. Running several clients on one token at once makes them more likely.
+  Any 403 or 429 with a `Retry-After` header counts as one, and so does a
+  message about "abuse detection", the name these limits had until 2021.
 - A search returns 1,000 results at most, and the query ends there without an
   error. To collect more, split the search, for example into ranges of
   `created:` dates.
@@ -181,6 +183,10 @@ such as the one for your Enterprise Server version.
 - A GraphQL page that comes back with errors and without the connection the
   query follows raises `ResponseError` with a checkpoint, instead of passing
   for the end of the list.
+- A GraphQL answer with `"data": null` and errors that give no `type` means
+  the query failed while it ran, as one that times out does, so it is tried
+  again like a server error. One without `data` at all, such as a query that
+  names an unknown field, raises `BadRequestError` at once.
 - The default API version, `2026-03-10`, no longer returns some old fields,
   among them `merge_commit_sha` on pull requests and the singular `assignee`.
 

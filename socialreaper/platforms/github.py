@@ -33,6 +33,7 @@ from ..exceptions import (
     ForbiddenError,
     NotFoundError,
     RateLimitError,
+    ServerError,
 )
 from ..graphql import GraphQL, graphql_errors
 from ..http import Request, Response
@@ -55,7 +56,8 @@ SEARCH_CAP = 1000
 HISTORY_PAGE = 30
 
 _STAR = {"Accept": "application/vnd.github.star+json"}
-_SECONDARY = re.compile(r"secondary rate", re.IGNORECASE)
+# "Abuse detection" is what GitHub called secondary limits until 2021.
+_SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
 
 _DISCUSSIONS = """\
 query($owner: String!, $name: String!, $first: Int!, $cursor: String, $answered: Boolean) {
@@ -112,10 +114,11 @@ class _Commits(Node[Item]):
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         try:
-            yield from self.node.flow(client, state)
+            return (yield from self.node.flow(client, state))
         except BadRequestError as error:
             if error.status != 409:
                 raise
+            return None
 
 
 class _Query(Query[Item]):
@@ -707,7 +710,8 @@ class GitHub(Client):
         status = response.status
         if status in (403, 429):
             # 403 covers three things: a secondary limit, the primary limit, and "not allowed".
-            if _SECONDARY.search(message):
+            # GitHub says not to retry before a Retry-After, whatever the message.
+            if _SECONDARY.search(message) or response.headers.get("retry-after"):
                 return self._fail(
                     response,
                     RateLimitError,
@@ -716,6 +720,13 @@ class GitHub(Client):
                 )
             if response.headers.get("x-ratelimit-remaining") == "0":
                 if response.headers.get("x-ratelimit-limit") == "0":
+                    if self._has_token:
+                        return self._fail(
+                            response,
+                            AuthenticationError,
+                            message=f"{message or 'Forbidden'} (the rate limit is zero: "
+                            "GitHub allows the token given none of these requests)",
+                        )
                     return self._fail(
                         response,
                         AuthenticationError,
@@ -770,12 +781,16 @@ class GitHub(Client):
             if kind in types:
                 return self._fail(response, ForbiddenError, message=message, code=kind)
         body = response.json_or_none()
-        if isinstance(body, dict) and body.get("data") is None:
-            # Nothing was returned: the query itself was turned down.
-            return self._fail(
-                response, BadRequestError, message=message, code=types[0] if types else None
-            )
-        return None
+        if not isinstance(body, dict) or body.get("data") is not None:
+            return None
+        if "data" in body and not types:
+            # By the GraphQL specification a null "data" means the query failed
+            # while running, as one that times out does, and no type says why.
+            return self._fail(response, ServerError, message=message)
+        # Without "data" the query was turned down before it ran.
+        return self._fail(
+            response, BadRequestError, message=message, code=types[0] if types else None
+        )
 
     # -- building blocks -----------------------------------------------------
 

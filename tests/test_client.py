@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import gc
 import http.server
+import itertools
 import json
 import logging
 import os
@@ -37,7 +38,7 @@ from socialreaper import (
 from socialreaper.auth import Auth, BearerAuth, ClientCredentialsAuth, HeaderAuth, QueryAuth
 from socialreaper.ratelimit import RateLimit, RateLimiter
 from socialreaper.testing import MockTransport, instant, json_response
-from socialreaper.transport import HttpxTransport, TransportError
+from socialreaper.transport import AsyncHttpxTransport, HttpxTransport, TransportError
 
 from .toy import Toy, ToyServer, toy
 
@@ -180,6 +181,96 @@ def test_paginate_uses_the_platforms_paging(collect):
     assert len(collect(client.paginate("posts", limit=3))) == 3
 
 
+# -- query strings in URLs ---------------------------------------------------
+
+
+def over_httpx(client_class, *args, mode="sync", **options):
+    """A client whose requests go through the real transport to a local httpx handler.
+
+    Returns the client and the URLs httpx was asked for, as it built them.
+    The handler serves three pages of posts, ``cursor`` picking the page.
+    """
+    sent: list[str] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(str(request.url))
+        cursor = int(request.url.params.get("cursor", 0))
+        body: dict = {"items": [{"id": f"p{cursor}"}]}
+        if cursor < 2:
+            body["next"] = cursor + 1
+        return httpx.Response(200, json=body)
+
+    mock = httpx.MockTransport(handle)
+    if mode == "sync":
+        transport = HttpxTransport(httpx.Client(transport=mock))
+    else:
+        transport = AsyncHttpxTransport(httpx.AsyncClient(transport=mock))
+    client = client_class(*args, transport=transport, **options)
+    instant(client)
+    return client, sent
+
+
+def test_a_request_moves_the_query_string_of_its_url_into_its_params():
+    request = Request("GET", "posts?tag=a&since=2026-01-01&tag=b&empty=#top", {"since": "2027"})
+    assert request.url == "posts"
+    assert request.params == {"tag": ["a", "b"], "since": "2027", "empty": ""}
+    assert list(request.params) == ["tag", "since", "empty"]
+    assert request.describe() == "GET posts?tag=a&tag=b&since=2027&empty="
+    assert Request.from_dict(request.to_dict()) == request
+    # A checkpoint written before the query string was moved reads the same way.
+    assert Request.from_dict(
+        {"method": "GET", "url": "posts?tag=a", "params": {"cursor": "2"}}
+    ) == (Request.get("posts", tag="a", cursor="2"))
+    assert Request.get("https://api.test/a#part").url == "https://api.test/a"
+    assert Request.from_url("https://api.test/a?key=k&b=1", drop=["key"]) == Request.get(
+        "https://api.test/a", b="1"
+    )
+
+
+def test_a_query_string_in_a_path_survives_the_parameters_added_to_it():
+    client, sent = over_httpx(Toy)
+    items = client.paginate("posts?tag=python&tag=go&since=2026-01-01").collect()
+    assert [item["id"] for item in items] == ["p0", "p1", "p2"]
+    assert sent == [
+        "https://toy.test/api/posts?tag=python&tag=go&since=2026-01-01",
+        "https://toy.test/api/posts?tag=python&tag=go&since=2026-01-01&cursor=1",
+        "https://toy.test/api/posts?tag=python&tag=go&since=2026-01-01&cursor=2",
+    ]
+
+    client, sent = over_httpx(Toy)
+    client.fetch("https://toy.test/api/posts?tag=python&n=1", params={"n": 2, "q": "x"})
+    assert sent == ["https://toy.test/api/posts?tag=python&n=2&q=x"]
+
+
+def test_a_query_string_in_a_path_survives_a_key_sent_as_a_parameter(mode):
+    client, sent = over_httpx(
+        Client, QueryAuth("key", "s3cret-key"), base_url="https://api.test", mode=mode
+    )
+    if mode == "sync":
+        client.fetch("things?q=cats&sort=new")
+    else:
+        asyncio.run(client.afetch("things?q=cats&sort=new"))
+    assert sent == ["https://api.test/things?q=cats&sort=new&key=s3cret-key"]
+
+
+def test_a_credential_inside_a_url_is_hidden_from_errors_and_logs(caplog):
+    caplog.set_level(logging.DEBUG, logger="socialreaper")
+    client, server, _ = toy(ToyServer(posts=5, page_size=2))
+
+    def second_page_fails(request):
+        if request.params.get("cursor"):
+            return json_response({"error": {"message": "boom"}}, 400)
+        return server(request)
+
+    client._transport._handler = second_page_fails
+    query = client.paginate("https://toy.test/api/posts?access_token=s3cret-token&after=abc")
+    with pytest.raises(BadRequestError) as caught:
+        query.collect()
+    assert "s3cret-token" not in str(caught.value)
+    assert "posts?access_token=REDACTED&after=abc&cursor=2" in str(caught.value)
+    assert "s3cret-token" not in caplog.text
+
+
 # -- retries ---------------------------------------------------------------
 
 
@@ -266,6 +357,20 @@ def test_retry_policy_can_be_any_function(fetch):
     assert clock.sleeps == [30.0, 60.0, 90.0]
 
 
+def test_the_retry_function_in_the_docs_still_waits_out_throttles():
+    usual = Retry()
+
+    def patient(error, attempt):
+        if isinstance(error, (NetworkError, ServerError)):
+            return 30 * attempt if attempt <= 10 else None
+        return usual(error, attempt)
+
+    client, server, clock = toy(retry=patient)
+    server.failures.extend([TransportError("reset"), (429, {"Retry-After": "2"}), 500])
+    assert client.fetch("posts")["items"]
+    assert clock.sleeps == [30.0, 2.0, 60.0]
+
+
 def test_stats_count_requests_retries_and_waits():
     seen = []
 
@@ -340,6 +445,20 @@ def test_throttling_without_retry_after_backs_off():
     assert clock.sleeps == [5.0, 10.0]
 
 
+def test_a_throttle_that_asks_for_no_wait_backs_off_from_the_second_time():
+    client, server, clock = toy()
+    server.failures.extend([(429, {"Retry-After": "0"})] * 3)
+    client.fetch("posts")
+    assert clock.sleeps == [10.0, 20.0]
+
+    client, server, clock = toy()
+    server.failures.extend([(429, {"Retry-After": "0.5"})] * 5)
+    with pytest.raises(RateLimitError):
+        client.fetch("posts")
+    assert clock.sleeps == [0.5, 10.0, 20.0, 40.0]
+    assert len(server.paths) == 5
+
+
 def test_endless_throttling_gives_up():
     client, server, _ = toy(retry=Retry(throttles=2))
     server.failures.extend([429] * 5)
@@ -392,6 +511,95 @@ def test_a_bucket_can_have_its_own_interval_that_concurrent_requests_share():
     limiter.block(30.0, 100.0, "search")
     assert limiter.blocked(100.0, "search") == 30.0
     assert limiter.blocked(100.0, "other") == 0.0
+
+
+def test_a_wait_for_one_bucket_does_not_hold_back_the_others():
+    limiter = RateLimiter(0.04)
+    limiter.block(600.0, 1.0, "comments")
+    assert limiter.acquire(1.0, "comments") == pytest.approx(600.0)
+    assert limiter.delay(1.0, "answers") == 0.0
+    assert limiter.blocked(1.0, "answers") == 0.0
+    # The spacing is kept from every start handed out, near or far.
+    assert limiter.acquire(1.0, "answers") == 0.0
+    assert limiter.delay(1.0, "answers") == pytest.approx(0.04)
+    # Requests that wait out the same block keep their spacing among themselves.
+    assert limiter.acquire(1.0, "comments") == pytest.approx(600.04)
+    # A block on every bucket holds back every bucket.
+    limiter.block(30.0, 1.0)
+    assert limiter.acquire(1.0, "answers") == pytest.approx(30.0)
+    assert limiter.acquire(1.0, "posts") == pytest.approx(30.04)
+
+
+def test_min_interval_holds_between_any_two_requests_whatever_their_buckets():
+    limiter = RateLimiter(1.0)
+    limiter.block(10.0, 0.0, "search")
+    starts = [limiter.acquire(0.0, "search")] + [limiter.acquire(0.0, "core") for _ in range(12)]
+    # The other bucket goes on during the block, and makes room for the
+    # waiting request when it is due.
+    assert starts == [10.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 11.0, 12.0]
+
+
+def test_min_interval_and_bucket_intervals_hold_in_any_mix_of_requests():
+    rng = random.Random(7)  # noqa: S311 - not for security
+    limiter = RateLimiter(0.5)
+    limiter.space("search", 2.0)
+    starts: dict[str, list[float]] = {}
+    now = 0.0
+    for _ in range(2000):
+        now += rng.choice([0.0, 0.0, 0.1, 0.7, 3.0])
+        bucket = rng.choice(["", "core", "search", "graphql"])
+        if rng.random() < 0.05:
+            limiter.block(rng.uniform(0.0, 30.0), now, bucket)
+            continue
+        due = now + limiter.blocked(now, bucket)
+        start = now + limiter.acquire(now, bucket)
+        assert start >= due
+        starts.setdefault(bucket, []).append(start)
+    every = sorted(start for found in starts.values() for start in found)
+    assert min(b - a for a, b in itertools.pairwise(every)) >= 0.5 - 1e-9
+    search = sorted(starts["search"])
+    assert min(b - a for a, b in itertools.pairwise(search)) >= 2.0 - 1e-9
+
+
+def test_concurrent_queries_in_other_buckets_go_on_while_one_bucket_waits():
+    class Bucketed(Toy):
+        def _bucket(self, request):
+            return "comments" if "comments" in request.url else "posts"
+
+    waits: dict[str, list[float]] = {"comments": [], "posts": []}
+
+    async def scenario(max_wait):
+        client = Bucketed(transport=MockTransport(ToyServer()), min_interval=0.04)
+        client.max_wait = max_wait
+        parked = asyncio.Event()
+
+        async def asleep(seconds):
+            name = asyncio.current_task().get_name()
+            waits[name].append(seconds)
+            if name == "comments" and seconds > 60:
+                await parked.wait()
+            await asyncio.sleep(0)
+
+        client._clock = lambda: 1000.0
+        client._asleep = asleep
+        client._limiter.block(600.0, 1000.0, "comments")
+        comments = asyncio.create_task(client.afetch("posts/p0/comments"), name="comments")
+        await asyncio.sleep(0)
+        posts = await asyncio.create_task(client.posts().acollect(), name="posts")
+        comments.cancel()
+        with contextlib.suppress(asyncio.CancelledError, RateLimitError):
+            await comments
+        return posts
+
+    assert len(asyncio.run(scenario(max_wait=None))) == 5
+    assert waits["comments"] == [600.0]
+    assert max(waits["posts"]) < 1
+
+    # max_wait counts the wait for the bucket's own block.
+    waits = {"comments": [], "posts": []}
+    assert len(asyncio.run(scenario(max_wait=60))) == 5
+    assert waits["comments"] == []
+    assert max(waits["posts"]) < 1
 
 
 def test_quota_errors_are_not_waited_out():
@@ -622,6 +830,47 @@ def test_a_credential_with_a_line_break_inside_is_refused_without_showing_it():
         assert "s3cret" not in str(caught.value)
 
 
+def test_a_header_credential_outside_ascii_is_refused_without_showing_it():
+    for build in (
+        lambda: BearerAuth("s3cret…"),
+        lambda: HeaderAuth("X-Api-Key", "s3cret-é"),
+        lambda: ClientCredentialsAuth(
+            "https://id.test/token", "id", "x", headers={"Id": "s3cret…"}
+        ),
+        lambda: Toy(token="s3cret…token"),
+    ):
+        with pytest.raises(ConfigurationError, match="outside ASCII") as caught:
+            build()
+        assert "s3cret" not in str(caught.value)
+    # A key in the query string is sent percent-encoded, and the API judges it.
+    assert QueryAuth("key", "s3cret-é").value == "s3cret-é"
+
+
+def test_a_header_outside_ascii_is_a_network_error_that_is_not_retried_or_shown(mode):
+    class Unchecked(Auth):
+        """Like a platform's own auth that adds a value as it was given."""
+
+        def apply(self, request):
+            return request.with_headers(Authorization="Bearer s3cret…token")
+
+    mock = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    if mode == "sync":
+        transport = HttpxTransport(httpx.Client(transport=mock))
+    else:
+        transport = AsyncHttpxTransport(httpx.AsyncClient(transport=mock))
+    client = Client(Unchecked(), base_url="https://api.test", transport=transport)
+    clock = instant(client)
+    fetch = client.fetch if mode == "sync" else lambda path: asyncio.run(client.afetch(path))
+    with pytest.raises(NetworkError, match="outside ASCII") as caught:
+        fetch("a")
+    shown = "".join(
+        traceback.format_exception(type(caught.value), caught.value, caught.value.__traceback__)
+    )
+    assert "s3cret" not in shown
+    assert clock.sleeps == []
+    assert client.stats.requests == 1
+
+
 def test_a_variable_of_only_whitespace_is_missing():
     class Strict(Toy):
         def __init__(self, token: str, **options):
@@ -718,6 +967,15 @@ def test_from_env_reads_the_env_file_in_the_current_directory(tmp_path, monkeypa
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text('SOCIALREAPER_TOY_TOKEN="from file"  # the test token\n')
     assert Toy.from_env()._auth.value == "from file"
+
+
+def test_an_empty_variable_does_not_hide_the_env_files_value(tmp_path):
+    env_file = tmp_path / "toy.env"
+    env_file.write_text("SOCIALREAPER_TOY_TOKEN=from-file\nSOCIALREAPER_TOY_REGION=eu\n")
+    for empty in ("", " \n"):
+        environ = {"SOCIALREAPER_TOY_TOKEN": empty, "SOCIALREAPER_TOY_REGION": "us"}
+        client = Toy.from_env(env_file=env_file, environ=environ)
+        assert (client._auth.value, client.region) == ("from-file", "us")
 
 
 def test_from_env_complains_about_a_missing_env_file(tmp_path):
@@ -1026,6 +1284,38 @@ def test_concurrent_queries_fetch_credentials_once():
 
     asyncio.run(scenario())
     assert calls["token"] == 1
+
+
+def test_concurrent_queries_refused_the_same_token_renew_it_once():
+    state = {"issued": 0, "refused": 0}
+
+    class AsyncMock:
+        async def asend(self, request):
+            if request.url == "https://id.test/token":
+                state["issued"] += 1
+                issued = state["issued"]
+                await asyncio.sleep(0.01)
+                return json_response({"access_token": f"token-{issued}", "expires_in": 3600})
+            token = request.headers["Authorization"]
+            if token == "Bearer token-1":
+                # The first refusal comes soon, the others after a new token was issued.
+                state["refused"] += 1
+                await asyncio.sleep(0.01 if state["refused"] == 1 else 0.1)
+                return json_response({"error": {"message": "expired"}}, 401)
+            return json_response({"token": token})
+
+        async def aclose(self):
+            pass
+
+    async def scenario():
+        auth = ClientCredentialsAuth("https://id.test/token", "id", "secret")
+        client = Client(auth, base_url="https://api.test", transport=AsyncMock())
+        instant(client)
+        return await asyncio.gather(*(client.afetch(f"r{n}") for n in range(5)))
+
+    answers = asyncio.run(scenario())
+    assert answers == [{"token": "Bearer token-2"}] * 5
+    assert state == {"issued": 2, "refused": 5}
 
 
 def test_tokens_fetched_while_recording_are_scrubbed():
