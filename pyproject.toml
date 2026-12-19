@@ -57,7 +57,7 @@ yaml = ["pyyaml>=6"]
 Homepage = "https://github.com/ScriptSmith/socialreaper"
 Documentation = "https://socialreaper.readthedocs.io"
 Issues = "https://github.com/ScriptSmith/socialreaper/issues"
-Changelog = "https://github.com/ScriptSmith/socialreaper/blob/master/CHANGELOG.md"
+Changelog = "https://github.com/ScriptSmith/socialreaper/blob/main/CHANGELOG.md"
 
 [project.scripts]
 socialreaper = "socialreaper.cli:main"
