@@ -786,6 +786,7 @@ def test_refresh_token(asynchronous, caplog):
     assert "the-new-token" not in caplog.text
     client.me().collect()
     assert transport.requests[1].headers["Authorization"] == "Bearer the-new-token"
+    assert client._auth.secrets() == ("the-new-token", "the-token")
 
 
 def test_a_token_that_can_no_longer_be_refreshed():

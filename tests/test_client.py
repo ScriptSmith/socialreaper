@@ -706,6 +706,13 @@ def test_a_rejected_token_is_replaced_once():
     assert state["issued"] == 2
 
 
+def test_a_replaced_token_is_still_a_secret():
+    handle, _ = token_server(reject_first_token=True)
+    client = credentialed(handle)
+    client.fetch("a")
+    assert client._auth.secrets() == ("the-id", "the-secret", "token-2", "token-1")
+
+
 def test_fixed_credentials_are_not_retried_when_rejected():
     client, server, _ = toy(token="wrong")
     with pytest.raises(AuthenticationError):

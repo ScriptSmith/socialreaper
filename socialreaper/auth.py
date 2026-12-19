@@ -305,14 +305,25 @@ class CookieAuth(Auth):
 
     def _retire(self, value: str) -> None:
         """Keep a value that is no longer held as a secret, among the last few."""
-        self._replaced.pop(value, None)
-        self._replaced[value] = None
-        while len(self._replaced) > _REPLACED_KEPT:
-            del self._replaced[next(iter(self._replaced))]
+        _retire_secret(self._replaced, value)
 
 
-#: How many values a :class:`CookieAuth` no longer holds that it keeps as secrets.
+#: How many values an auth no longer holds that it keeps as secrets.
 _REPLACED_KEPT = 100
+
+
+def _retire_secret(replaced: dict[str, None], value: str | None) -> None:
+    """Add a secret that is no longer held to ``replaced``, which keeps the last few.
+
+    Text from before, such as an error message, may still hold it.
+    """
+    if not value:
+        return
+    replaced.pop(value, None)
+    replaced[value] = None
+    while len(replaced) > _REPLACED_KEPT:
+        del replaced[next(iter(replaced))]
+
 
 #: Second-level names that many countries' domains offer to the public, as in
 #: ``co.uk`` or ``com.au``. The list is the one :mod:`http.cookiejar` uses.
@@ -444,6 +455,8 @@ class ClientCredentialsAuth(Auth):
         self.leeway = leeway
         self._token: str | None = None
         self._expires_at = 0.0
+        # Tokens no longer in use, oldest first.
+        self._replaced: dict[str, None] = {}
 
     def ready(self, now: float) -> bool:
         return self._token is not None and now < self._expires_at - self.leeway
@@ -488,7 +501,10 @@ class ClientCredentialsAuth(Auth):
             raise client._fail(
                 bare, cls, message=f"could not get an access token{': ' + detail if detail else ''}"
             )
-        self._token = str(token)
+        token = str(token)
+        if token != self._token:
+            _retire_secret(self._replaced, self._token)
+        self._token = token
         lifetime = payload.get("expires_in") if isinstance(payload, dict) else None
         try:
             seconds = float(lifetime) if lifetime is not None else 3600.0
@@ -500,6 +516,7 @@ class ClientCredentialsAuth(Auth):
         return request.with_headers(Authorization=f"Bearer {self._token}", **self.headers)
 
     def invalidate(self) -> None:
+        _retire_secret(self._replaced, self._token)
         self._token = None
         self._expires_at = 0.0
 
@@ -507,4 +524,4 @@ class ClientCredentialsAuth(Auth):
         found = [self.client_id, self.client_secret]
         if self._token:
             found.append(self._token)
-        return tuple(found)
+        return (*found, *(value for value in self._replaced if value != self._token))

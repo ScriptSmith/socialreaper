@@ -29,7 +29,7 @@ from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Unpack
 from urllib.parse import urlsplit
 
-from ..auth import BearerAuth
+from ..auth import BearerAuth, _retire_secret
 from ..client import Client, ClientOptions
 from ..exceptions import (
     ApiError,
@@ -127,6 +127,8 @@ class _TokenAuth(BearerAuth):
     def __init__(self, token: str, hosts: frozenset[str]) -> None:
         super().__init__(token)
         self.hosts = hosts
+        # Tokens no longer in use, oldest first.
+        self._replaced: dict[str, None] = {}
 
     def needs(self, request: Request) -> bool:
         # oEmbed is public, and works when the token has expired.
@@ -138,6 +140,15 @@ class _TokenAuth(BearerAuth):
             # Documented with the token as a parameter, not as a header.
             return request.with_params(access_token=self.value)
         return super().apply(request)
+
+    def renew(self, token: str) -> None:
+        """Use a new token in place of the current one."""
+        if token != self.value:
+            _retire_secret(self._replaced, self.value)
+        self.value = token
+
+    def secrets(self) -> tuple[str, ...]:
+        return (self.value, *(value for value in self._replaced if value != self.value))
 
 
 class _Query(Query[Item]):
@@ -707,5 +718,5 @@ class Threads(Client):
             raise self._fail(
                 response, ResponseError, message="the refresh answer has no access_token"
             )
-        self._token.value = str(token)
+        self._token.renew(str(token))
         return body

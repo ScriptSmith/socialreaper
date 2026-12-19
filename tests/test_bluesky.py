@@ -532,6 +532,23 @@ def test_a_refresh_token_that_is_turned_down_means_logging_in_again():
     assert len(transport.requests) == 2
 
 
+def test_replaced_tokens_are_still_secrets():
+    client, _ = signed_in(session(1), EXPIRED, session(2), FEED_PAGE)
+    client.timeline().collect()
+    assert set(client._session.secrets()) == {
+        "the-app-password",
+        "access-1",
+        "refresh-1",
+        "access-2",
+        "refresh-2",
+    }
+
+    earlier = {"accessJwt": "access-0", "refreshJwt": "refresh-0"}
+    client, _ = signed_in(EXPIRED, EXPIRED, session(1), FEED_PAGE, session=earlier)
+    client.timeline().collect()
+    assert {"access-0", "refresh-0"} <= set(client._session.secrets())
+
+
 def test_a_session_that_is_not_a_json_object_is_a_configuration_error():
     for wrong in ("not json", "[]", "{}", '{"did": "did:plc:me"}', ["access-0"]):
         with pytest.raises(ConfigurationError, match="session must be"):

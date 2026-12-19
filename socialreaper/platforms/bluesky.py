@@ -27,7 +27,7 @@ from datetime import date, datetime
 from typing import Any, ClassVar, TypeVar, Unpack, cast
 from urllib.parse import unquote, urlsplit
 
-from ..auth import Auth, clean_credential
+from ..auth import Auth, _retire_secret, clean_credential
 from ..client import Client, ClientOptions
 from ..exceptions import (
     ApiError,
@@ -125,6 +125,8 @@ class _Session(Auth):
         self._refresh: str | None = given.get("refreshJwt") or None
         self._did: str | None = given.get("did") or None
         self._handle: str | None = given.get("handle") or None
+        # Tokens no longer in use, oldest first.
+        self._replaced: dict[str, None] = {}
 
     @property
     def session(self) -> dict[str, str] | None:
@@ -163,6 +165,7 @@ class _Session(Auth):
             if self._accept(response):
                 return
             self._refuse(client, response, "refreshSession")
+            _retire_secret(self._replaced, self._refresh)
             self._refresh = None
         if not (self.identifier and self.password):
             raise AuthenticationError(
@@ -186,10 +189,12 @@ class _Session(Auth):
 
     def expire(self) -> None:
         """Forget the access token, so that the next request that needs it renews it."""
+        _retire_secret(self._replaced, self._access)
         self._access = None
 
     def secrets(self) -> tuple[str, ...]:
-        return tuple(s for s in (self.password, self._access, self._refresh) if s)
+        held = tuple(s for s in (self.password, self._access, self._refresh) if s)
+        return (*held, *(value for value in self._replaced if value not in held))
 
     def _url(self, method: str) -> str:
         return f"{self.service}/xrpc/com.atproto.server.{method}"
@@ -198,8 +203,12 @@ class _Session(Auth):
         body = response.json_or_none()
         if not response.ok or not isinstance(body, dict) or not body.get("accessJwt"):
             return False
-        self._access = str(body["accessJwt"])
-        self._refresh = str(body.get("refreshJwt") or "") or None
+        access = str(body["accessJwt"])
+        refresh = str(body.get("refreshJwt") or "") or None
+        for old, new in ((self._access, access), (self._refresh, refresh)):
+            if old != new:
+                _retire_secret(self._replaced, old)
+        self._access, self._refresh = access, refresh
         self._did = str(body.get("did") or "") or self._did
         self._handle = str(body.get("handle") or "") or self._handle
         return True
