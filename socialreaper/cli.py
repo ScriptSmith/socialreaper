@@ -859,9 +859,9 @@ def _build(
             return fetch
         if first == "paginate":
             return client.paginate(target, params=params)
-        # call() has a limit of its own, so the API's parameter of that name goes in params.
-        raw = {"limit": params.pop("limit")} if "limit" in params else None
-        return client.call(target, params=raw, **params)
+        # call() has limit and params arguments of its own, so the API's
+        # parameters go through the mapping.
+        return client.call(target, params=params)
 
     current: Any = client
     while words:

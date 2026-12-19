@@ -554,6 +554,23 @@ def test_help_on_any_endpoint_command_sends_nothing(command, monkeypatch):
     assert out.startswith(f"usage: socialreaper [options] toy {command}")
 
 
+def test_call_sends_api_parameters_named_like_its_own_arguments(monkeypatch):
+    document = json.loads(json.dumps(DOCUMENT))
+    document["paths"]["/posts"]["get"]["parameters"] += [
+        {"name": "limit", "in": "query"},
+        {"name": "params", "in": "query"},
+    ]
+    monkeypatch.setitem(globals(), "DOCUMENT", document)
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, out, _ = run("toy", "call", "posts/list", "limit=7", "params=x", "--limit", "1")
+    assert status == 0
+    assert len(lines(out)) == 1
+    (client,) = clients
+    request = client._transport.requests[-1]
+    assert (request.params["limit"], request.params["params"]) == ("7", "x")
+
+
 def test_any_endpoint_commands_take_a_limit():
     _, out, _ = run("toy", "paginate", "posts", "--limit", "2")
     assert len(lines(out)) == 2
