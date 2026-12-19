@@ -1,0 +1,998 @@
+"""Bluesky, through the AT Protocol's XRPC API.
+
+Most of Bluesky is readable without credentials: profiles, posts, threads,
+likes, reposts, quotes, followers, custom feeds, lists and the first page of a
+post search. A handle and an app password (made at
+https://bsky.app/settings/app-passwords, free) add the rest of a post search,
+the home timeline and the account's own likes.
+
+The client stays anonymous until a call needs the session, because Bluesky
+allows an account only about ten logins a day. A session lasts for months
+once made: keep :attr:`Bluesky.session` and pass it back to skip the login.
+
+::
+
+    bluesky = Bluesky()
+    for item in bluesky.profile("bsky.app").posts(limit=50):
+        print(item["post"]["record"]["text"])
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Generator, Iterable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Any, ClassVar, TypeVar, Unpack, cast
+from urllib.parse import unquote, urlsplit
+
+from ..auth import Auth, clean_credential
+from ..client import Client, ClientOptions
+from ..exceptions import (
+    ApiError,
+    AuthenticationError,
+    BadRequestError,
+    ConfigurationError,
+    ForbiddenError,
+    NotFoundError,
+    QuotaExceededError,
+    RateLimitError,
+)
+from ..http import Request, Response, Send, Sleep
+from ..openapi import OpenAPI, Operation
+from ..query import (
+    DONE,
+    Concat,
+    Emit,
+    Fixed,
+    Flow,
+    Item,
+    Nested,
+    Node,
+    Page,
+    Paged,
+    Query,
+    SkipRule,
+    State,
+)
+from ..ratelimit import RateLimit
+from ..transport import TransportError
+from ..util import chunks, compact, listify, rfc3339, unique
+
+__all__ = ["Bluesky"]
+
+When = datetime | date | str | None
+Many = str | Iterable[str]
+Q = TypeVar("Q", bound=Query[Any])
+
+#: Most items Bluesky returns in one page of any list.
+PAGE = 100
+#: Most profiles or posts Bluesky looks up in one request.
+BATCH = 25
+
+#: Where post search is answered without credentials. The public host refuses it.
+SEARCH_URL = "https://api.bsky.app/xrpc"
+SEARCH = frozenset({"app.bsky.feed.searchPosts", "app.bsky.feed.searchPostsV2"})
+#: Methods that only answer a session. Others are added as Bluesky refuses them.
+SESSION_ONLY = frozenset({"app.bsky.feed.getTimeline", "app.bsky.feed.getActorLikes"})
+
+POST = "app.bsky.feed.post"
+FEED = "app.bsky.feed.generator"
+LIST = "app.bsky.graph.list"
+#: The record type behind each kind of bsky.app URL: ``/profile/<actor>/<kind>/<key>``.
+_KINDS = {"post": POST, "feed": FEED, "lists": LIST}
+_NOUNS = {POST: "post", FEED: "feed", LIST: "list"}
+
+#: Error names that mean the thing asked for is not there, whatever the status.
+_MISSING_NAMES = frozenset(
+    {
+        "NotFound",
+        "RecordNotFound",
+        "HandleNotFound",
+        "ActorNotFound",
+        "UnknownFeed",
+        "UnknownList",
+        "AccountTakedown",
+        "AccountDeactivated",
+    }
+)
+#: Error names that mean an account is suspended or switched off. About someone
+#: else's account they mean it is not there to read; the account's own server
+#: answers them with 401 to every request of that account's session.
+_ACCOUNT_OFF = frozenset({"AccountTakedown", "AccountDeactivated"})
+# A missing profile or handle is a plain InvalidRequest; only the message tells.
+_MISSING_TEXT = re.compile(r"not found|could not (?:find|locate)|unable to resolve", re.IGNORECASE)
+
+
+class _Session(Auth):
+    """A password session at the account's service, made on first need and then renewed."""
+
+    refreshable: ClassVar[bool] = True
+
+    def __init__(
+        self,
+        service: str,
+        identifier: str | None,
+        password: str | None,
+        session: Mapping[str, Any] | str | None,
+    ) -> None:
+        self.service = service
+        self.identifier = identifier and clean_credential(identifier, "identifier")
+        self.password = password and clean_credential(password, "app password")
+        given = _saved(session)
+        self._access: str | None = given.get("accessJwt") or None
+        self._refresh: str | None = given.get("refreshJwt") or None
+        self._did: str | None = given.get("did") or None
+        self._handle: str | None = given.get("handle") or None
+
+    @property
+    def session(self) -> dict[str, str] | None:
+        if not (self._access or self._refresh):
+            return None
+        return compact(
+            {
+                "accessJwt": self._access,
+                "refreshJwt": self._refresh,
+                "did": self._did,
+                "handle": self._handle,
+            }
+        )
+
+    @property
+    def renewable(self) -> bool:
+        """Whether a new access token can be had without logging in."""
+        return self._refresh is not None
+
+    @property
+    def replaceable(self) -> bool:
+        """Whether a new access token can be had at all, by renewing or by logging in."""
+        return self.renewable or bool(self.identifier and self.password)
+
+    def needs(self, request: Request) -> bool:
+        return request.url.startswith(self.service + "/")
+
+    def ready(self, now: float) -> bool:
+        return self._access is not None
+
+    def acquire(self, client: Client) -> Generator[Send | Sleep, Any, None]:
+        if self._refresh:
+            # Renewing takes the refresh token where other calls take the access token.
+            headers = {"Authorization": f"Bearer {self._refresh}"}
+            response = yield Send(Request("POST", self._url("refreshSession"), headers=headers))
+            if self._accept(response):
+                return
+            self._refuse(client, response, "refreshSession")
+            self._refresh = None
+        if not (self.identifier and self.password):
+            raise AuthenticationError(
+                "the session has expired and there is no app_password to log in again with",
+                platform=client.name,
+            )
+        login = {"identifier": self.identifier, "password": self.password}
+        response = yield Send(Request("POST", self._url("createSession"), json=login))
+        if not self._accept(response):
+            self._refuse(client, response, "createSession")
+            raise self._failure(client, response, "createSession", AuthenticationError)
+
+    def apply(self, request: Request) -> Request:
+        return request.with_headers(Authorization=f"Bearer {self._access}")
+
+    def invalidate(self) -> None:
+        # The client calls this for every authentication error, also one from
+        # a public host that the session had no part in. Bluesky._error knows
+        # which request failed and calls expire() instead.
+        pass
+
+    def expire(self) -> None:
+        """Forget the access token, so that the next request that needs it renews it."""
+        self._access = None
+
+    def secrets(self) -> tuple[str, ...]:
+        return tuple(s for s in (self.password, self._access, self._refresh) if s)
+
+    def _url(self, method: str) -> str:
+        return f"{self.service}/xrpc/com.atproto.server.{method}"
+
+    def _accept(self, response: Response) -> bool:
+        body = response.json_or_none()
+        if not response.ok or not isinstance(body, dict) or not body.get("accessJwt"):
+            return False
+        self._access = str(body["accessJwt"])
+        self._refresh = str(body.get("refreshJwt") or "") or None
+        self._did = str(body.get("did") or "") or self._did
+        self._handle = str(body.get("handle") or "") or self._handle
+        return True
+
+    def _refuse(self, client: Client, response: Response, method: str) -> None:
+        """Raise for a session response that is no verdict on the credentials."""
+        if response.status == 429:
+            reset = client._until(response.headers.get("ratelimit-reset"))
+            if method == "createSession":
+                raise self._failure(
+                    client,
+                    response,
+                    method,
+                    QuotaExceededError,
+                    "Bluesky allows an account about ten logins a day and they are used up. "
+                    "Keep one client for the whole run, or pass an earlier client's session",
+                    reset,
+                )
+            raise self._failure(client, response, method, RateLimitError, retry_after=reset)
+        if response.status == 408 or response.status >= 500:
+            # Raised as a transport failure so that the client retries with its usual backoff.
+            raise TransportError(f"Bluesky answered {method} with HTTP {response.status}")
+
+    def _failure(
+        self,
+        client: Client,
+        response: Response,
+        method: str,
+        cls: type[ApiError],
+        message: str = "",
+        retry_after: float | None = None,
+    ) -> ApiError:
+        body = response.json_or_none()
+        name = body.get("error") if isinstance(body, dict) else None
+        if not message:
+            said = str(body.get("message") or name or "") if isinstance(body, dict) else ""
+            message = f"could not log in to Bluesky{': ' + said if said else ''}"
+            if name == "AuthFactorTokenRequired":
+                message += " (use an app password, not the account's own password)"
+        # The request that was sent holds the password or a token, so the error gets a bare copy.
+        bare = Response(
+            response.status, response.headers, response.content, Request("POST", self._url(method))
+        )
+        return cls(message, platform=client.name, response=bare, code=name, retry_after=retry_after)
+
+
+def _saved(session: Mapping[str, Any] | str | None) -> Mapping[str, Any]:
+    """A session given to the constructor, as a mapping. ``None`` is an empty one."""
+    if session is None:
+        return {}
+    given: Any = session
+    if isinstance(session, str):
+        try:
+            given = json.loads(session)
+        except ValueError:
+            given = None
+    if not isinstance(given, Mapping) or not (given.get("accessJwt") or given.get("refreshJwt")):
+        raise ConfigurationError(
+            "session must be the session of an earlier client, as a dictionary or as JSON "
+            "text, with an accessJwt or a refreshJwt"
+        )
+    return given
+
+
+def _stub(item: Any) -> bool:
+    """Whether a thread node stands for a reply that was deleted or is blocked."""
+    return isinstance(item, dict) and (item.get("notFound") is True or item.get("blocked") is True)
+
+
+@dataclass(frozen=True)
+class _Located(Node[Item]):
+    """One record's AT URI in DID form, resolving the handle in it on first use.
+
+    ``getPostThread`` takes a URI with a handle in it; ``getLikes`` and others
+    answer HTTP 500 to one. Edges therefore always get the DID form.
+    """
+
+    authority: str
+    collection: str
+    rkey: str
+    #: Whether an unknown handle is an error or just leaves the record out.
+    required: bool = True
+
+    def flow(self, client: Client, state: State | None) -> Flow[Item]:
+        if state and state.get("done") is True:
+            return
+        try:
+            did = yield from cast("Bluesky", client)._did(self.authority)
+        except NotFoundError:
+            if self.required:
+                raise
+            return
+        yield Emit({"uri": f"at://{did}/{self.collection}/{self.rkey}"}, DONE)
+
+
+def _actor(value: str) -> str:
+    """A handle or DID, from either, ``@handle``, a bsky.app profile URL or an ``at://`` URI."""
+    text = value.strip()
+    if text.startswith("at://"):
+        return text[5:].split("/", 1)[0]
+    if "://" in text:
+        parts = urlsplit(text).path.strip("/").split("/")
+        if len(parts) < 2 or parts[0] != "profile":
+            raise ConfigurationError(f"{value!r} is not a Bluesky profile URL")
+        return unquote(parts[1])
+    return text.removeprefix("@")
+
+
+def _record(value: str, collection: str) -> tuple[str, str]:
+    """The account and record key of a record given as a bsky.app URL or an ``at://`` URI."""
+    text = value.strip()
+    parts: list[str] = []
+    if text.startswith("at://"):
+        parts = text[5:].split("/")
+    elif "://" in text:
+        path = [unquote(part) for part in urlsplit(text).path.strip("/").split("/")]
+        if len(path) == 4 and path[0] == "profile":
+            parts = [path[1], _KINDS.get(path[2], ""), path[3]]
+    if len(parts) != 3 or parts[1] != collection or not parts[0] or not parts[2]:
+        raise ConfigurationError(
+            f"{value!r} is not a Bluesky {_NOUNS[collection]}: give its bsky.app URL or at:// URI"
+        )
+    return parts[0], parts[2]
+
+
+def _nsid(url: str) -> str:
+    """The method name at the end of a request's URL or path."""
+    return url.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _next(response: Response, body: Any) -> Request | None:
+    # A page can be short or empty and still have a cursor. Only a missing
+    # cursor ends a list.
+    cursor = body.get("cursor") if isinstance(body, dict) else None
+    if not cursor or not isinstance(cursor, str):
+        return None
+    return response.request.with_params(cursor=cursor)
+
+
+class _Query(Query[Item]):
+    _client: Bluesky
+
+    def _edge(
+        self,
+        cls: type[Q],
+        method: str,
+        key: str,
+        name: str,
+        limit: int | None,
+        params: Mapping[str, Any],
+    ) -> Q:
+        """A query of a list method's items for each item here, passed to it as ``name``."""
+        client = self._client
+        return self._each(
+            lambda item: client._list(method, key, limit, {name: self._key(item), **params}), cls
+        )
+
+
+class Profiles(_Query):
+    """Bluesky accounts. Also what likes and list memberships are read as."""
+
+    def _key(self, item: Item) -> Any:
+        # A like holds its account under ``actor`` and a list member under
+        # ``subject``; everything else is the profile itself.
+        for name in ("actor", "subject"):
+            inner = item.get(name)
+            if isinstance(inner, dict):
+                return inner.get("did")
+        return item.get("did")
+
+    def posts(
+        self,
+        *,
+        limit: int | None = None,
+        filter: str = "posts_with_replies",
+        include_pins: bool = False,
+        **params: Any,
+    ) -> Posts:
+        """Each account's own posts and its reposts, newest first.
+
+        Every item wraps a post as ``item["post"]``. A repost says so in
+        ``item["reason"]``, and a reply carries what it answers in
+        ``item["reply"]``.
+
+        :param limit: Most items per account.
+        :param filter: ``posts_with_replies``, ``posts_no_replies``,
+            ``posts_and_replies_only`` (no reposts), ``posts_with_media``,
+            ``posts_with_video`` or ``posts_and_author_threads``.
+        :param include_pins: Put the account's pinned post first.
+        """
+        options = {"filter": filter, "includePins": include_pins or None, **params}
+        return self._edge(Posts, "app.bsky.feed.getAuthorFeed", "feed", "actor", limit, options)
+
+    def followers(self, *, limit: int | None = None, **params: Any) -> Profiles:
+        """The accounts that follow each account, newest follower first.
+
+        :param limit: Most followers per account.
+        """
+        return self._edge(
+            Profiles, "app.bsky.graph.getFollowers", "followers", "actor", limit, params
+        )
+
+    def follows(self, *, limit: int | None = None, **params: Any) -> Profiles:
+        """The accounts that each account follows, most recently followed first.
+
+        :param limit: Most followed accounts per account.
+        """
+        return self._edge(Profiles, "app.bsky.graph.getFollows", "follows", "actor", limit, params)
+
+    def lists(self, *, limit: int | None = None, **params: Any) -> Lists:
+        """The lists each account has made.
+
+        Bluesky leaves some lists out after it has counted a page, so a
+        small ``limit`` can take several requests to fill.
+
+        :param limit: Most lists per account.
+        """
+        return self._edge(Lists, "app.bsky.graph.getLists", "lists", "actor", limit, params)
+
+    def feeds(self, *, limit: int | None = None, **params: Any) -> Feeds:
+        """The custom feeds each account has made.
+
+        :param limit: Most feeds per account.
+        """
+        return self._edge(Feeds, "app.bsky.feed.getActorFeeds", "feeds", "actor", limit, params)
+
+    def likes(self, *, limit: int | None = None, **params: Any) -> Posts:
+        """The posts each account has liked, most recently liked first.
+
+        Bluesky shows an account's likes to that account only, so this needs
+        credentials and works for the account they belong to.
+
+        :param limit: Most posts per account.
+        """
+        self._client._session_needed("an account's likes")
+        return self._edge(Posts, "app.bsky.feed.getActorLikes", "feed", "actor", limit, params)
+
+
+class Posts(_Query):
+    """Bluesky posts, bare or wrapped as feeds and threads return them."""
+
+    def _key(self, item: Item) -> Any:
+        # Feed items and thread nodes hold the post under ``post``.
+        post = item.get("post")
+        return post.get("uri") if isinstance(post, dict) else item.get("uri")
+
+    def _each(
+        self,
+        child: Callable[[Any], Node[Any]],
+        cls: type[Q],
+        *,
+        batch: int | None = None,
+        skip: tuple[SkipRule, ...] = (),
+    ) -> Q:
+        # A deleted or blocked reply has no likes, replies or thread to read,
+        # and Bluesky answers its address with an error that would end the query.
+        def live(item: Any) -> Node[Any]:
+            return Fixed([]) if _stub(item) else child(item)
+
+        return super()._each(live, cls, batch=batch, skip=skip)
+
+    def replies(self, *, limit: int | None = None, **params: Any) -> Posts:
+        """The direct replies to each post, as thread nodes: ``item["post"]`` is the reply.
+
+        They come in one response with no further pages, and Bluesky cuts
+        that response at about 200 replies without saying so. A reply that
+        was deleted or is blocked shows up as a stub with no ``post``, and
+        steps chained after this one pass over it.
+
+        :param limit: Most replies per post.
+        """
+
+        def parse(response: Response) -> Page[Item]:
+            thread = response.json().get("thread")
+            return Page(list(thread.get("replies") or []) if isinstance(thread, dict) else [])
+
+        def child(post: Item) -> Node[Item]:
+            options = {"uri": self._key(post), "depth": 1, "parentHeight": 0, **params}
+            return Paged(Request("GET", "app.bsky.feed.getPostThread", options), parse, limit)
+
+        return self._each(child, Posts)
+
+    def thread(self, *, depth: int = 6, parent_height: int = 80, **params: Any) -> Query[Item]:
+        """Each post's thread as one nested object.
+
+        ``item["post"]`` is the post, ``item["replies"]`` its replies, each
+        with replies of its own down to ``depth``, and ``item["parent"]``
+        the post it answers, and so on upwards.
+
+        :param depth: How many levels of replies to include, up to 1000.
+        :param parent_height: How many posts above to include, up to 1000.
+        """
+        client = self._client
+
+        def child(post: Item) -> Node[Item]:
+            options = {
+                "uri": self._key(post),
+                "depth": depth,
+                "parentHeight": parent_height,
+                **params,
+            }
+            return Paged(
+                Request("GET", "app.bsky.feed.getPostThread", options), client._object("thread")
+            )
+
+        return self._each(child, Query)
+
+    def likes(self, *, limit: int | None = None, **params: Any) -> Profiles:
+        """The likes on each post, newest first: ``item["actor"]`` is the account.
+
+        :param limit: Most likes per post.
+        """
+        return self._edge(Profiles, "app.bsky.feed.getLikes", "likes", "uri", limit, params)
+
+    def reposts(self, *, limit: int | None = None, **params: Any) -> Profiles:
+        """The accounts that reposted each post.
+
+        :param limit: Most accounts per post.
+        """
+        return self._edge(
+            Profiles, "app.bsky.feed.getRepostedBy", "repostedBy", "uri", limit, params
+        )
+
+    def quotes(self, *, limit: int | None = None, **params: Any) -> Posts:
+        """The posts that quote each post, newest first.
+
+        :param limit: Most quoting posts per post.
+        """
+        return self._edge(Posts, "app.bsky.feed.getQuotes", "posts", "uri", limit, params)
+
+
+class Feeds(_Query):
+    """Custom feeds, which Bluesky calls feed generators."""
+
+    def _key(self, item: Item) -> Any:
+        # One feed looked up on its own comes wrapped: {"view": ..., "isOnline": ...}.
+        view = item.get("view")
+        return view.get("uri") if isinstance(view, dict) else item.get("uri")
+
+    def posts(self, *, limit: int | None = None, **params: Any) -> Posts:
+        """The posts each feed is showing now, in the feed's own order.
+
+        Items have the same shape as :meth:`Profiles.posts`. Some feeds are
+        personal and show nothing without a session.
+
+        :param limit: Most items per feed.
+        """
+        return self._edge(Posts, "app.bsky.feed.getFeed", "feed", "feed", limit, params)
+
+
+class Lists(_Query):
+    """Lists of accounts: curated lists and moderation lists."""
+
+    def _key(self, item: Item) -> Any:
+        return item.get("uri")
+
+    def members(self, *, limit: int | None = None, **params: Any) -> Profiles:
+        """The accounts on each list: ``item["subject"]`` is the account.
+
+        :param limit: Most members per list.
+        """
+        return self._edge(Profiles, "app.bsky.graph.getList", "items", "list", limit, params)
+
+    def posts(self, *, limit: int | None = None, **params: Any) -> Posts:
+        """Recent posts and reposts by the accounts on each list, newest first.
+
+        Items have the same shape as :meth:`Profiles.posts`.
+
+        :param limit: Most items per list.
+        """
+        return self._edge(Posts, "app.bsky.feed.getListFeed", "feed", "list", limit, params)
+
+
+class Bluesky(Client):
+    """Client for Bluesky's API.
+
+    Works without credentials for public data. Give both to reach what
+    Bluesky keeps for signed-in accounts; the client logs in the first time
+    a call needs it and not before.
+
+    :param identifier: The account's handle, such as ``alice.bsky.social``.
+    :param app_password: An app password for it, from
+        https://bsky.app/settings/app-passwords.
+    :param session: The :attr:`session` of an earlier client, as it is or as
+        JSON text, to carry on with instead of logging in again.
+    :param service: Where the account logs in. Accounts that Bluesky does not
+        host give their own server here.
+    :param options: See :class:`~socialreaper.ClientOptions`.
+    """
+
+    name: ClassVar[str] = "bluesky"
+    title: ClassVar[str] = "Bluesky"
+    base_url: ClassVar[str] = "https://public.api.bsky.app/xrpc"
+    env: ClassVar[tuple[str, ...]] = ("identifier", "app_password", "session")
+    openapi_url: ClassVar[str | None] = "https://endpoints.bsky.app/openapi.bluesky-app.json"
+
+    def __init__(
+        self,
+        identifier: str | None = None,
+        app_password: str | None = None,
+        *,
+        session: Mapping[str, Any] | str | None = None,
+        service: str = "https://bsky.social",
+        **options: Unpack[ClientOptions],
+    ) -> None:
+        if bool(identifier) != bool(app_password):
+            raise ConfigurationError(
+                "Bluesky needs an identifier and an app_password together, or neither"
+            )
+        self._service = service.rstrip("/")
+        self._session: _Session | None = None
+        if identifier or session:
+            handle = identifier.removeprefix("@") if identifier else None
+            self._session = _Session(self._service, handle, app_password, session)
+        super().__init__(self._session, **options)
+        self._session_only: set[str] = set(SESSION_ONLY)
+        self._dids: dict[str, str] = {}
+
+    @property
+    def session(self) -> dict[str, str] | None:
+        """The session's tokens once the client has logged in, otherwise ``None``.
+
+        A dictionary with ``accessJwt``, ``refreshJwt``, ``did`` and
+        ``handle``. Whoever has it can act as the account for up to 90 days,
+        so store it like a password. Pass it to a later client as
+        ``session=...`` and that client renews it instead of logging in.
+        """
+        return self._session.session if self._session else None
+
+    # -- hooks ---------------------------------------------------------------
+
+    def _prepare(self, request: Request) -> Request:
+        if request.url.startswith(("http://", "https://")):
+            return request
+        method = _nsid(request.url)
+        if method in self._session_only:
+            host = f"{self._service}/xrpc"
+        elif method in SEARCH:
+            host = SEARCH_URL
+        else:
+            host = self._base_url
+        return request.replace(url=f"{host}/{method}")
+
+    def _credential_hosts(self) -> set[str]:
+        # The session belongs to the service it was made at. The public hosts take no token.
+        return {urlsplit(self._service).netloc.lower()}
+
+    def _bucket(self, request: Request) -> str:
+        # Each host counts on its own, and only the account's service says how.
+        return urlsplit(self._prepare(request).url).netloc
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        if not isinstance(body, dict):
+            return Page(body if isinstance(body, list) else [body])
+        # Every list names its items differently (feed, posts, followers, ...).
+        # What they share is an array with a cursor or a few fields of context
+        # beside it. An object that merely contains arrays, as a profile does
+        # its labels, has more beside them and is returned whole.
+        arrays = [value for value in body.values() if isinstance(value, list)]
+        beside = len(body) - len(arrays) - ("cursor" in body)
+        if not arrays or ("cursor" not in body and beside > 3):
+            return Page([body])
+        objects = [a for a in arrays if all(isinstance(entry, dict) for entry in a)]
+        return Page((objects or arrays)[0], _next(response, body))
+
+    def _rate_limit(self, response: Response) -> RateLimit | None:
+        remaining = response.headers.get("ratelimit-remaining")
+        if remaining is None:
+            return None
+        try:
+            return RateLimit(
+                int(remaining),
+                self._until(response.headers.get("ratelimit-reset")),
+                self._bucket(response.request),
+            )
+        except ValueError:
+            return None
+
+    def _error(self, response: Response) -> ApiError | None:
+        if response.ok:
+            return None
+        # Bluesky answers 400 for a missing post and for an expired token
+        # alike, so the name in the body decides before the status does. The
+        # servers in front of it answer with HTML or nothing at all.
+        body = response.json_or_none()
+        name = str(body.get("error") or "") if isinstance(body, dict) else ""
+        message = str(body.get("message") or "") if isinstance(body, dict) else ""
+        code = name or None
+        status = response.status
+        if status == 429 or name == "RateLimitExceeded":
+            wait = self._retry_after(response)
+            if wait is None:
+                wait = self._until(response.headers.get("ratelimit-reset"))
+            return self._fail(
+                response, RateLimitError, message=message, code=code, retry_after=wait
+            )
+        if name in ("ExpiredToken", "InvalidToken"):
+            error = self._fail(response, AuthenticationError, message=message, code=code)
+            return self._expired(response, error)
+        if name in _ACCOUNT_OFF and status == 401:
+            # The session's own account: no other parent would fare any better.
+            return self._fail(response, AuthenticationError, message=message or name, code=code)
+        if name in _MISSING_NAMES or (status == 400 and _MISSING_TEXT.search(message)):
+            return self._fail(response, NotFoundError, message=message or name, code=code)
+        if name in ("BlockedActor", "BlockedByActor"):
+            return self._fail(response, ForbiddenError, message=message or name, code=code)
+        if status == 501:
+            # An unknown method. Not a server failure worth retrying.
+            return self._fail(response, BadRequestError, message=message or name, code=code)
+        if status in (401, 403) and not self._signed(response.request):
+            return self._refused(response, message, code)
+        return self._expired(response, self._fail(response, message=message or name, code=code))
+
+    def _signed(self, request: Request) -> bool:
+        """Whether a request goes out with the session's token."""
+        return self._session is not None and self._session.needs(self._prepare(request))
+
+    def _expired(self, response: Response, error: ApiError) -> ApiError:
+        """``error``, after forgetting the access token if it was the one turned down.
+
+        Decided here for each response, since concurrent queries on one
+        client send public and signed requests in any order.
+        """
+        if (
+            isinstance(error, AuthenticationError)
+            and self._session is not None
+            and self._signed(response.request)
+        ):
+            self._session.expire()
+        return error
+
+    def _refused(self, response: Response, message: str, code: str | None) -> ApiError:
+        """The error for a request that was turned away for having no session."""
+        request = response.request
+        method = _nsid(request.url)
+        if self._session is None:
+            if method in SEARCH:
+                text = (
+                    "Bluesky refused this post search without credentials (it gives away "
+                    "the first page of results at most): pass identifier and app_password"
+                )
+            else:
+                text = f"{method} needs credentials: pass identifier and app_password"
+            return self._fail(response, AuthenticationError, message=text, code=code)
+        if not request.url.startswith(("http://", "https://")):
+            # The client retries after an authentication error, and from now
+            # on this method goes through the session. That retry is the
+            # client's one chance to renew the access token, which may be a
+            # saved one that has run out, so it is replaced first, by renewing
+            # it or by logging in. Without either it is tried as it is.
+            self._session_only.add(method)
+            if self._session.replaceable:
+                self._session.expire()
+        text = message or f"{method} was refused without a session"
+        return self._fail(response, AuthenticationError, message=text, code=code)
+
+    def _operation_request(
+        self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
+    ) -> Request:
+        # The description names the public host first. Leaving the host out
+        # lets each method go where it is answered.
+        return operation.request("", **arguments)
+
+    # -- building blocks -----------------------------------------------------
+
+    def _session_needed(self, what: str) -> None:
+        if self._session is None:
+            raise ConfigurationError(f"{what} needs an identifier and an app_password")
+
+    def _items(self, key: str) -> Callable[[Response], Page[Item]]:
+        """A page parser for a list whose items are under ``key``."""
+
+        def parse(response: Response) -> Page[Item]:
+            body = response.json()
+            return Page(list(body.get(key) or []), _next(response, body))
+
+        return parse
+
+    def _object(self, key: str | None = None) -> Callable[[Response], Page[Item]]:
+        """A page parser for one object: the response itself, or what is under ``key``."""
+
+        def parse(response: Response) -> Page[Item]:
+            body = response.json()
+            return Page([body if key is None else body[key]])
+
+        return parse
+
+    def _list(
+        self, method: str, key: str, limit: int | None, params: Mapping[str, Any]
+    ) -> Node[Item]:
+        """A node for a list method, asking for no bigger a page than ``limit`` needs."""
+        request = Request("GET", method, {"limit": self._page_size(limit, PAGE), **params})
+        return Paged(request, self._items(key), limit)
+
+    def _did(self, actor: str) -> Generator[Send | Sleep, Any, str]:
+        """The DID of a handle, asked for once and then remembered."""
+        if actor.startswith("did:"):
+            return actor
+        handle = actor.lower()
+        if handle not in self._dids:
+            request = Request.get("com.atproto.identity.resolveHandle", handle=handle)
+            response = yield from self._exchange(request)
+            self._dids[handle] = str(response.json()["did"])
+        return self._dids[handle]
+
+    def _located(self, value: str, collection: str, required: bool = True) -> Node[Item]:
+        """A node that yields ``{"uri": ...}`` for a record given as a URL or URI."""
+        authority, rkey = _record(value, collection)
+        return _Located(authority, collection, rkey, required)
+
+    # -- starting points -----------------------------------------------------
+
+    def profile(self, actor: str, **params: Any) -> Profiles:
+        """One account, with its description and its follower, follow and post counts.
+
+        Its edges, such as ``.posts()``, go straight to their own request
+        without looking the profile up first, so ``with_parent()`` on them
+        adds the handle or DID read from ``actor``, not one looked up.
+
+        :param actor: A handle (``bsky.app`` or ``@bsky.app``), a DID
+            (``did:plc:...``) or a bsky.app profile URL.
+        :raises NotFoundError: When iterated, if there is no such account.
+        """
+        who = _actor(actor)
+        request = Request("GET", "app.bsky.actor.getProfile", {"actor": who, **params})
+        query = Profiles(self, Paged(request, self._object()))
+        query._known = Fixed([{"did": who}])
+        return query
+
+    def profiles(self, actors: Many, **params: Any) -> Profiles:
+        """Several accounts, by handle, DID or profile URL. Unknown ones are left out."""
+        wanted = unique(_actor(actor) for actor in listify(actors))
+        nodes = [
+            Paged(
+                Request("GET", "app.bsky.actor.getProfiles", {"actors": list(part), **params}),
+                self._items("profiles"),
+            )
+            for part in chunks(wanted, BATCH)
+        ]
+        return Profiles(self, Concat(nodes))
+
+    def post(self, post: str, **params: Any) -> Posts:
+        """One post, with its text, embeds and its like, repost, reply and quote counts.
+
+        Its edges, such as ``.likes()``, go straight to their own request
+        without fetching the post first.
+
+        :param post: The post's bsky.app URL
+            (``https://bsky.app/profile/bsky.app/post/3l6oveex3ii2l``) or its
+            ``at://`` URI.
+        :raises NotFoundError: When iterated, if there is no such post.
+        """
+        located = self._located(post, POST)
+
+        def parse(response: Response) -> Page[Item]:
+            found = response.json().get("posts") or []
+            if not found:
+                raise self._fail(response, NotFoundError, message="no such post")
+            return Page(found[:1])
+
+        def child(item: Item) -> Node[Item]:
+            request = Request("GET", "app.bsky.feed.getPosts", {"uris": [item["uri"]], **params})
+            return Paged(request, parse)
+
+        query = Posts(self, Nested(located, child))
+        query._known = located
+        return query
+
+    def posts(self, posts: Many, **params: Any) -> Posts:
+        """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out."""
+        located = Concat([self._located(post, POST, required=False) for post in listify(posts)])
+
+        def child(items: list[Item]) -> Node[Item]:
+            uris = unique(item["uri"] for item in items)
+            request = Request("GET", "app.bsky.feed.getPosts", {"uris": uris, **params})
+            return Paged(request, self._items("posts"))
+
+        return Posts(self, Nested(located, child, batch=BATCH))
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        sort: str = "latest",
+        since: When = None,
+        until: When = None,
+        author: str | None = None,
+        mentions: str | None = None,
+        lang: str | None = None,
+        domain: str | None = None,
+        url: str | None = None,
+        tag: Many | None = None,
+        **params: Any,
+    ) -> Posts:
+        """Posts that match a search.
+
+        Without credentials Bluesky gives the first page only, 100 posts at
+        most, and the query then stops with an
+        :class:`~socialreaper.AuthenticationError`. With credentials the
+        client logs in at that point and carries on.
+
+        :param query: What to look for. Quotes make a phrase, and
+            ``from:handle``, ``#tag`` and ``lang:en`` work as in the app.
+        :param limit: Most posts to return.
+        :param sort: ``latest`` or ``top``.
+        :param since: Only posts from this time on.
+        :param until: Only posts before this time.
+        :param author: Only posts by this account, as a handle or DID.
+        :param mentions: Only posts that mention this account.
+        :param lang: Only posts in this language, as a code such as ``en``.
+        :param domain: Only posts that link to this domain.
+        :param url: Only posts that link to this URL.
+        :param tag: Only posts with this hashtag, or with all of these,
+            written without the ``#``.
+        """
+        filters: dict[str, Any] = {
+            "q": query,
+            "sort": sort,
+            "since": rfc3339(since),
+            "until": rfc3339(until),
+            "author": _actor(author) if author else None,
+            "mentions": _actor(mentions) if mentions else None,
+            "lang": lang,
+            "domain": domain,
+            "url": url,
+            "tag": listify(tag) or None,
+            **params,
+        }
+        return Posts(self, self._list("app.bsky.feed.searchPosts", "posts", limit, filters))
+
+    def search_users(self, query: str, *, limit: int | None = None, **params: Any) -> Profiles:
+        """Accounts whose name, handle or description matches a search.
+
+        :param limit: Most accounts to return.
+        """
+        return Profiles(
+            self, self._list("app.bsky.actor.searchActors", "actors", limit, {"q": query, **params})
+        )
+
+    def timeline(self, *, limit: int | None = None, **params: Any) -> Posts:
+        """The home timeline of the account the credentials belong to, newest first.
+
+        Items have the same shape as :meth:`Profiles.posts`.
+
+        :param limit: Most items to return.
+        """
+        self._session_needed("the home timeline")
+        return Posts(self, self._list("app.bsky.feed.getTimeline", "feed", limit, params))
+
+    def feed(self, feed: str, **params: Any) -> Feeds:
+        """One custom feed: who made it, its description and whether it is online.
+
+        ``item["view"]`` describes the feed. ``.posts()`` reads it.
+
+        :param feed: The feed's bsky.app URL
+            (``https://bsky.app/profile/bsky.app/feed/whats-hot``) or its
+            ``at://`` URI.
+        :raises NotFoundError: When iterated, if there is no such feed.
+        """
+        located = self._located(feed, FEED)
+
+        def child(item: Item) -> Node[Item]:
+            request = Request(
+                "GET", "app.bsky.feed.getFeedGenerator", {"feed": item["uri"], **params}
+            )
+            return Paged(request, self._object())
+
+        query = Feeds(self, Nested(located, child))
+        query._known = located
+        return query
+
+    # Defined last: inside the class, a method called ``list`` hides the built-in.
+    def list(self, list: str, **params: Any) -> Lists:
+        """One list of accounts: its name, purpose, maker and size.
+
+        ``.members()`` reads the accounts on it and ``.posts()`` what they post.
+
+        :param list: The list's bsky.app URL
+            (``https://bsky.app/profile/bsky.app/lists/3lvpca43j5z26``) or
+            its ``at://`` URI.
+        :raises NotFoundError: When iterated, if there is no such list.
+        """
+        located = self._located(list, LIST)
+
+        def child(item: Item) -> Node[Item]:
+            # The list comes with a page of its members; one is the least to ask for.
+            request = Request(
+                "GET", "app.bsky.graph.getList", {"list": item["uri"], "limit": 1, **params}
+            )
+            return Paged(request, self._object("list"))
+
+        query = Lists(self, Nested(located, child))
+        query._known = located
+        return query

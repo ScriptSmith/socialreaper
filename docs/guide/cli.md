@@ -1,0 +1,170 @@
+# The command line
+
+Installing socialreaper adds a `socialreaper` command that runs collections
+from a shell, with no Python to write. Install it with the `cli` extra to get
+a progress display:
+
+```sh
+pip install "socialreaper[cli]"
+uvx "socialreaper[cli]" --help    # or run it without installing
+```
+
+```sh
+socialreaper twitch user twitchdev videos --limit 20
+```
+
+The line reads like the Python API. After the platform come the steps of a
+query, each followed by its arguments and options, chained one after another.
+That line is `Twitch.from_env().user("twitchdev").videos(limit=20)`.
+
+```sh
+socialreaper twitch top-games --limit 5 streams --limit 10 --language en -o streams.csv
+```
+
+The command is generated from the Python API, so every starting point, edge
+and option that a platform has in Python is there, under the same name with
+dashes for underscores.
+
+## Finding your way
+
+```sh
+socialreaper --help                          # options and the list of platforms
+socialreaper twitch --help                   # credentials and starting points
+socialreaper twitch user --help              # a step's options, and what can follow it
+socialreaper twitch user twitchdev --help    # the same, part way along a chain
+```
+
+Help needs no credentials and sends no requests.
+
+## Credentials
+
+Credentials come from environment variables named
+`SOCIALREAPER_<PLATFORM>_<FIELD>`, or from a `.env` file in the current
+directory (`--env-file` names another). `socialreaper PLATFORM --help` lists
+the variables a platform uses. Settings can also be given after the platform
+name, which is useful for ones that are not secret:
+
+```sh
+socialreaper stackexchange --site superuser questions --tagged windows-11 --limit 50
+```
+
+A yes-or-no setting is a flag, like a step's yes-or-no options:
+`socialreaper pinterest --sandbox boards`.
+
+Avoid putting secrets on the command line, where other users of the machine
+and your shell history can see them.
+
+## Output
+
+Results go to standard output as JSON Lines, one item per line, ready for
+tools such as `jq`:
+
+```sh
+socialreaper twitch top-games --limit 10 | jq -r .name
+```
+
+On a terminal each item is indented and coloured instead, which is easier to
+read but is no longer one item per line. `--pretty` and `--color` change that
+(`auto`, `always` or `never`), and setting the `NO_COLOR` environment variable
+turns colour off.
+
+When the items go to a file or a pipe, a progress line on the terminal shows
+how many have come and how fast, the requests sent, how many requests the rate
+limit has left (where the platform says), and how long any wait for a rate
+limit or a retry has to go. With `--total` it has a bar and an estimate of the
+time left. It needs the `cli` extra; `--progress never` turns it off.
+
+```text
+⠼ Mastodon → posts.jsonl ━━━━━━━━━━━━╺━━━  800/1000 52/s 0:00:04 21 requests, 279 left
+```
+
+| Option | Meaning |
+| --- | --- |
+| `-o FILE`, `--output FILE` | Write to a file. |
+| `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, else `jsonl`. CSV needs `-o`. |
+| `--append` | Add to the file instead of replacing it. |
+| `--flatten` | Flatten nested items into one level. CSV is always flat. |
+| `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
+| `--total N` | Stop after N items in total, whatever the steps' own limits. |
+| `--pretty WHEN` | Indent JSON: `auto` (on a terminal), `always` or `never`. |
+| `--color WHEN` | Colour JSON: `auto` (on a terminal), `always` or `never`. |
+| `--progress WHEN` | Show progress: `auto` (on a terminal, when the items go elsewhere), `always` or `never`. |
+
+These options can go anywhere on the line.
+
+## Long collections
+
+```sh
+socialreaper youtube channel @BBCNews videos --limit 200 comments \
+    -o comments.jsonl --checkpoint comments.state
+```
+
+With `--checkpoint FILE`, progress is recorded in the file as the collection
+runs. If the run stops, because of an error, a quota, Ctrl-C, `kill` or a
+crash, run the same command again: it continues from where it stopped and adds
+to the output. When the collection has finished, running it again does
+nothing.
+
+- JSON Lines output, to a file or to standard output, gets the items a page
+  at a time, just before the next request, and progress is recorded right
+  after. So even a run that is killed outright leaves no item in the output
+  that its checkpoint does not cover, and nothing is ever cut from the file.
+  Several commands can add to one file with `--append`, each with its own
+  checkpoint.
+- CSV is written when the run ends, so a run that crashes outright starts
+  again from the last run that ended.
+- JSON output cannot be added to, so it does not work with `--checkpoint`.
+- The file belongs to one command, and any other command refuses it. What
+  counts is the platform, the steps and their arguments. Settings after the
+  platform name, credentials among them, are not stored in the file and can
+  change between runs, and so can options such as `-o`, `--total` and `-v`.
+  The value of a parameter with a credential's name, such as
+  `access_token=...` after `paginate`, is not stored either.
+- A `--total` counts the items of every run together. A run that stopped at
+  its `--total` can be continued with a higher one, or with none.
+- A checkpoint file made by another version of socialreaper may be refused;
+  delete it to start again.
+
+| Option | Meaning |
+| --- | --- |
+| `--checkpoint FILE` | Record progress, and continue from it if the file exists. |
+| `--skip-errors` | When one item's children cannot be read (deleted, private), carry on with the next. |
+| `--max-wait SECONDS` | Longest rate-limit wait to sit out. `0` never waits, `-1` waits as long as it takes. The default is 15 minutes. |
+| `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. |
+| `-v`, `-vv` | Log waits and retries, or every request, to standard error. |
+
+The exit status is 0 on success, 1 if the API refused or failed, 2 if the
+command line was wrong, 130 if interrupted, and 141 if whatever read the
+output stopped early, as `head` does. That last stop is silent, and with
+`--checkpoint` the items written before it are recorded.
+
+## Arguments
+
+- A step's required arguments are positional: `user twitchdev`.
+- A positional value that starts with `-` goes after `--`, which makes the
+  next word a value whatever it looks like:
+  `socialreaper youtube video -- -kJQP7kiw5Fk comments`.
+- A word that names a step that can follow starts that step, unless the step
+  before it still needs a required value. So
+  `socialreaper stackexchange questions answers` gives the answers to every
+  question, and `socialreaper youtube search comments` gives the comments on
+  every video a search with no words finds. To search for "comments", put
+  `--` before it: `socialreaper youtube search -- comments`.
+- Its options are `--name value` or `--name=value`. Yes-or-no options are
+  `--name` and `--no-name`.
+- An option given more than once becomes a list: `--language en --language de`.
+- `-P name=value` passes any other parameter straight to the API:
+  `-P first=50`. A name the step has an option for, such as `limit`, is
+  refused: use the option.
+
+## Any endpoint
+
+```sh
+socialreaper twitch fetch chat/settings broadcaster_id=141981764
+socialreaper twitch paginate chat/emotes/global -o emotes.csv
+socialreaper github operations stargazers
+socialreaper github call issues/list-for-repo owner=python repo=cpython state=closed --total 200
+```
+
+`fetch` prints one response. `paginate` and `call` follow pages and take the
+output options above. See [](any-endpoint.md).

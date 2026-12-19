@@ -1,0 +1,1482 @@
+"""The ``socialreaper`` command.
+
+The command line mirrors the Python API: after the platform come the same
+steps a query is built from, each with its arguments, chained one after
+another::
+
+    socialreaper youtube channel @YouTube videos --limit 10 comments --limit 50 -o comments.csv
+
+is ``YouTube.from_env().channel("@YouTube").videos(limit=10).comments(limit=50)``
+saved as CSV. Nothing here knows about any particular platform: steps, their
+options and their help text are read from the client and query classes, so
+whatever the Python API has, the command has too.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import json
+import logging
+import os
+import re
+import shlex
+import signal
+import sys
+import textwrap
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO, Any
+from urllib.parse import parse_qsl, urlencode
+
+from . import credentials
+from .client import Client, __version__
+from .exceptions import ApiError, ConfigurationError, SocialReaperError
+from .http import CREDENTIAL_PARAMS
+from .query import DONE, Limited, Query, State
+from .tools import CsvWriter, JsonlWriter, flatten
+
+__all__ = ["main"]
+
+FORMATS = ("jsonl", "json", "csv")
+WHEN = ("auto", "always", "never")
+_HIDDEN = {name for name in dir(Client) if not name.startswith("_")} | {
+    name for name in dir(Query) if not name.startswith("_")
+}
+_PARAM = re.compile(r"^\s*:param (\w+):\s*(.*)$")
+_TRUE = ("true", "yes", "1")
+_FALSE = ("false", "no", "0")
+
+USAGE = "usage: socialreaper [options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
+
+#: Options that apply to the whole run. They may appear anywhere on the line.
+#: Each is (names, value placeholder or None for a flag, help).
+OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
+    (("-o", "--output"), "FILE", "Write to FILE instead of standard output."),
+    (("-f", "--format"), "FORMAT", "jsonl, json or csv. Default: FILE's extension, else jsonl."),
+    (("--append",), None, "Add to FILE instead of replacing it."),
+    (("--total",), "N", "Stop after N items in total, whatever the steps' own limits."),
+    (
+        ("--checkpoint",),
+        "FILE",
+        "Record progress in FILE. If FILE exists, continue from it and append to the output.",
+    ),
+    (
+        ("--skip-errors",),
+        None,
+        "When one item's children cannot be read (deleted, private), carry on with the next.",
+    ),
+    (("--flatten",), None, "Flatten nested items into one level (CSV is always flat)."),
+    (
+        ("--with-parent",),
+        "KEY",
+        "Add the id of the item each result came from under KEY, such as repo_id.",
+    ),
+    (
+        ("--pretty",),
+        "WHEN",
+        "Indent JSON output: auto (when writing to a terminal), always or never.",
+    ),
+    (
+        ("--color",),
+        "WHEN",
+        "Colour JSON output: auto (on a terminal, unless NO_COLOR is set), always or never.",
+    ),
+    (
+        ("--progress",),
+        "WHEN",
+        "Show progress on standard error: auto (on a terminal, when the items go elsewhere), "
+        "always or never. Needs the cli extra.",
+    ),
+    (("--env-file",), "FILE", "Read credentials from FILE instead of ./.env"),
+    (
+        ("--max-wait",),
+        "SECONDS",
+        "Longest rate-limit wait to sit out. 0 never waits, -1 waits as long as it takes.",
+    ),
+    (
+        ("--page-size",),
+        "N",
+        "Ask for at most N items in each request. Default: as many as the API allows.",
+    ),
+    (
+        ("-v", "--verbose"),
+        None,
+        "Log waits and retries to standard error; twice for every request.",
+    ),
+    (("--version",), None, "Print the version and exit."),
+    (("-h", "--help"), None, "Show help for wherever it appears on the line."),
+)
+
+
+class UsageError(SocialReaperError):
+    """The command line could not be understood."""
+
+
+class _Help(Exception):
+    """Help was asked for at this point of the command line."""
+
+    def __init__(self, target: object = None, name: str = "") -> None:
+        self.target = target
+        self.name = name
+
+
+@dataclass
+class _Settings:
+    output: str | None = None
+    format: str | None = None
+    append: bool = False
+    total: int | None = None
+    checkpoint: str | None = None
+    skip_errors: bool = False
+    flatten: bool = False
+    with_parent: str | None = None
+    pretty: str = "auto"
+    color: str = "auto"
+    progress: str = "auto"
+    env_file: str | None = None
+    max_wait: float | None = None
+    page_size: int | None = None
+    verbose: int = 0
+    version: bool = False
+
+
+class _Words:
+    """The command line, consumed from the left, with the run-wide options picked out."""
+
+    def __init__(self, words: Sequence[str]) -> None:
+        self._words = list(words)
+        self.settings = _Settings()
+        self._names = {name: (names, value) for names, value, _ in OPTIONS for name in names}
+
+    def __bool__(self) -> bool:
+        return bool(self._words)
+
+    def peek(self) -> str | None:
+        return self._words[0] if self._words else None
+
+    def take(self) -> str:
+        return self._words.pop(0)
+
+    def remaining(self) -> list[str]:
+        return list(self._words)
+
+    def value(self, option: str) -> str:
+        if not self._words:
+            raise UsageError(f"{option} needs a value")
+        return self._words.pop(0)
+
+    def take_global(self) -> bool:
+        """Consume the next word if it is a run-wide option other than help."""
+        word = self.peek()
+        if word is None:
+            return False
+        if re.fullmatch(r"-v{2,}", word):
+            self.take()
+            self.settings.verbose += len(word) - 1
+            return True
+        name, separator, inline = word.partition("=")
+        known = self._names.get(name)
+        if known is None or name in ("-h", "--help"):
+            return False
+        names, placeholder = known
+        self.take()
+        field = names[-1].lstrip("-").replace("-", "_")
+        if placeholder is None:
+            current = getattr(self.settings, field)
+            setattr(
+                self.settings,
+                field,
+                current + 1 if isinstance(current, int) and not isinstance(current, bool) else True,
+            )
+            return True
+        text = inline if separator else self.value(name)
+        value: Any = text
+        try:
+            if field in ("total", "page_size"):
+                value = int(text)
+            elif field == "max_wait":
+                value = float(text)
+        except ValueError:
+            raise UsageError(f"{name} needs a number, not {text!r}") from None
+        if field == "page_size" and value < 1:
+            raise UsageError(f"{name} needs a number of 1 or more, not {text!r}")
+        setattr(self.settings, field, value)
+        if field == "format" and text not in FORMATS:
+            raise UsageError(f"--format is one of {', '.join(FORMATS)}, not {text!r}")
+        if field in ("pretty", "color", "progress") and text not in WHEN:
+            raise UsageError(f"{name} is one of {', '.join(WHEN)}, not {text!r}")
+        return True
+
+    def skip_globals(self) -> None:
+        while self.take_global():
+            pass
+
+
+# -- reading the Python API ---------------------------------------------------------
+
+
+def _command(name: str) -> str:
+    return name.replace("_", "-")
+
+
+def _query_class(function: Callable[..., Any]) -> type[Query[Any]] | None:
+    """The query class a method returns, read from its return annotation."""
+    module = sys.modules.get(getattr(function, "__module__", "") or "")
+    annotation = inspect.signature(function).return_annotation
+    name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
+    name = str(name).split("[", 1)[0].rsplit(".", 1)[-1]
+    cls = getattr(module, name, None) if module else None
+    return cls if isinstance(cls, type) and issubclass(cls, Query) else None
+
+
+def _step_names(cls: type) -> list[str]:
+    """The methods of a client or query class that are steps: those that return a query."""
+    return [
+        name
+        for name in dir(cls)
+        if not name.startswith("_")
+        and name not in _HIDDEN
+        and inspect.isfunction(getattr(cls, name))
+        and _query_class(getattr(cls, name)) is not None
+    ]
+
+
+def _steps(target: object) -> dict[str, Callable[..., Any]]:
+    """The step methods of a client or query, bound, by command name."""
+    return {_command(name): getattr(target, name) for name in _step_names(type(target))}
+
+
+def _next_steps(method: Callable[..., Any]) -> list[str]:
+    """Names of the steps that can follow ``method``."""
+    cls = _query_class(method)
+    return [_command(step) for step in _step_names(cls)] if cls is not None else []
+
+
+def _plain(text: str) -> str:
+    """Docstring markup as plain text for a terminal."""
+    text = re.sub(r":\w+:`~?(?:[\w.]*\.)?([^`]+)`", r"\1", text)
+    return text.replace("``", "")
+
+
+def _summary(obj: object) -> str:
+    text = inspect.getdoc(obj) or ""
+    return _plain(text.split("\n\n", 1)[0].replace("\n", " ").strip())
+
+
+def _param_docs(obj: object) -> dict[str, str]:
+    """The ``:param name:`` lines of a docstring, with their continuation lines."""
+    docs: dict[str, str] = {}
+    current: str | None = None
+    for line in (inspect.getdoc(obj) or "").splitlines():
+        match = _PARAM.match(line)
+        if match:
+            current = match.group(1)
+            docs[current] = match.group(2).strip()
+        elif current and line.startswith((" ", "\t")) and line.strip():
+            docs[current] += " " + line.strip()
+        else:
+            current = None
+    return {name: _plain(text) for name, text in docs.items()}
+
+
+def _is_flag(parameter: inspect.Parameter) -> bool:
+    return isinstance(parameter.default, bool) or str(parameter.annotation) in (
+        "bool",
+        "bool | None",
+    )
+
+
+def _only_bool(parameter: inspect.Parameter) -> bool:
+    """Whether a parameter takes nothing but true or false (or None)."""
+    annotation = parameter.annotation
+    if annotation is inspect.Parameter.empty:
+        return isinstance(parameter.default, bool)
+    return str(annotation) in ("bool", "bool | None", "<class 'bool'>")
+
+
+def _convert(text: str, parameter: inspect.Parameter | None) -> Any:
+    """Turn a command-line word into the type a parameter expects."""
+    annotation = str(parameter.annotation) if parameter is not None else ""
+    default = parameter.default if parameter is not None else None
+    if "None" in annotation and (
+        text == "None" or (text.lower() == "none" and "str" not in annotation)
+    ):
+        return None
+    if (isinstance(default, bool) or "bool" in annotation) and text.lower() in _TRUE + _FALSE:
+        return text.lower() in _TRUE
+    if parameter is not None and _only_bool(parameter):
+        raise UsageError(f"--{_command(parameter.name)} is true or false, not {text!r}")
+    numeric = isinstance(default, (int, float)) and not isinstance(default, bool)
+    if numeric or re.search(r"\b(int|float)\b", annotation):
+        for number in (int, float):
+            try:
+                return number(text)
+            except ValueError:
+                continue
+        if parameter is not None and not re.search(r"\b(str|Any)\b", annotation):
+            raise UsageError(f"--{_command(parameter.name)} needs a number, not {text!r}")
+    return text
+
+
+def _pair(word: str) -> tuple[str, str]:
+    name, separator, value = word.partition("=")
+    if not separator or not name:
+        raise UsageError(f"expected name=value, got {word!r}")
+    return name, value
+
+
+def _collect(into: dict[str, Any], name: str, value: Any) -> None:
+    """Store a value, turning repeats of the same name into a list."""
+    if name in into:
+        earlier = into[name]
+        into[name] = [*earlier, value] if isinstance(earlier, list) else [earlier, value]
+    else:
+        into[name] = value
+
+
+def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: bool = False) -> Any:
+    """Read one step's arguments from the command line and call it.
+
+    With ``dry``, the arguments are read and checked but the method is not
+    called: a blank object of the query class it returns stands in for its
+    result, which is all that help needs.
+    """
+    signature = inspect.signature(method)
+    parameters = list(signature.parameters.values())
+    positional = [
+        p
+        for p in parameters
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+    ]
+    variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
+    by_option = {_command(p.name): p for p in parameters if p.kind != p.VAR_KEYWORD}
+    takes_extra = any(p.kind == p.VAR_KEYWORD for p in parameters)
+    following = _next_steps(method)
+    args: list[Any] = []
+    kwargs: dict[str, Any] = {}
+
+    while words:
+        word = words.peek() or ""
+        forced = False
+        if word in ("-h", "--help"):
+            raise _Help(method, name)
+        if word in ("-P", "--param"):
+            words.take()
+            key, value = _pair(words.value(word))
+            if not takes_extra:
+                raise UsageError(f"{name} takes no extra parameters")
+            own = signature.parameters.get(key)
+            if own is not None and own.kind in (own.POSITIONAL_OR_KEYWORD, own.KEYWORD_ONLY):
+                raise UsageError(
+                    f"{name} has an option for {key}: use --{_command(key)} {shlex.quote(value)} "
+                    f"instead of {word}"
+                )
+            _collect(kwargs, key, value)
+            continue
+        if word == "--":
+            # The word after -- is a value, even if it starts with a dash.
+            words.take()
+            if not words:
+                raise UsageError("-- needs a value after it")
+            word = words.peek() or ""
+            forced = True
+        elif word.startswith("-") and len(word) > 1 and not _looks_negative(word):
+            option, separator, inline = word.lstrip("-").partition("=")
+            negated = option.startswith("no-") and option[3:] in by_option
+            parameter = (
+                by_option.get(option[3:] if negated else option) if word.startswith("--") else None
+            )
+            if parameter is None:
+                if words.take_global():
+                    continue
+                hint = " (use -P name=value for raw API parameters)" if takes_extra else ""
+                if positional and not word.startswith("--"):
+                    hint += "; put -- before a value that starts with -"
+                raise UsageError(f"{name} has no option {word.partition('=')[0]}{hint}")
+            words.take()
+            if negated:
+                _collect(kwargs, parameter.name, False)
+            elif separator:
+                _collect(kwargs, parameter.name, _convert(inline, parameter))
+            elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
+                _collect(kwargs, parameter.name, True)
+            else:
+                _collect(kwargs, parameter.name, _convert(words.value(word), parameter))
+            continue
+        filled = len(args)
+        required_left = any(
+            p.default is inspect.Parameter.empty and p.kind != p.VAR_POSITIONAL
+            for p in positional[filled:]
+            if p.name not in kwargs
+        )
+        if not forced and _command(word) in following and not required_left:
+            break
+        if filled >= len(positional) and not variadic:
+            choices = f"; a step would be one of: {', '.join(following)}" if following else ""
+            raise UsageError(f"{name} has no place for {word!r}{choices}")
+        args.append(_convert(words.take(), positional[min(filled, len(positional) - 1)]))
+    try:
+        signature.bind(*args, **kwargs)
+    except TypeError as exc:
+        raise UsageError(f"{name}: {exc}") from exc
+    if dry:
+        return object.__new__(_query_class(method) or Query)
+    return method(*args, **kwargs)
+
+
+def _looks_negative(word: str) -> bool:
+    return bool(re.fullmatch(r"-\d+(\.\d+)?", word))
+
+
+# -- help ------------------------------------------------------------------------
+
+
+def _table(rows: Sequence[tuple[str, str]], indent: str = "  ") -> list[str]:
+    width = max((len(left) for left, _ in rows), default=0)
+    return [f"{indent}{left.ljust(width)}  {right}".rstrip() for left, right in rows]
+
+
+def _general_help(platforms: Mapping[str, type[Client]]) -> list[str]:
+    options = [
+        (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
+        for names, placeholder, text in OPTIONS
+    ]
+    return [
+        USAGE,
+        "",
+        "Collect public data from social media platforms. Steps chain like the Python API:",
+        "",
+        "  socialreaper twitch user twitchdev videos --limit 20 -o videos.csv",
+        "",
+        "platforms:",
+        *_table([(name, cls.title) for name, cls in platforms.items()]),
+        "",
+        "options (anywhere on the line):",
+        *_table(options),
+        "",
+        "Run 'socialreaper PLATFORM --help' for a platform's steps and credentials,",
+        "and add --help after any step for its options and what can follow it.",
+    ]
+
+
+def _platform_help(cls: type[Client]) -> list[str]:
+    lines = [f"usage: socialreaper [options] {cls.name} [settings] STEP [arguments] [STEP ...]", ""]
+    lines.append(_summary(cls) or cls.title)
+    variables = [(credentials.env_name(cls.name, field), "") for field in cls.env]
+    if variables:
+        lines += ["", "credentials (environment variables, or lines in a .env file):"]
+        lines += _table(variables)
+    settings = _settings_of(cls)
+    if settings:
+        docs = _param_docs(cls)
+        lines += ["", "settings (after the platform name; they override the environment):"]
+        lines += _table(
+            [
+                (
+                    f"--{_command(p.name)}" + ("" if _is_flag(p) else f" {p.name.upper()}"),
+                    docs.get(p.name, ""),
+                )
+                for p in settings
+            ]
+        )
+    blank = object.__new__(cls)
+    lines += ["", "starting points:"]
+    lines += _table([(name, _summary(method)) for name, method in _steps(blank).items()])
+    generic = [
+        ("fetch PATH [name=value ...]", "Call any endpoint once and print its JSON."),
+        ("paginate PATH [name=value ...]", "Follow any list endpoint page by page."),
+    ]
+    if cls.openapi_url:
+        generic += [
+            ("operations [SEARCH]", "List the operations in the API's OpenAPI description."),
+            ("call OPERATION [name=value ...]", "Call one of them by its id."),
+        ]
+    lines += ["", "any endpoint:", *_table(generic)]
+    lines += ["", "Add --help after any step to see its options and what can follow it."]
+    return lines
+
+
+_ENDPOINT_HELP = {
+    "fetch": (
+        "fetch PATH [name=value ...]",
+        "Call any endpoint once and print its JSON. PATH is relative to the API's base "
+        "URL, or a full URL, and each name=value is a query parameter.",
+    ),
+    "paginate": (
+        "paginate PATH [name=value ...]",
+        "Follow any list endpoint page by page, writing its items. PATH is relative to "
+        "the API's base URL, or a full URL, and each name=value is a query parameter. "
+        "--limit N (or --total N) stops after N items.",
+    ),
+    "operations": (
+        "operations [SEARCH]",
+        "List the read operations in the API's OpenAPI description whose id, path or "
+        "summary contains SEARCH.",
+    ),
+    "call": (
+        "call OPERATION [name=value ...]",
+        "Call an operation in the API's OpenAPI description by its id, following its "
+        "pages. Each name=value is one of its parameters; the operations command lists "
+        "them. --limit N (or --total N) stops after N items.",
+    ),
+}
+
+
+def _endpoint_help(cls: type[Client], command: str) -> list[str]:
+    usage, text = _ENDPOINT_HELP[command]
+    return [f"usage: socialreaper [options] {cls.name} {usage}", "", *textwrap.wrap(text, 79)]
+
+
+def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
+    """The constructor's own parameters, which can be set after the platform name."""
+    parameters = list(inspect.signature(cls.__init__).parameters.values())[1:]
+    return [p for p in parameters if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)]
+
+
+def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
+    docs = _param_docs(method)
+    usage = [name]
+    options: list[tuple[str, str]] = []
+    for parameter in inspect.signature(method).parameters.values():
+        label = parameter.name.upper()
+        described = docs.get(parameter.name, "")
+        if parameter.kind == parameter.VAR_KEYWORD:
+            options.append(("-P name=value", "Any other API parameter, passed through as given."))
+        elif parameter.kind == parameter.VAR_POSITIONAL:
+            usage.append(f"[{label} ...]")
+        elif parameter.kind != parameter.KEYWORD_ONLY and parameter.default is parameter.empty:
+            usage.append(label)
+        else:
+            if parameter.kind != parameter.KEYWORD_ONLY:
+                usage.append(f"[{label}]")
+            flag = f"--{_command(parameter.name)}" + ("" if _is_flag(parameter) else f" {label}")
+            default = parameter.default
+            if default is parameter.empty:
+                described = f"{described} Required.".strip()
+            elif default is not None and default is not False and default != ():
+                described = f"{described} Default: {default}.".strip()
+            options.append((flag, described))
+    text = inspect.getdoc(method) or ""
+    fields = re.search(r"^\s*:(param|raises|returns?|rtype|type)\b", text, re.MULTILINE)
+    prose = text[: fields.start()] if fields else text
+    lines = [f"usage: ... {' '.join(usage)} [options]", "", _plain(prose.strip())]
+    if options:
+        lines += ["", "options:", *_table(options)]
+    following = _next_steps(method)
+    if following:
+        lines += ["", "can be followed by: " + ", ".join(following)]
+    return lines
+
+
+# -- output ------------------------------------------------------------------------
+
+
+_PAINT = {
+    "key": "\x1b[1;34m",
+    "string": "\x1b[32m",
+    "number": "\x1b[36m",
+    "literal": "\x1b[33m",
+    "null": "\x1b[2m",
+}
+_RESET = "\x1b[0m"
+
+
+def _render(
+    value: Any, *, indent: int | None, color: bool, level: int = 0, ascii: bool = False
+) -> str:
+    """JSON text for ``value``, indented and coloured as asked.
+
+    With ``ascii``, every character outside ASCII is written as a JSON escape.
+    """
+    if indent is None and not color:
+        return json.dumps(value, ensure_ascii=ascii, default=str)
+
+    def paint(kind: str, text: str) -> str:
+        return f"{_PAINT[kind]}{text}{_RESET}" if color else text
+
+    def nested(item: Any) -> str:
+        return _render(item, indent=indent, color=color, level=level + 1, ascii=ascii)
+
+    if isinstance(value, Mapping):
+        parts = [
+            f"{paint('key', json.dumps(str(key), ensure_ascii=ascii))}: {nested(item)}"
+            for key, item in value.items()
+        ]
+        return _join(parts, "{", "}", indent, level)
+    if isinstance(value, (list, tuple)):
+        return _join([nested(item) for item in value], "[", "]", indent, level)
+    if value is None:
+        return paint("null", "null")
+    if isinstance(value, bool):
+        return paint("literal", json.dumps(value))
+    if isinstance(value, (int, float)):
+        return paint("number", json.dumps(value))
+    return paint(
+        "string", json.dumps(value if isinstance(value, str) else str(value), ensure_ascii=ascii)
+    )
+
+
+def _join(parts: list[str], start: str, end: str, indent: int | None, level: int) -> str:
+    if not parts:
+        return start + end
+    if indent is None:
+        return start + ", ".join(parts) + end
+    inside = "\n" + " " * (indent * (level + 1))
+    return start + inside + ("," + inside).join(parts) + "\n" + " " * (indent * level) + end
+
+
+class _Stream:
+    """Writes items to a text stream as JSON Lines or as one JSON array.
+
+    With ``indent``, each item is spread over several lines, which is easier
+    to read on a terminal but is no longer JSON Lines.
+    """
+
+    def __init__(
+        self,
+        stream: IO[str],
+        *,
+        array: bool,
+        close: bool,
+        indent: int | None = None,
+        color: bool = False,
+    ) -> None:
+        self._stream = stream
+        self._array = array
+        self._close = close
+        self._indent = indent
+        self._color = color
+        self.count = 0
+        if array:
+            stream.write("[")
+
+    def write(self, item: Any) -> None:
+        try:
+            self._write(item, ascii=False)
+        except UnicodeEncodeError:
+            # The stream's encoding cannot hold some of the text, such as half
+            # of a surrogate pair. JSON escapes keep it as the API sent it.
+            self._write(item, ascii=True)
+        self.count += 1
+
+    def _write(self, item: Any, *, ascii: bool) -> None:
+        level = 1 if self._array and self._indent is not None else 0
+        text = _render(item, indent=self._indent, color=self._color, level=level, ascii=ascii)
+        if self._array:
+            self._stream.write(("," if self.count else "") + "\n  " + text)
+        else:
+            self._stream.write(text + "\n")
+            self._stream.flush()
+
+    def close(self) -> None:
+        if self._array:
+            self._stream.write("\n]\n" if self.count else "]\n")
+        if self._close:
+            self._stream.close()
+
+
+def _is_terminal(stream: IO[str]) -> bool:
+    isatty = getattr(stream, "isatty", None)
+    return bool(isatty and isatty())
+
+
+def _style(settings: _Settings, stream: IO[str]) -> tuple[int | None, bool]:
+    """How to show JSON on ``stream``: the indent (or ``None``) and whether to colour it."""
+    terminal = _is_terminal(stream)
+    pretty = settings.pretty == "always" or (settings.pretty == "auto" and terminal)
+    color = settings.color == "always" or (
+        settings.color == "auto"
+        and terminal
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM") != "dumb"
+    )
+    return (2 if pretty else None), color
+
+
+def _format(settings: _Settings) -> str:
+    if settings.format is not None:
+        return settings.format
+    suffix = Path(settings.output).suffix.lstrip(".").lower() if settings.output else ""
+    return suffix if suffix in FORMATS else "jsonl"
+
+
+def _writer(settings: _Settings, append: bool, stdout: IO[str]) -> Any:
+    output, fmt = settings.output, _format(settings)
+    if output is None:
+        if fmt == "csv":
+            raise UsageError("CSV output needs a file: add -o FILE")
+        indent, color = _style(settings, stdout)
+        return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
+    if fmt == "csv":
+        return CsvWriter(output, append=append)
+    if fmt == "json":
+        if append:
+            raise UsageError("a JSON array cannot be added to; use jsonl or csv")
+        Path(output).parent.mkdir(parents=True, exist_ok=True)
+        stream = Path(output).open("w", encoding="utf-8")  # noqa: SIM115 - closed by the writer
+        return _Stream(stream, array=True, close=True)
+    return JsonlWriter(output, append=append)
+
+
+# -- running ------------------------------------------------------------------------
+
+
+def _make_client(
+    cls: type[Client], words: _Words, *, env_file: str | None = None, dry: bool = False
+) -> Client:
+    """Build the client from the environment and any settings after the platform name.
+
+    With ``dry``, the settings are read and checked, and a blank client
+    stands in for the real one, which needs no credentials.
+    """
+    settings = {_command(p.name): p for p in _settings_of(cls)}
+    arguments: dict[str, Any] = {}
+    while words:
+        word = words.peek() or ""
+        if word in ("-h", "--help"):
+            raise _Help(cls)
+        if not word.startswith("-"):
+            break
+        option, separator, inline = word.lstrip("-").partition("=")
+        negated = option.startswith("no-") and option[3:] in settings
+        parameter = (
+            settings.get(option[3:] if negated else option) if word.startswith("--") else None
+        )
+        if parameter is None or (negated and not _is_flag(parameter)):
+            if words.take_global():
+                continue
+            raise UsageError(f"{cls.name} has no setting {word.partition('=')[0]}")
+        words.take()
+        if negated:
+            arguments[parameter.name] = False
+        elif separator:
+            arguments[parameter.name] = _convert(inline, parameter)
+        elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
+            arguments[parameter.name] = True
+        else:
+            arguments[parameter.name] = _convert(words.value(word), parameter)
+    if not words:
+        raise _Help(cls)
+    if dry:
+        return object.__new__(cls)
+    return cls.from_env(env_file=env_file or words.settings.env_file, **arguments)
+
+
+def _pairs(words: _Words, cls: type[Client], command: str) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    while words:
+        if words.take_global():
+            continue
+        word = words.take()
+        if word in ("-h", "--help"):
+            raise _Help((cls, command))
+        option, separator, inline = word.partition("=")
+        if option == "--limit":
+            if command == "fetch":
+                raise UsageError("fetch makes one request, so it has no --limit")
+            text = inline if separator else words.value(option)
+            try:
+                words.settings.total = int(text)
+            except ValueError:
+                raise UsageError(f"--limit needs a number, not {text!r}") from None
+            continue
+        name, value = _pair(word)
+        _collect(params, name, value)
+    return params
+
+
+def _build(
+    client: Client, words: _Words, stdout: IO[str], *, dry: bool = False
+) -> Query[Any] | Callable[[], None]:
+    """Turn the rest of the command line into a query, or into something to run instead.
+
+    With ``dry``, for help, ``client`` is a blank one and nothing is called:
+    the line is read up to its ``--help``, and help is shown for the last
+    step if it has none.
+    """
+    first = words.peek()
+    if first in ("fetch", "paginate", "call", "operations"):
+        words.take()
+        words.skip_globals()
+        if words.peek() in ("-h", "--help"):
+            raise _Help((type(client), first))
+        if first == "operations":
+            search = words.take() if words else ""
+            words.skip_globals()
+            if dry or words.peek() in ("-h", "--help"):
+                raise _Help((type(client), first))
+
+            def list_operations() -> None:
+                found = client.operations(search)
+                rows = [(op.id, f"{op.method} {op.path}  {op.summary}") for op in found]
+                stdout.write("\n".join(_table(rows, indent="")) + "\n")
+
+            return list_operations
+        if not words:
+            raise UsageError(f"{first} needs {'an operation id' if first == 'call' else 'a path'}")
+        target = words.take()
+        params = _pairs(words, type(client), first)
+        if dry:
+            raise _Help((type(client), first))
+        if first == "fetch":
+
+            def fetch() -> None:
+                _, color = _style(words.settings, stdout)
+                result = client.fetch(target, params=params)
+                stdout.write(_render(result, indent=2, color=color) + "\n")
+
+            return fetch
+        if first == "paginate":
+            return client.paginate(target, params=params)
+        # call() has a limit of its own, so the API's parameter of that name goes in params.
+        raw = {"limit": params.pop("limit")} if "limit" in params else None
+        return client.call(target, params=raw, **params)
+
+    current: Any = client
+    while words:
+        if words.take_global():
+            continue
+        word = words.take()
+        steps = _steps(current)
+        if word in ("-h", "--help"):
+            raise _Help(current)
+        method = steps.get(_command(word))
+        if method is None:
+            kind = "a starting point" if current is client else "a step that can follow"
+            raise UsageError(
+                f"{word!r} is not {kind}; choose from: {', '.join(steps) or 'nothing'}"
+            )
+        current = _call_step(_command(word), method, words, dry=dry)
+        if not isinstance(current, Query):
+            raise UsageError(f"{word} does not return a query")
+    if dry:
+        raise _Help(current)
+    return current
+
+
+def _prescan(command: Sequence[str]) -> tuple[_Settings, bool]:
+    """The run-wide options given anywhere on the command line, and whether help was asked for.
+
+    Some are needed before the line is read in order: the client is built
+    from ``--env-file`` before any step, starting points build their first
+    request with ``--page-size`` as soon as they are called, and help needs
+    no client at all. Mistakes are left for the full reading of the line,
+    which reports them in order.
+    """
+    words = _Words(command)
+    wants_help = False
+    while words:
+        try:
+            taken = words.take_global()
+        except UsageError:
+            taken = True
+        if taken:
+            continue
+        word = words.take()
+        if word in ("--", "-P", "--param") and words:
+            words.take()
+        elif word in ("-h", "--help"):
+            wants_help = True
+    return words.settings, wants_help
+
+
+def _query_words(command: Sequence[str]) -> list[str]:
+    """The words of a command that say what to collect, without the run-wide options."""
+    takes_value = {name: value is not None for names, value, _ in OPTIONS for name in names}
+    words: list[str] = []
+    rest = iter(command)
+    for word in rest:
+        name, separator, _ = word.partition("=")
+        if re.fullmatch(r"-v{2,}", word):
+            continue
+        if word == "--":
+            # What follows -- is a value, whatever it looks like.
+            words.append(word)
+            value = next(rest, None)
+            if value is not None:
+                words.append(value)
+            continue
+        if name in takes_value and name not in ("-h", "--help"):
+            if takes_value[name] and not separator:
+                next(rest, None)
+            continue
+        words.append(word)
+    return words
+
+
+#: The version of the checkpoint file's format. Files of another version are refused.
+_CHECKPOINT_VERSION = 1
+
+
+def _load_checkpoint(path: Path, query: Sequence[str], source: str) -> dict[str, Any] | None:
+    """What an earlier run of the same command saved in ``path``, if anything."""
+    if not path.is_file():
+        return None
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        saved = None
+    if not isinstance(saved, dict) or saved.get("version") != _CHECKPOINT_VERSION:
+        raise UsageError(
+            f"{path} is not a checkpoint this version of socialreaper can continue; delete it "
+            "to start again, or use another --checkpoint file"
+        )
+    other = saved.get("query")
+    if other != list(query):
+        shown = shlex.join(["socialreaper", *map(str, other or [])])
+        raise UsageError(
+            f"{path} holds the progress of another command ({shown}); delete it to start "
+            "this one, or use another --checkpoint file"
+        )
+    if saved.get("source") != source:
+        raise UsageError(
+            f"{path} holds the progress of this command against {saved.get('source')}, not "
+            f"{source}; delete it to start this one, or use another --checkpoint file"
+        )
+    return saved
+
+
+def _save_checkpoint(
+    path: Path, query: Sequence[str], source: str, checkpoint: State | None, count: int
+) -> None:
+    """Record progress in ``path``.
+
+    Only the words that say what to collect are kept, with where the data
+    comes from, never the settings after the platform name, which may hold
+    credentials.
+    """
+    data: dict[str, Any] = {
+        "version": _CHECKPOINT_VERSION,
+        "query": list(query),
+        "source": source,
+        "items": count,
+        "checkpoint": checkpoint,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(data), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _without_credentials(words: Sequence[str]) -> list[str]:
+    """The words with the values of credential parameters hidden, as a checkpoint keeps them.
+
+    A credential can be given as ``name=value`` or inside the query string of
+    a path. Hiding its value also lets it change between runs.
+    """
+    hidden: list[str] = []
+    for word in words:
+        name, separator, _ = word.partition("=")
+        if separator and name.lower() in CREDENTIAL_PARAMS:
+            word = f"{name}=REDACTED"
+        elif "?" in word:
+            path, _, query = word.partition("?")
+            pairs = parse_qsl(query, keep_blank_values=True)
+            if any(key.lower() in CREDENTIAL_PARAMS for key, _ in pairs):
+                shown = [
+                    (key, "REDACTED" if key.lower() in CREDENTIAL_PARAMS else value)
+                    for key, value in pairs
+                ]
+                word = f"{path}?{urlencode(shown)}"
+        hidden.append(word)
+    return hidden
+
+
+class _Pending:
+    """Items the query has delivered that are not in the output yet.
+
+    With ``hold``, they are written when the query is about to send a
+    request or wait, and progress is recorded right after, so that the
+    output never holds an item that the checkpoint does not cover, even
+    after a run that was killed. Without it, each item is written at once.
+    """
+
+    def __init__(self, writer: Any, checkpoint: State | None, *, hold: bool) -> None:
+        self.writer = writer
+        #: Where to continue after the last item written.
+        self.written = checkpoint
+        self._hold = hold
+        self._items: deque[tuple[Any, State | None]] = deque()
+        self._broken = False
+
+    def add(self, item: Any, after: State | None) -> None:
+        self._items.append((item, after))
+        if not self._hold:
+            self.flush()
+
+    def flush(self) -> bool:
+        """Write the items held, and say whether there were any."""
+        wrote = False
+        while self._items and not self._broken:
+            item, after = self._items.popleft()
+            try:
+                self.writer.write(item)
+            except BaseException:
+                # The item may be half written: write nothing after it.
+                self._broken = True
+                raise
+            self.written = after
+            wrote = True
+        return wrote
+
+
+def _reaches(checkpoint: State | None, total: int | None) -> bool:
+    """Whether the checkpoint of a whole run counts as many items as ``--total`` allows."""
+    count = checkpoint.get("count") if isinstance(checkpoint, dict) else None
+    return total is not None and isinstance(count, int) and count >= total
+
+
+def _run(
+    query: Query[Any],
+    settings: _Settings,
+    words: Sequence[str],
+    stdout: IO[str],
+    stderr: IO[str],
+    client: Client,
+    log_handler: logging.StreamHandler[Any] | None = None,
+) -> int:
+    """Collect ``query`` into the output, recording progress if asked to.
+
+    :param words: The words of the command that say what to collect, which
+        is what a checkpoint is kept for.
+    """
+    if settings.with_parent:
+        query = query.with_parent(settings.with_parent)
+    if settings.skip_errors:
+        query = query.skip_errors()
+    # A limit node with or without --total, so that a checkpoint has the same
+    # shape either way and --total can change between runs.
+    query = query._copy(Limited(query._node, settings.total))
+    checkpoint_path = Path(settings.checkpoint) if settings.checkpoint else None
+    if checkpoint_path and settings.output and _format(settings) == "json":
+        raise UsageError("--checkpoint needs jsonl or csv output: a JSON array cannot be added to")
+    show_progress = _wants_progress(settings, stdout, stderr)
+    source = client._source()
+    saved = _load_checkpoint(checkpoint_path, words, source) if checkpoint_path else None
+    resumed = saved.get("checkpoint") if saved else None
+    before = int(saved.get("items") or 0) if saved else 0
+    if checkpoint_path and resumed is not None:
+        if resumed.get("done") is True:
+            stderr.write(
+                f"{checkpoint_path} records a finished run of this command; "
+                "delete it to run the command again\n"
+            )
+            return 0
+        if _reaches(resumed, settings.total):
+            stderr.write(
+                f"{checkpoint_path} records {_plural(resumed['count'], 'item', 'items')}, which "
+                f"reaches --total {settings.total:,}; give a higher --total to collect more\n"
+            )
+            return 0
+        query = query.resume(resumed)
+        stderr.write(f"continuing from {checkpoint_path}\n")
+    writer = _writer(settings, settings.append or resumed is not None, stdout)
+    iterator = iter(query)
+    # CSV rows reach the file only when the writer closes, so saving progress
+    # before then could get ahead of the file.
+    save_as_we_go = checkpoint_path is not None and not isinstance(writer, CsvWriter)
+    pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go)
+
+    def write_out() -> None:
+        if pending.flush() and checkpoint_path is not None:
+            _save_checkpoint(checkpoint_path, words, source, pending.written, before + writer.count)
+
+    if save_as_we_go:
+        iterator._before_io = write_out
+    label = client.title or client.name
+    if settings.output:
+        label += f" \u2192 {settings.output}"
+    display = (
+        _ProgressLine(stderr, client, label, settings.total, before, log_handler)
+        if show_progress
+        else None
+    )
+    status = 0
+    message = ""
+    stopped: BaseException | None = None
+    finished = False
+    try:
+        for item in iterator:
+            pending.add(
+                flatten(item) if settings.flatten and isinstance(item, Mapping) else item,
+                iterator.checkpoint,
+            )
+            if display is not None:
+                display.advance()
+        finished = True
+    except ApiError as exc:
+        message = f"error: {exc}\n"
+        status = 1
+    except KeyboardInterrupt:
+        message = "interrupted\n"
+        status = 130
+    except BaseException as exc:
+        # Raised again below, once the output is closed and progress saved.
+        stopped = exc
+        status = 1
+    finally:
+        if display is not None:
+            display.stop(finished=status == 0)
+    try:
+        try:
+            pending.flush()
+        finally:
+            writer.close()
+    except BrokenPipeError as exc:
+        stopped = stopped or exc
+    except BaseException:
+        # The output is not all there, so progress is not saved.
+        stderr.write(message)
+        raise
+    written = pending.written
+    if finished and stopped is None:
+        written = iterator.checkpoint
+        if not _reaches(written, settings.total):
+            # Only a step's own limit stopped it, and another limit makes another command.
+            written = dict(DONE)
+    if checkpoint_path:
+        _save_checkpoint(checkpoint_path, words, source, written, before + writer.count)
+    if stopped is not None:
+        if checkpoint_path and not isinstance(stopped, BrokenPipeError):
+            stderr.write(f"progress saved to {checkpoint_path}\n")
+        raise stopped
+    stderr.write(message)
+    if checkpoint_path and status:
+        stderr.write(f"progress saved to {checkpoint_path}; run the same command to continue\n")
+    if settings.output and resumed is not None:
+        stderr.write(
+            f"wrote {_plural(writer.count, 'more item', 'more items')} to {settings.output}, "
+            f"{before + writer.count:,} in all\n"
+        )
+    elif settings.output:
+        stderr.write(f"wrote {_plural(writer.count, 'item', 'items')} to {settings.output}\n")
+    return status
+
+
+# -- progress -----------------------------------------------------------------------
+
+
+def _rich_installed() -> bool:
+    return importlib.util.find_spec("rich") is not None
+
+
+def _wants_progress(settings: _Settings, stdout: IO[str], stderr: IO[str]) -> bool:
+    """Whether to show a progress line: by default when it would not get in the way."""
+    if settings.progress == "never":
+        return False
+    if settings.progress == "always":
+        if not _rich_installed():
+            raise UsageError("--progress needs the rich package: pip install 'socialreaper[cli]'")
+        return True
+    return (
+        _is_terminal(stderr)
+        and (settings.output is not None or not _is_terminal(stdout))
+        and os.environ.get("TERM") != "dumb"
+        and _rich_installed()
+    )
+
+
+def _duration(seconds: float) -> str:
+    seconds = round(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m {seconds % 60:02d}s"
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return f"{count:,} {one if count == 1 else many}"
+
+
+class _ProgressLine:
+    """A live line on standard error: the items so far, how fast they come, and
+    what the client is doing, such as waiting out a rate limit.
+
+    It needs rich, from the ``cli`` extra.
+    """
+
+    def __init__(
+        self,
+        stderr: IO[str],
+        client: Client,
+        label: str,
+        total: int | None,
+        before: int,
+        log_handler: logging.StreamHandler[Any] | None,
+    ) -> None:
+        from rich.console import Console
+        from rich.progress import (
+            BarColumn,
+            MofNCompleteColumn,
+            Progress,
+            ProgressColumn,
+            SpinnerColumn,
+            TextColumn,
+            TimeElapsedColumn,
+            TimeRemainingColumn,
+        )
+        from rich.table import Column
+        from rich.text import Text
+
+        stats = client.stats
+
+        class Mark(SpinnerColumn):
+            def render(self, task: Any) -> Any:
+                state = task.fields.get("state")
+                if state == "done":
+                    return Text("\u2713", style="green")
+                if state == "stopped":
+                    return Text("\u2717", style="red")
+                return super().render(task)
+
+        class Items(ProgressColumn):
+            def render(self, task: Any) -> Any:
+                text = Text()
+                if task.total is None:
+                    text.append(_plural(int(task.completed), "item", "items"))
+                # The average over this run: items come a page at a time, so
+                # the rate between two of them says little.
+                elapsed = task.elapsed or 0.0
+                if elapsed >= 1:
+                    speed = (task.completed - task.fields["before"]) / elapsed
+                    rate = f"{speed:,.0f}" if speed >= 10 else f"{speed:.1f}"
+                    text.append(f"  {rate}/s" if text else f"{rate}/s", style="cyan")
+                return text
+
+        class Activity(ProgressColumn):
+            def render(self, task: Any) -> Any:
+                # A wait comes first: it is what matters while it lasts.
+                text = Text()
+                left = (stats.waiting_until or 0) - time.time()
+                if stats.waiting and left >= 1:
+                    reason = "for the rate limit" if stats.waiting == "rate limit" else "to retry"
+                    text.append(f"waiting {_duration(left)} {reason}  ", style="yellow")
+                text.append(_plural(stats.requests, "request", "requests"), style="dim")
+                if stats.remaining is not None:
+                    text.append(f", {stats.remaining:,} left", style="dim")
+                if stats.retries:
+                    text.append("  " + _plural(stats.retries, "retry", "retries"), style="dim")
+                text.no_wrap, text.overflow = True, "ellipsis"
+                return text
+
+        def fixed() -> Column:
+            return Column(no_wrap=True)
+
+        columns: list[Any] = [
+            Mark(table_column=fixed()),
+            TextColumn("[bold]{task.description}", table_column=fixed()),
+        ]
+        if total is None:
+            columns += [Items(table_column=fixed()), TimeElapsedColumn(table_column=fixed())]
+        else:
+            columns += [
+                BarColumn(bar_width=20, table_column=fixed()),
+                MofNCompleteColumn(table_column=fixed()),
+                Items(table_column=fixed()),
+                TimeRemainingColumn(elapsed_when_finished=True, table_column=fixed()),
+            ]
+        # When the line is too long for the terminal, the activity gives way.
+        columns.append(Activity(table_column=Column(overflow="ellipsis")))
+        self._console = Console(file=stderr)
+        self._progress = Progress(*columns, console=self._console, refresh_per_second=8)
+        self._task = self._progress.add_task(
+            label, total=total, completed=before, state="", before=before
+        )
+        self._handler = log_handler
+        self._log_stream: Any = None
+        if log_handler is not None:
+            # Log lines go above the progress line instead of through it.
+            self._log_stream = log_handler.setStream(_ConsoleLines(self._console))
+        self._progress.start()
+
+    def advance(self) -> None:
+        self._progress.advance(self._task)
+
+    def stop(self, *, finished: bool) -> None:
+        self._progress.update(self._task, state="done" if finished else "stopped")
+        self._progress.stop()
+        if self._handler is not None and self._log_stream is not None:
+            self._handler.setStream(self._log_stream)
+
+
+class _ConsoleLines:
+    """A stream for a log handler that prints through a rich console."""
+
+    def __init__(self, console: Any) -> None:
+        self._console = console
+
+    def write(self, text: str) -> None:
+        text = text.rstrip("\n")
+        if text:
+            self._console.print(text, markup=False, highlight=False, soft_wrap=True)
+
+    def flush(self) -> None:
+        pass
+
+
+#: The exit status after the reader of the output went away, as a program
+#: stopped by SIGPIPE has.
+PIPE_CLOSED = 141
+
+
+def _reader_gone(stream: IO[str]) -> int:
+    """Stop quietly after whatever read ``stream`` went away, as ``head`` does.
+
+    Python writes out what is left in standard output when it exits, which
+    would fail again with a traceback, so the rest goes nowhere instead.
+    """
+    if stream is sys.stdout:
+        try:
+            nowhere = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(nowhere, stream.fileno())
+            os.close(nowhere)
+        except (OSError, ValueError):
+            pass
+    return PIPE_CLOSED
+
+
+def _interrupt(signum: int, frame: object) -> None:
+    raise KeyboardInterrupt
+
+
+def _stop_cleanly_on_terminate() -> Callable[[], None]:
+    """Treat ``kill`` like Ctrl-C, so that output and progress are saved.
+
+    Returns what puts the previous handler back.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return lambda: None
+    previous = signal.signal(signal.SIGTERM, _interrupt)
+
+    def restore() -> None:
+        signal.signal(signal.SIGTERM, previous)
+
+    return restore
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    platforms: Mapping[str, type[Client]] | None = None,
+    stdout: IO[str] | None = None,
+    stderr: IO[str] | None = None,
+) -> int:
+    """Run the command line and return its exit status.
+
+    :param argv: The arguments, without the program name. Defaults to ``sys.argv``.
+    :param platforms: Use these client classes instead of the installed platforms.
+    :param stdout: Where results and help go. Defaults to ``sys.stdout``.
+    :param stderr: Where messages go. Defaults to ``sys.stderr``.
+    """
+    out = stdout or sys.stdout
+    err = stderr or sys.stderr
+    command = list(sys.argv[1:] if argv is None else argv)
+    try:
+        status = _main(command, platforms, out, err)
+        out.flush()
+    except BrokenPipeError:
+        # Whatever read the output stopped early, as with ``| head``.
+        return _reader_gone(out)
+    return status
+
+
+def _main(
+    command: list[str],
+    platforms: Mapping[str, type[Client]] | None,
+    out: IO[str],
+    err: IO[str],
+) -> int:
+    restore_signal = _stop_cleanly_on_terminate()
+    words = _Words(command)
+    client: Client | None = None
+    handler: logging.StreamHandler[Any] | None = None
+    log = logging.getLogger("socialreaper")
+    try:
+        if platforms is None:
+            from .platforms import all_platforms
+
+            platforms = all_platforms()
+        words.skip_globals()
+        if words.settings.version:
+            out.write(f"socialreaper {__version__}\n")
+            return 0
+        if not words or words.peek() in ("-h", "--help"):
+            raise _Help()
+        name = words.take()
+        if name == "platforms":
+            out.write(
+                "\n".join(_table([(n, c.title) for n, c in platforms.items()], indent="")) + "\n"
+            )
+            return 0
+        cls = platforms.get(name.lower())
+        if cls is None:
+            raise UsageError(f"no platform called {name!r}; choose from: {', '.join(platforms)}")
+        early, wants_help = _prescan(command)
+        if wants_help:
+            # Help reads the line without calling anything, so it needs no credentials.
+            _build(_make_client(cls, words, dry=True), words, out, dry=True)
+        client = _make_client(cls, words, env_file=early.env_file)
+        # What a checkpoint is kept for: the platform and the steps, without
+        # the settings, which may hold credentials, or the run-wide options.
+        query_words = [name.lower(), *_without_credentials(_query_words(words.remaining()))]
+        # Starting points build their first request as soon as they are
+        # called, so the client needs the page size before any step is read.
+        if early.page_size is not None:
+            client.page_size = early.page_size
+        query = _build(client, words, out)
+        settings = words.settings
+        if settings.verbose:
+            handler = logging.StreamHandler(err)
+            handler.setFormatter(logging.Formatter("%(message)s"))
+            log.addHandler(handler)
+            log.setLevel(logging.DEBUG if settings.verbose > 1 else logging.INFO)
+        if settings.max_wait is not None:
+            client.max_wait = None if settings.max_wait < 0 else settings.max_wait
+        if not isinstance(query, Query):
+            query()
+            return 0
+        return _run(query, settings, query_words, out, err, client, handler)
+    except _Help as request:
+        target = request.target
+        if target is None:
+            lines = _general_help(platforms or {})
+        elif isinstance(target, tuple):
+            lines = _endpoint_help(*target)
+        elif isinstance(target, type) and issubclass(target, Client):
+            lines = _platform_help(target)
+        elif inspect.ismethod(target) or inspect.isfunction(target):
+            lines = _method_help(request.name, target)
+        else:
+            rows = [(step, _summary(method)) for step, method in _steps(target).items()]
+            lines = (
+                ["steps that can follow:", *_table(rows)]
+                if rows
+                else ["nothing can follow this step"]
+            )
+        out.write("\n".join(lines) + "\n")
+        return 0
+    except (UsageError, ConfigurationError) as exc:
+        err.write(f"socialreaper: {exc}\n")
+        return 2
+    except ApiError as exc:
+        err.write(f"error: {exc}\n")
+        return 1
+    except KeyboardInterrupt:
+        err.write("interrupted\n")
+        return 130
+    finally:
+        restore_signal()
+        if handler is not None:
+            log.removeHandler(handler)
+        if client is not None:
+            client.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

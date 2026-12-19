@@ -1,0 +1,216 @@
+# Writing a platform module
+
+A platform is one module in `socialreaper/platforms/` holding a subclass of
+`Client` and the query classes its methods return, a test module, a directory
+of recorded cassettes and a page of documentation. `twitch.py` and
+`tests/test_twitch.py` are the reference: read both before starting.
+
+## How the pieces fit
+
+Platform code never performs I/O. It builds `Request` objects and describes
+how to read `Response` objects, and the core does the rest for both the
+synchronous and the asynchronous API:
+
+- `Client._exchange(request)` sends one request through authentication,
+  pacing, retries and error mapping.
+- A query is a tree of nodes (`socialreaper/query.py`). `Paged` follows pages,
+  `Nested` runs a child node for each parent item (or each batch of them),
+  `Fixed` yields items that are already known, `Concat` chains nodes, and
+  `Custom` wraps a hand-written generator for anything unusual.
+- Every item a node emits carries a checkpoint, so every query can be resumed.
+  `Paged`, `Nested`, `Fixed`, `Concat` and `Limited` give exact checkpoints.
+  `Custom` resumes by running again and dropping what was already delivered,
+  so prefer the others where they fit.
+
+## The client class
+
+```python
+class Example(Client):
+    name = "example"  # environment variables, CLI, cassette directory
+    title = "Example"
+    base_url = "https://api.example.com/v1"
+    env = ("api_key",)  # constructor arguments read by from_env()
+    min_interval = 0.0  # default seconds between requests
+    openapi_url = None  # set it if the platform publishes OpenAPI
+
+    def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
+        super().__init__(HeaderAuth("X-Api-Key", api_key), **options)
+```
+
+Credentials arrive through the constructor and are named so that `from_env()`
+finds them as `SOCIALREAPER_<NAME>_<ARGUMENT>`. An argument with a default is
+optional in the environment too.
+
+**Requests never contain credentials.** Hand them to an `Auth`
+(`socialreaper/auth.py`), which adds them just before sending. Requests end up
+in logs, error messages, checkpoints and cassettes. If the API returns
+ready-made "next page" URLs that embed a token, build the next request with
+`Request.from_url(url, drop=["access_token"])`. Any `Request` moves a query
+string in its URL into `params` when it is made, so `request.url` never has
+one and adding a parameter later cannot lose it. A credential that goes in a
+header of the module's own `Auth` should pass through
+`clean_credential(value, what, header=True)`, which refuses a line break or a
+character outside ASCII without showing the value.
+
+Override these hooks as the API needs:
+
+| Hook | Purpose |
+| --- | --- |
+| `_page(response)` | Split a list response into `Page(items, next_request)`. It also serves `client.paginate()` and `client.call()`, so make it cope with any list endpoint of the API. |
+| `_error(response)` | Return the right `ApiError` subclass, or `None` for success. Classify by the API's own error codes where the HTTP status is not enough, and build errors with `self._fail(response, SomeError, message=..., code=...)`. Throttling must become `RateLimitError`, exhausted quotas `QuotaExceededError`, bad credentials `AuthenticationError`. |
+| `_rate_limit(response)` | Return `RateLimit(remaining, reset_after)` from the response headers so the client waits before it is throttled. `self._until(value)` converts epoch seconds or ISO 8601 times to seconds from now. For an API that asks for a pause without counting requests, return `RateLimit(pause=seconds)`, which leaves `client.stats.remaining` alone. |
+| `_bucket(request)` | Name the rate limit a request counts against, if the API has several. To space out the requests of one bucket only, call `self._limiter.space(bucket, seconds)` in the constructor: each request reserves its slot, so queries running together share the pace. |
+| `_prepare(request)` | Add default parameters or headers that every request needs (call `super()._prepare` first). |
+| `_credential_hosts()` | The hosts that may receive credentials. Defaults to the base URL's host; a request to any other host is sent without them. Override when the API spans several hosts. Credentials go to these hosts over HTTPS (plain HTTP only to `localhost`), on the usual port unless a host is named with its port, or to exactly the scheme, host and port of the base URL. The same check applies at each redirect. |
+| `_operation_request(spec, operation, arguments)` | How `call()` turns an OpenAPI operation into a request, for APIs whose description encodes parameters differently from what the server accepts. |
+
+Class attributes worth knowing: `min_interval` (default seconds between
+requests), `openapi_url` (enables `call()` and `operations()`), and
+`tls_session_tickets = False` for servers that drop connections from OpenSSL
+3.0 when it offers TLS session tickets (Tumblr's does).
+
+How many items a request asks for is up to the client, not the method.
+`self._page_size(limit, maximum)` gives the endpoint's `maximum`, cut to the
+client's `page_size` option and then to `limit`; pass `minimum=` for an
+endpoint that refuses small pages. Methods have no `page_size` keyword of
+their own. Several APIs call their page-size parameter `limit`, which would
+clash with socialreaper's own `limit` anyway.
+
+## Friendly methods and queries
+
+Methods on the client name a starting point or a search and return a typed
+query. Methods on a query class are the edges from that kind of item and
+return another typed query, so that steps chain:
+
+```python
+twitch.top_games(limit=5).streams(limit=20).users()
+```
+
+- Parameters are snake_case keywords with sensible defaults. `limit` is the
+  most items for that step: in total for a starting point, per parent for an
+  edge. `**params` goes to the API unchanged and wins over the friendly ones.
+- Set the API's page-size parameter with `client._page_size(limit, maximum)`,
+  so that a small limit does not fetch a large page and the client's
+  `page_size` option applies.
+- Items are the API's own JSON objects. Do not rename or reshape fields.
+- Give every public method a return annotation and a docstring with a
+  `:param name:` line per parameter. The reference documentation and the
+  command-line help are both generated from them.
+- Query classes override `_key(item)` when the id that edges need is not
+  `item["id"]`, or differs between the item shapes the class can hold.
+- Edges are built with `self._each(child, QueryClass)`. Use `batch=N` when the
+  API looks up several ids in one request, and `skip=(SomeError,)` for
+  failures that are normal for that edge (comments turned off, an optional
+  resource that is absent).
+- When the caller already gives the id an edge needs, set `query._known =
+  Fixed([{"id": ...}])` so the edge skips the lookup request.
+- A lookup that finds nothing should raise `NotFoundError` for a single item
+  and leave the item out of a batch, even where the API answers 200.
+
+Keep the friendly surface to what most people need. `client.fetch()`,
+`client.paginate()` and, with an OpenAPI description, `client.call()` reach
+everything else.
+
+## Tests
+
+Each platform has `tests/test_<name>.py` with two kinds of test.
+
+**Recorded tests** use the `make_client` fixture and run twice, once through
+the synchronous API and once through the asynchronous one, against the same
+cassette in `tests/cassettes/<name>/<test name>.json`:
+
+```python
+@pytest.fixture
+def example(make_client) -> Example:
+    return make_client(Example, api_key="test-key")
+
+
+def test_user_posts(example, collect):
+    posts = collect(example.user("official").posts(limit=5))
+    assert len(posts) == 5
+```
+
+`uv run pytest tests/test_<name>.py --record` calls the real API with the
+credentials in `.env` and rewrites the cassettes of the tests that ran.
+`--live` calls the real API without writing anything. Assert on structure and
+counts, not on values that change when a cassette is recorded again.
+
+Cassettes are not committed: they stay on the machine that recorded them,
+and a recorded test without its cassette is skipped, in CI for one. Recording
+scrubs credentials: sensitive parameter, header and JSON key names, the
+credential values themselves, and `access_token=...` pairs inside any text.
+
+Record from the platform's own official or brand accounts and keep limits
+small (2 to 5 items per page). Responses still name members of the public
+(comments, replies, followers, search results), so each test module defines
+an `Anonymiser` and passes it to `make_client`. Its rules describe the
+platform's accounts and posts, and a new recording goes through it before it
+is saved:
+
+```python
+ANONYMISE = Anonymiser(
+    Rule(
+        lambda item: "acct" in item and "username" in item,  # an account
+        ids=["id"],
+        handles=["username", "acct"],
+        names=["display_name"],
+        text=["note"],
+        urls=["url", "avatar"],
+        clear=["fields"],
+    ),
+    Rule(
+        lambda item: "content" in item and "account" in item,  # a post
+        owner="account",
+        ids=["id"],
+        text=["content"],
+        urls=["url"],
+    ),
+    keep=[OFFICIAL_ACCOUNT_ID],
+)
+
+
+@pytest.fixture
+def example(make_client) -> Example:
+    return make_client(Example, anonymise=ANONYMISE, api_key="test-key")
+```
+
+Ids are swapped for stand-ins of the same form everywhere in the cassette,
+requests and `Link` headers included, so replay still matches. Stand-ins come
+from a hash of the real value, so recording again gives the same ones. Whatever
+the test asked for by id or name is kept, along with the posts of kept
+accounts; `keep` adds accounts the test reaches without naming them. Assert on
+structure and on the kept accounts, never on a stand-in.
+`uv run pytest --anonymise` applies a module's anonymiser to cassettes recorded
+before it had one, without calling the API.
+
+**Hand-written tests** use `MockTransport` with responses copied from the
+API's real error bodies. They are the tests that run everywhere, so they
+should cover the module's own logic. Cover at least: how credentials are sent, bad
+credentials, a missing resource, a bad parameter, throttling (and that the
+client waits the right time), quota exhaustion if the API has quotas, and any
+pagination quirk the module handles. `MockTransport` receives each `Request`
+as data and never builds a URL. To check what goes over the wire, put an
+`httpx.MockTransport` behind `HttpxTransport` instead.
+
+If an endpoint cannot be recorded (no working credential, a paid call, an
+empty quota), write the cassette by hand from the documented response shape,
+in the same JSON format, with a top-level `"note"` saying so and when. A
+later `--record` run replaces it.
+
+## Documentation
+
+Add `docs/platforms/<name>.md` following `docs/platforms/twitch.md`: what the
+module collects; a link to the platform's own instructions for getting
+credentials (not a copy of them, which would go out of date), the environment
+variables that hold them, and the scopes or access level the module needs; a
+few examples; the methods and edges; the platform's limits; and the generated
+reference.
+
+## Checks
+
+```sh
+uv run pytest tests/test_<name>.py
+uv run ruff check socialreaper/platforms/<name>.py tests/test_<name>.py
+uv run ruff format socialreaper/platforms/<name>.py tests/test_<name>.py
+uv run ty check socialreaper/platforms/<name>.py
+```

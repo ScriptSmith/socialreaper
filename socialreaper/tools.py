@@ -1,232 +1,423 @@
-import requests
-import json
+"""Helpers for saving what a query returns.
+
+Items come back from the APIs as nested JSON objects. :func:`flatten` turns
+one into a single-level dictionary, and the writers save a stream of them as
+CSV, JSON Lines or JSON::
+
+    from socialreaper.tools import write_csv
+
+    write_csv(client.channel("@YouTube").videos(limit=50), "videos.csv")
+
+The writer classes take one item at a time, which suits ``async for`` loops
+and long collections that should reach the disk as they go.
+"""
+
+from __future__ import annotations
+
 import csv
-from os import path, makedirs
-import collections
+import json
+import os
+import tempfile
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any
+
+import httpx
+
+from .query import AsyncQueryIterator, Query, QueryIterator
+
+if TYPE_CHECKING:
+    from types import TracebackType
+    from typing import Self
+
+__all__ = [
+    "CsvWriter",
+    "JsonlWriter",
+    "download",
+    "flatten",
+    "write_csv",
+    "write_json",
+    "write_jsonl",
+]
+
+StrPath = str | os.PathLike[str]
 
 
-def flatten(dictionary, parent_key=False, separator='.'):
+def flatten(
+    dictionary: Mapping[str, Any],
+    parent_key: str | bool | None = None,
+    separator: str = ".",
+) -> dict[str, Any]:
+    """Turn a nested dictionary into a flat one.
+
+    Keys of nested dictionaries are joined with ``separator``, and list items
+    are keyed by their position: ``{"a": {"b": [1, 2]}}`` becomes
+    ``{"a.b.0": 1, "a.b.1": 2}``.
+
+    :param dictionary: The dictionary to flatten.
+    :param parent_key: A prefix for every key.
+    :param separator: The string placed between joined keys.
     """
-    Turn a nested dictionary into a flattened dictionary
-
-    :param dictionary: The dictionary to flatten
-    :param parent_key: The string to prepend to dictionary's keys
-    :param separator: The string used to separate flattened keys
-    :return: A flattened dictionary
-    """
-
-    items = []
+    prefix = f"{parent_key}{separator}" if parent_key else ""
+    flat: dict[str, Any] = {}
     for key, value in dictionary.items():
-        new_key = str(parent_key) + separator + key if parent_key else key
-        if isinstance(value, collections.MutableMapping):
-            items.extend(flatten(value, new_key, separator).items())
-        elif isinstance(value, list):
-            for k, v in enumerate(value):
-                items.extend(flatten({str(k): v}, new_key).items())
+        name = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            flat.update(flatten(value, name, separator))
+        elif isinstance(value, (list, tuple)):
+            numbered = {str(position): item for position, item in enumerate(value)}
+            flat.update(flatten(numbered, name, separator))
         else:
-            items.append((new_key, value))
-    return dict(items)
+            flat[name] = value
+    return flat
 
 
-def fill_gaps(list_dicts):
-    """
-    Fill gaps in a list of dictionaries. Add empty keys to dictionaries in
-    the list that don't contain other entries' keys
+class JsonlWriter:
+    """Writes items to a JSON Lines file, one JSON object per line.
 
-    :param list_dicts: A list of dictionaries
-    :return: A list of field names, a list of dictionaries with identical keys
+    Each item is written and flushed as it arrives, so a collection that
+    stops half way keeps what it had, and ``append=True`` adds to it later.
     """
 
-    field_names = []  # != set bc. preserving order is better for output
-    for datum in list_dicts:
-        for key in datum.keys():
-            if key not in field_names:
-                field_names.append(key)
-    for datum in list_dicts:
-        for key in field_names:
-            if key not in datum:
-                datum[key] = ''
-    return list(field_names), list_dicts
+    def __init__(self, path: StrPath, *, append: bool = False, encoding: str = "utf-8") -> None:
+        self.path = Path(path)
+        self.count = 0
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._file: IO[str] | None = self.path.open(
+            "a" if append else "w", encoding=encoding, newline="\n"
+        )
+
+    def write(self, item: Any) -> None:
+        """Write one item.
+
+        Text that the file's encoding cannot hold, such as half of an emoji
+        that an API cut off, is written as JSON escapes for that item.
+        """
+        if self._file is None:
+            raise ValueError("the writer is closed")
+        _write_json_line(self._file, item)
+        self._file.flush()
+        self.count += 1
+
+    def close(self) -> None:
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
 
 
-class CSV:
-    def __init__(self, data, file_name='data.csv', write_headers=True,
-                 append=False, key_column=None, flat=True, encoding='utf-8',
-                 fill_gaps=True, field_names=None):
-        self.PRIM_COL = 'primary_key'
+class CsvWriter:
+    """Writes items to a CSV file, one row per item.
 
-        self.data = data
-        self.file_name = file_name
-        self.write_headers = write_headers
-        self.append = append
-        self.key_column = key_column
-        self.flat = flat
-        self.encoding = encoding
-        self.fill_gaps = fill_gaps
-        self.field_names = field_names
+    The columns of a CSV file must be known before its first row, but items
+    from an API do not all have the same keys. So unless ``fields`` names the
+    columns, rows are kept in a temporary file as they arrive and the CSV is
+    written by :meth:`close`, once every key has been seen. The temporary
+    file keeps memory use flat however many items there are.
 
-        if self.flat:
-            self.data = [flatten(datum) for datum in self.data]
+    Text that ``encoding`` cannot hold, such as half of an emoji that an API
+    cut off, is written as a backslash escape like ``\\ud83d``.
 
-        if self.key_column:
-            self.data = (self.add_key(datum) for datum in self.data)
-            if self.field_names:
-                self.field_names.append(self.PRIM_COL)
+    A :meth:`~socialreaper.Query.resumable` query saves its progress as the
+    loop goes, while the rows are still in the temporary file. If the
+    process is then killed, the progress file says those items are done and
+    the CSV does not have them. Pass the query's iterator as ``progress``
+    and its progress is saved only once the CSV is written::
 
-        self.write()
+        iterator = iter(query.resumable("posts.progress"))
+        with CsvWriter("posts.csv", append=True, progress=iterator) as out:
+            for post in iterator:
+                out.write(post)
 
-    def add_key(self, data):
-        data[self.PRIM_COL] = self.key_column
-        return data
+    :func:`write_csv` does this by itself.
 
-    def read_fields(self):
-        if path.isfile(self.file_name):
-            with open(self.file_name, 'r', encoding='utf-8', newline='') as f:
-                reader = csv.DictReader(f)
-                return reader.fieldnames
-        else:
+    :param path: The file to write.
+    :param fields: The columns, in order. Other keys are left out.
+    :param append: Add to an existing file instead of replacing it. If the new
+        rows bring new columns, the file is rewritten with the old rows padded.
+    :param flat: Flatten nested items with :func:`flatten` first.
+    :param separator: The separator :func:`flatten` uses.
+    :param headers: Write the header row.
+    :param encoding: Text encoding of the file.
+    :param progress: The iterator of a resumable query whose items are
+        written here, synchronous or asynchronous. Its progress is saved
+        when the CSV has been written, and not before.
+    """
+
+    def __init__(
+        self,
+        path: StrPath,
+        *,
+        fields: Sequence[str] | None = None,
+        append: bool = False,
+        flat: bool = True,
+        separator: str = ".",
+        headers: bool = True,
+        encoding: str = "utf-8",
+        progress: QueryIterator[Any] | AsyncQueryIterator[Any] | None = None,
+    ) -> None:
+        self.path = Path(path)
+        self.count = 0
+        self._fixed = list(fields) if fields is not None else None
+        self._seen: dict[str, None] = {}
+        self._append = append
+        self._flat = flat
+        self._separator = separator
+        self._headers = headers
+        self._encoding = encoding
+        self._held = _hold(progress)
+        self._spool: IO[str] | None = tempfile.TemporaryFile(  # noqa: SIM115
+            "w+", encoding="utf-8", newline="\n"
+        )
+
+    def write(self, item: Mapping[str, Any]) -> None:
+        """Add one row."""
+        if self._spool is None:
+            raise ValueError("the writer is closed")
+        row = flatten(item, separator=self._separator) if self._flat else dict(item)
+        self._seen.update(dict.fromkeys(row))
+        _write_json_line(self._spool, row, default=str)
+        self.count += 1
+
+    def close(self) -> None:
+        """Write the CSV file, then save the progress of the ``progress`` iterator."""
+        spool, self._spool = self._spool, None
+        if spool is None:
+            return
+        try:
+            self._finish(spool)
+        finally:
+            spool.close()
+        if self._held is not None:
+            self._held._save()
+
+    def _existing_fields(self) -> list[str] | None:
+        if not (self._append and self.path.is_file() and self.path.stat().st_size > 0):
             return None
+        with self.path.open("r", encoding=self._encoding, newline="") as file:
+            return next(csv.reader(file), None)
 
-    def read_old(self):
-        if not path.isfile(self.file_name):
+    def _finish(self, spool: IO[str]) -> None:
+        new_fields = self._fixed if self._fixed is not None else list(self._seen)
+        old_fields = self._existing_fields()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        spool.seek(0)
+        rows = (json.loads(line) for line in spool)
+
+        if old_fields is not None and set(new_fields) <= set(old_fields):
+            with self.path.open(
+                "a", encoding=self._encoding, errors="backslashreplace", newline=""
+            ) as file:
+                self._writer(file, old_fields).writerows(rows)
             return
 
-        with open(self.file_name, 'r', encoding='utf-8', newline='') as f:
-            reader = csv.DictReader(f)
+        fields = list(dict.fromkeys([*(old_fields or []), *new_fields]))
+        directory = self.path.parent
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding=self._encoding,
+            errors="backslashreplace",
+            newline="",
+            dir=directory,
+            delete=False,
+            suffix=".tmp",
+        ) as file:
+            temporary = Path(file.name)
+            try:
+                writer = self._writer(file, fields)
+                if self._headers:
+                    writer.writeheader()
+                if old_fields is not None:
+                    with self.path.open("r", encoding=self._encoding, newline="") as old:
+                        writer.writerows(csv.DictReader(old))
+                writer.writerows(rows)
+            except BaseException:
+                file.close()
+                temporary.unlink(missing_ok=True)
+                raise
+        temporary.replace(self.path)
 
-            data = []
-            for row in reader:
-                data.append(dict(row))
+    @staticmethod
+    def _writer(file: IO[str], fields: Sequence[str]) -> csv.DictWriter[str]:
+        return csv.DictWriter(
+            file, fieldnames=fields, restval="", extrasaction="ignore", lineterminator="\n"
+        )
 
-            data.extend(self.data)
-            self.data = data
+    def __enter__(self) -> Self:
+        return self
 
-        self.field_names, self.data = fill_gaps(self.data)
-
-    def write(self):
-        if self.fill_gaps:
-            self.field_names, self.data = fill_gaps(self.data)
-        file_mode = 'w'
-
-        if self.append:
-            field_names = self.read_fields()
-            if not field_names:
-                file_mode = 'w'
-            elif set(field_names) != set(self.field_names):
-                self.read_old()
-                file_mode = 'w'
-            else:
-                self.field_names = field_names
-                file_mode = 'a'
-
-        with open(self.file_name, file_mode, encoding=self.encoding, errors='ignore', newline='') as f:
-            writer = csv.DictWriter(f, fieldnames=self.field_names,
-                                    lineterminator='\n')
-
-            if file_mode == 'w' and self.write_headers:
-                writer.writeheader()
-
-            writer.writerows(self.data)
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
 
 
-def to_csv(data, field_names=None, filename='data.csv',
-           overwrite=True,
-           write_headers=True, append=False, flat=True,
-           primary_fields=None, sort_fields=True):
+def write_csv(
+    items: Iterable[Mapping[str, Any]],
+    path: StrPath,
+    *,
+    fields: Sequence[str] | None = None,
+    append: bool = False,
+    flat: bool = True,
+    separator: str = ".",
+    headers: bool = True,
+    encoding: str = "utf-8",
+) -> int:
+    """Write items to a CSV file and return how many rows were written.
+
+    ``items`` can be a query, which is collected as it is written. A
+    :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
+    run adds to the file, and its progress is saved once the file is written.
+    See :class:`CsvWriter` for the parameters.
     """
-    DEPRECATED    Write a list of dicts to a csv file
+    append = append or _continuing(items)
+    iterator = iter(items)
+    writer = CsvWriter(
+        path,
+        fields=fields,
+        append=append,
+        flat=flat,
+        separator=separator,
+        headers=headers,
+        encoding=encoding,
+        progress=iterator if isinstance(iterator, QueryIterator) else None,
+    )
+    try:
+        for item in iterator:
+            writer.write(item)
+    finally:
+        writer.close()
+    return writer.count
 
-    :param data: List of dicts
-    :param field_names: The list column names
-    :param filename: The name of the file
-    :param overwrite: Overwrite the file if exists
-    :param write_headers: Write the headers to the csv file
-    :param append: Write new rows if the file exists
-    :param flat: Flatten the dictionary before saving
-    :param primary_fields: The first columns of the csv file
-    :param sort_fields: Sort the field names alphabetically
-    :return: None
+
+def write_jsonl(items: Iterable[Any], path: StrPath, *, append: bool = False) -> int:
+    """Write items to a JSON Lines file and return how many were written.
+
+    A :meth:`~socialreaper.Query.resumable` query that is continuing an
+    earlier run adds to the file.
     """
-
-    # Don't overwrite if not specified
-    if not overwrite and path.isfile(filename):
-        raise FileExistsError('The file already exists')
-
-    # Replace file if append not specified
-    write_type = 'w' if not append else 'a'
-
-    # Flatten if flat is specified, or there are no predefined field names
-    if flat or not field_names:
-        data = [flatten(datum) for datum in data]
-
-    # Fill in gaps between dicts with empty string
-    if not field_names:
-        field_names, data = fill_gaps(data)
-
-    # Sort fields if specified
-    if sort_fields:
-        field_names.sort()
-
-    # If there are primary fields, move the field names to the front and sort
-    #  based on first field
-    if primary_fields:
-        for key in primary_fields[::-1]:
-            field_names.insert(0, field_names.pop(field_names.index(key)))
-
-        data = sorted(data, key=lambda k: k[field_names[0]], reverse=True)
-
-    # Write the file
-    with open(filename, write_type, encoding='utf-8') as f:
-        writer = csv.DictWriter(f, fieldnames=field_names, lineterminator='\n')
-        if not append or write_headers:
-            writer.writeheader()
-
-        # Write rows containing fields in field names
-        for datum in data:
-            for key in list(datum.keys()):
-                if key not in field_names:
-                    del datum[key]
-                elif type(datum[key]) is str:
-                    datum[key] = datum[key].strip()
-
-                datum[key] = str(datum[key])
-
-            writer.writerow(datum)
+    append = append or _continuing(items)
+    iterator = iter(items)
+    try:
+        with JsonlWriter(path, append=append) as writer:
+            for item in iterator:
+                writer.write(item)
+    finally:
+        if isinstance(iterator, QueryIterator):
+            iterator.close()
+    return writer.count
 
 
-def to_json(data, filename='data.json', indent=4):
+def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -> int:
+    """Write items to a file as one JSON array and return how many were written.
+
+    The file is written when the items run out, or when collecting them fails,
+    with what was collected. It is written to a temporary file first, which
+    then takes its place, so the file is never left half written. A
+    :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
+    run adds to the array already in the file, and its progress is saved once
+    the file is written.
     """
-    Write an object to a json file
+    target = Path(path)
+    earlier: list[Any] = []
+    if _continuing(items) and target.is_file():
+        earlier = json.loads(target.read_text(encoding="utf-8"))
+    iterator = iter(items)
+    held = _hold(iterator)
+    data: list[Any] = []
+    try:
+        data.extend(iterator)
+    finally:
+        _replace(target, _json_array(earlier + data, indent) + "\n")
+        if held is not None:
+            held._save()
+    return len(data)
 
-    :param data: The object
-    :param filename: The name of the file
-    :param indent: The indentation of the file
-    :return: None
+
+def _write_json_line(file: IO[str], item: Any, **options: Any) -> None:
+    try:
+        file.write(json.dumps(item, ensure_ascii=False, **options) + "\n")
+    except UnicodeEncodeError:
+        # The encoding cannot hold some of the text, such as half of a
+        # surrogate pair. JSON escapes keep it exactly as the API sent it.
+        file.write(json.dumps(item, **options) + "\n")
+
+
+def _json_text(item: Any, indent: int | None, encoding: str = "utf-8") -> str:
+    """JSON for one item, with escapes for any text that ``encoding`` cannot hold."""
+    text = json.dumps(item, indent=indent, ensure_ascii=False)
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        return json.dumps(item, indent=indent)
+    return text
+
+
+def _json_array(items: Sequence[Any], indent: int | None) -> str:
+    """The items as one JSON array, laid out as ``json.dumps`` would."""
+    if not items:
+        return "[]"
+    texts = [_json_text(item, indent) for item in items]
+    if indent is None:
+        return "[" + ", ".join(texts) + "]"
+    inside = " " * indent
+    lines = [inside + text.replace("\n", "\n" + inside) for text in texts]
+    return "[\n" + ",\n".join(lines) + "\n]"
+
+
+def _replace(target: Path, text: str) -> None:
+    """Write ``target`` through a temporary file, so it is never left half written."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _hold(
+    iterator: Iterator[Any] | QueryIterator[Any] | AsyncQueryIterator[Any] | None,
+) -> QueryIterator[Any] | AsyncQueryIterator[Any] | None:
+    """A resumable query's iterator, set to save progress only when told to."""
+    if isinstance(iterator, (QueryIterator, AsyncQueryIterator)) and iterator._progress is not None:
+        iterator._autosave = False
+        return iterator
+    return None
+
+
+def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
+    """Download a file, such as an image or video an item links to.
+
+    :param url: The address of the file.
+    :param path: Where to save it. Missing directories are created.
+    :param timeout: Seconds to wait for the server.
+    :return: The path written, or ``None`` if the server did not answer 200.
     """
-
-    with open(filename, 'w') as f:
-        f.write(json.dumps(data, indent=indent))
-
-
-def save_file(filename, source, folder="Downloads"):
-    """
-    Download and save a file at path
-
-    :param filename: The name of the file
-    :param source: The location of the resource online
-    :param folder: The directory the file will be saved in
-    :return: None
-    """
-
-    r = requests.get(source, stream=True)
-    if r.status_code == 200:
-        if not path.isdir(folder):
-            makedirs(folder, exist_ok=True)
-        with open("%s/%s" % (folder, filename), 'wb') as f:
-            for chunk in r:
-                f.write(chunk)
+    target = Path(path)
+    with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as response:
+        if response.status_code != 200:
+            return None
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("wb") as file:
+            for chunk in response.iter_bytes():
+                file.write(chunk)
+    return target
 
 
-def iter_print(iterable):
-    for item in iterable:
-        print(item)
+def _continuing(items: Iterable[Any]) -> bool:
+    return isinstance(items, Query) and items.continuing

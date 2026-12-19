@@ -1,0 +1,189 @@
+"""Small helpers shared by the platform modules."""
+
+from __future__ import annotations
+
+import difflib
+import functools
+import inspect
+import re
+import warnings
+import weakref
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from datetime import UTC, date, datetime
+from types import FunctionType
+from typing import Any, TypeVar
+
+__all__ = [
+    "check_extra_keywords",
+    "chunks",
+    "compact",
+    "link_header",
+    "listify",
+    "rfc3339",
+    "unique",
+]
+
+T = TypeVar("T")
+
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_LINK = re.compile(r"<([^>]*)>((?:\s*;\s*[^,;]+)*)")
+_REL = re.compile(r'rel\s*=\s*"?([^";,]+)"?')
+
+
+def rfc3339(value: datetime | date | str | None) -> str | None:
+    """A timestamp as APIs want it: ``2026-01-31T00:00:00Z``.
+
+    Accepts a ``datetime`` (naive ones are taken as UTC), a ``date`` or a
+    ``YYYY-MM-DD`` string (its midnight, UTC), or any other string, which is
+    passed through unchanged.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        # A bare date is a common thing to type and no API accepts it as a timestamp.
+        return f"{value}T00:00:00Z" if _DATE.fullmatch(value) else value
+    if not isinstance(value, datetime):
+        value = datetime(value.year, value.month, value.day)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    text = value.astimezone(UTC).isoformat(timespec="seconds")
+    return text.replace("+00:00", "Z")
+
+
+def listify(value: Any) -> list[Any]:
+    """``None`` as ``[]``, one value as a one-item list, an iterable as a list."""
+    if value is None:
+        return []
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, Iterable):
+        return [value]
+    return list(value)
+
+
+def chunks(items: Sequence[T], size: int) -> Iterator[Sequence[T]]:
+    """Split a sequence into runs of at most ``size``."""
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def unique(items: Iterable[T]) -> list[T]:
+    """The items without repeats, in first-seen order."""
+    return list(dict.fromkeys(items))
+
+
+def compact(mapping: dict[str, Any]) -> dict[str, Any]:
+    """A dictionary without its ``None`` values."""
+    return {key: value for key, value in mapping.items() if value is not None}
+
+
+def link_header(value: str | None) -> dict[str, str]:
+    """The URLs in a ``Link`` response header, by relation.
+
+    ``<https://api/x?page=2>; rel="next", <https://api/x?page=9>; rel="last"``
+    becomes ``{"next": "https://api/x?page=2", "last": "https://api/x?page=9"}``.
+    """
+    links: dict[str, str] = {}
+    for url, attributes in _LINK.findall(value or ""):
+        relation = _REL.search(attributes)
+        if relation:
+            for name in relation.group(1).split():
+                links.setdefault(name, url)
+    return links
+
+
+def check_extra_keywords(cls: type) -> None:
+    """Wrap the public methods of a client or query class, which are its steps.
+
+    Public methods of ``cls`` that take ``**params`` pass keywords they do not
+    know straight to the API, so a misspelt argument is sent as a parameter
+    and quietly ignored. Each such method is wrapped to warn when a keyword
+    is close to one of the method's own arguments, or when ``limit`` goes to
+    a method that has none.
+
+    Each public method is also wrapped to note, on what it returns, which
+    step made it and with which arguments, if the result has a
+    ``_note_step(owner, name, arguments)`` method. Queries use this to tell
+    themselves apart between runs.
+    """
+    for name, function in list(vars(cls).items()):
+        if name.startswith("_") or not inspect.isfunction(function) or function in _CHECKED:
+            continue
+        parameters = inspect.signature(function).parameters.values()
+        known: list[str] | None = None
+        if any(p.kind is p.VAR_KEYWORD for p in parameters):
+            known = [
+                p.name
+                for p in parameters
+                if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name != "self"
+            ]
+        elif _is_async(function):
+            # Only a plain function can hand back a query to note.
+            continue
+        setattr(cls, name, _checked(function, known))
+
+
+_CHECKED: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
+
+
+def _is_async(function: FunctionType) -> bool:
+    return (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    )
+
+
+def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., Any]:
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        if known is not None:
+            for key in kwargs.keys() - set(known):
+                _warn_about_keyword(function.__name__, key, kwargs[key], known)
+        result = function(*args, **kwargs)
+        note = getattr(result, "_note_step", None)
+        if note is not None and args:
+            note(args[0], function.__name__, _given(signature, args, kwargs))
+        return result
+
+    _CHECKED.add(checked)
+    return checked
+
+
+def _given(
+    signature: inspect.Signature, args: Sequence[Any], kwargs: dict[str, Any]
+) -> dict[str, Any]:
+    """The arguments of a method call by name, without ``self`` or defaults it did not give."""
+    given: dict[str, Any] = {}
+    bound = signature.bind(*args, **kwargs)
+    for position, (name, value) in enumerate(bound.arguments.items()):
+        if position == 0:
+            continue
+        if signature.parameters[name].kind is inspect.Parameter.VAR_KEYWORD:
+            given.update(value)
+        else:
+            given[name] = value
+    return given
+
+
+def _warn_about_keyword(method: str, key: str, value: Any, known: list[str]) -> None:
+    if key == "limit":
+        warnings.warn(
+            f"{method}() has no limit, so limit={value!r} is sent to the API as a parameter; "
+            f"use .limit({value!r}) to stop after that many items",
+            stacklevel=3,
+        )
+        return
+
+    def plain(name: str) -> str:
+        return name.replace("_", "").lower()
+
+    # The API's own spelling of an argument, such as safeSearch for safe_search.
+    if any(plain(key) == plain(name) for name in known):
+        return
+    close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+    if close:
+        warnings.warn(
+            f"{method}() sends {key}={value!r} to the API as it is; did you mean {close[0]}?",
+            stacklevel=3,
+        )

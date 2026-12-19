@@ -6,3 +6,12 @@ socialreaper.egg-info/
 .idea
 *__pycache__*
 docs/_*/
+
+.env
+.env.*
+!.env.example
+.venv/
+
+# Recorded API responses stay on the machine that recorded them.
+tests/cassettes/
+tests/wiremock/
