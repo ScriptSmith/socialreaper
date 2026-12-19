@@ -43,6 +43,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Framework :: AsyncIO",
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Software Development :: Libraries :: Python Modules",
@@ -67,11 +68,14 @@ dev = ["pytest>=9", "ruff>=0.17", "ty>=1.4", "pyyaml>=6", "rich>=14"]
 docs = ["sphinx>=8", "furo", "myst-parser"]
 
 [build-system]
-requires = ["uv_build>=0.13,<0.14"]
+requires = ["uv_build>=0.14,<0.15"]
 build-backend = "uv_build"
 
 [tool.uv]
 default-groups = ["dev", "docs"]
+# soupsieve 3 and later need Python 3.11.5, so older patch releases would lock
+# a vulnerable soupsieve for the docs.
+environments = ["python_full_version >= '3.11.5'"]
 
 [tool.uv.build-backend]
 module-name = "socialreaper"
