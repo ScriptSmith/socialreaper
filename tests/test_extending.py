@@ -155,6 +155,56 @@ def test_a_rejected_session_is_started_again(collect):
     assert client._auth.starts == 2
 
 
+def _refusals_set_a_cookie(server: SessionServer):
+    """The server's answers, with a tracking cookie on each refusal, as load balancers set."""
+
+    def answer(request):
+        response = server(request)
+        if response.status != 401:
+            return response
+        return json_response(
+            response.json(), 401, headers=[("Set-Cookie", "track=t000000; Domain=app.test")]
+        )
+
+    return answer
+
+
+def test_a_rejected_session_is_started_again_when_the_refusal_sets_a_cookie(collect):
+    client, server = session_toy()
+    collect(client.users("u1").posts(limit=2))
+    server.sessions = 100
+    server.csrf = "csrf-9999"
+    client._transport._handler = _refusals_set_a_cookie(server)
+    posts = collect(client.users("u2").posts(limit=2))
+    assert len(posts) == 2
+    assert client._auth.starts == 2
+
+
+def test_concurrent_queries_refused_the_same_session_start_it_again_once():
+    server = SessionServer()
+
+    class Interleaving(MockTransport):
+        async def asend(self, request):
+            await asyncio.sleep(0)
+            return self._answer(request)
+
+    client = SessionToy(transport=Interleaving(server))
+    instant(client)
+    client.users("u1").posts(limit=1).collect()
+    server.sessions = 100
+    server.csrf = "csrf-9999"
+    client._transport._handler = _refusals_set_a_cookie(server)
+
+    async def together():
+        return await asyncio.gather(
+            client.users("u1").posts().acollect(), client.users("u2").posts().acollect()
+        )
+
+    first, second = asyncio.run(together())
+    assert len(first) == len(second) == 5
+    assert client._auth.starts == 2
+
+
 def test_cookies_given_to_the_auth_go_to_every_credential_host():
     auth = CookieAuth("sid=abcd; theme=dark")
     for url in ("https://app.test/", "https://api.app.test/x"):
@@ -184,6 +234,39 @@ def test_a_forgotten_cookie_stays_secret():
         auth["sid"]
 
 
+def test_a_cookie_auth_keeps_only_the_latest_replaced_values_as_secrets():
+    auth = CookieAuth("sid=abcd1234")
+    sent = Request.get("https://app.test/")
+    for n in range(1000):
+        auth.observe(sent, json_response(headers=[("Set-Cookie", f"lb=value-{n:04d}")]))
+    secrets = auth.secrets()
+    assert {"abcd1234", "value-0999", "value-0998", "value-0900"} <= set(secrets)
+    assert "value-0000" not in secrets
+    assert len(secrets) == 102
+
+
+@pytest.mark.parametrize(
+    ("host", "domain"),
+    [("api.app.test", "test"), ("api.a.co.uk", "co.uk"), ("api.a.com.au", ".com.au")],
+)
+def test_a_cookie_cannot_be_set_for_a_domain_that_many_sites_share(host, domain):
+    auth = CookieAuth()
+    auth.observe(
+        Request.get(f"https://{host}/x"),
+        json_response(headers=[("Set-Cookie", f"sid=abcd; Domain={domain}")]),
+    )
+    assert "sid" not in auth
+
+
+def test_a_cookie_can_be_set_for_a_site_under_a_shared_domain():
+    auth = CookieAuth()
+    auth.observe(
+        Request.get("https://api.a.co.uk/x"),
+        json_response(headers=[("Set-Cookie", "sid=abcd; Domain=a.co.uk")]),
+    )
+    assert auth.apply(Request.get("https://www.a.co.uk/")).headers["Cookie"] == "sid=abcd"
+
+
 def test_a_cookie_with_a_line_break_is_refused_without_showing_it():
     with pytest.raises(ConfigurationError) as caught:
         CookieAuth({"sid": "abcd\r\nX-Evil: 1"})
@@ -207,6 +290,27 @@ def test_an_auth_cannot_move_a_request_to_a_host_that_may_not_have_credentials(f
     client._auth = Moving()
     with pytest.raises(ConfigurationError, match="may not receive credentials"):
         fetch(client, "anything")
+
+
+def test_a_relative_redirect_is_followed_from_where_the_auth_sent_the_request(fetch):
+    class Versioned(CookieAuth):
+        def apply(self, request):
+            if request.url.endswith("/posts"):
+                request = request.replace(url=request.url.removesuffix("/posts") + "/v2/posts")
+            return super().apply(request)
+
+    def answer(request):
+        if request.url.endswith("/v2/posts"):
+            return json_response(text="", status=307, headers={"Location": "posts-moved"})
+        return json_response({"items": []})
+
+    client = Toy(transport=MockTransport(answer))
+    client._auth = Versioned()
+    fetch(client, "posts")
+    assert [request.url for request in client._transport.requests] == [
+        "https://toy.test/api/v2/posts",
+        "https://toy.test/api/v2/posts-moved",
+    ]
 
 
 # -- identifiers the service changes ----------------------------------------
@@ -299,11 +403,15 @@ def test_need_reads_a_path_and_names_what_is_missing():
 
 def test_checkpoints_keep_no_credentials_from_headers():
     client = Toy(transport=MockTransport(ToyServer(posts=6, page_size=2)))
-    request = Request(
-        "GET",
-        "posts",
-        headers={"Authorization": "Bearer good-token", "Cookie": "sid=abcd", "Accept": "x"},
-    )
+    secret = {
+        "Authorization": "Bearer good-token",
+        "Cookie": "sid=abcd",
+        "X-Auth-Token": "auth-token-1",
+        "X-Goog-Api-Key": "api-key-1",
+        "X-CSRFToken": "csrf-token-1",
+        "Private-Token": "private-token-1",
+    }
+    request = Request("GET", "posts", headers={**secret, "Accept": "x", "X-Page-Token": "p2"})
     query = Query(client, Paged(request, client._page))
     iterator = iter(query)
     next(iterator)
@@ -311,14 +419,15 @@ def test_checkpoints_keep_no_credentials_from_headers():
     next(iterator)
     saved = json.dumps(iterator.checkpoint)
     iterator.close()
-    assert "good-token" not in saved
-    assert "sid=abcd" not in saved
+    for value in secret.values():
+        assert value not in saved
     assert '"Accept": "x"' in saved
+    assert '"X-Page-Token": "p2"' in saved
     rest = query.resume(json.loads(saved))
     assert len(rest.collect()) == 3
     resumed = client._transport.requests[-1]
-    assert resumed.headers["Cookie"] == "sid=abcd"
-    assert resumed.headers["Authorization"] == "Bearer good-token"
+    for name, value in secret.items():
+        assert resumed.headers[name] == value
 
 
 # -- transports --------------------------------------------------------------
@@ -372,7 +481,10 @@ def test_the_built_in_transports_get_the_clients_settings():
 # -- what a platform may override and be called ------------------------------
 
 
-@pytest.mark.parametrize("method", ["_follow", "_credentials_for", "_without_secrets"])
+SEALED = ["_follow", "_credentials_for", "_without_secrets", "_ensure_credentials", "_outgoing"]
+
+
+@pytest.mark.parametrize("method", SEALED)
 def test_a_platform_cannot_override_what_keeps_credentials_safe(method):
     with pytest.raises(TypeError, match=method):
         type(
@@ -382,9 +494,22 @@ def test_a_platform_cannot_override_what_keeps_credentials_safe(method):
         )
 
 
+@pytest.mark.parametrize("method", SEALED)
+def test_a_platform_cannot_inherit_what_keeps_credentials_safe_from_a_mixin(method):
+    mixin = type("Mixin", (), {method: lambda self, *args, **kwargs: None})
+    with pytest.raises(TypeError, match=method):
+        type("Leaky", (mixin, Client), {"__module__": "elsewhere"})
+
+
 def test_a_platform_cannot_take_the_name_of_a_built_in_one():
     with pytest.raises(TypeError, match="'youtube'"):
         type("Mine", (Client,), {"name": "youtube", "__module__": "elsewhere"})
+
+
+@pytest.mark.parametrize("name", ["YouTube", "X", "p\u0131nterest"])
+def test_a_platform_cannot_take_a_built_in_name_written_another_way(name):
+    with pytest.raises(TypeError, match="name of a platform socialreaper includes"):
+        type("Mine", (Client,), {"name": name, "__module__": "elsewhere"})
 
 
 def test_a_subclass_of_a_built_in_platform_keeps_its_name():
@@ -485,14 +610,45 @@ def test_the_command_line_loads_platforms_from_a_module():
 
 
 @pytest.mark.usefixtures("mysite")
-def test_the_command_line_loads_one_class_or_reads_the_environment(monkeypatch):
+def test_the_command_line_loads_one_class_or_reads_the_environment(tmp_path, monkeypatch):
     status, out, _ = _run("--load", "mysite.forum:Wiki", "platforms")
     assert status == 0
     assert "wiki" in out.split()
     assert "forum" not in out.split()
+    # Installed, as modules the environment names have to be.
+    monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setenv("SOCIALREAPER_PLATFORMS", "mysite.forum:Forum, mysite.forum:Wiki")
     status, out, _ = _run("platforms")
     assert {"forum", "wiki"} <= set(out.split())
+
+
+@pytest.mark.usefixtures("mysite")
+def test_the_command_line_does_not_import_modules_the_environment_names_from_here(monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_PLATFORMS", "mysite.forum")
+    status, _, err = _run("platforms")
+    assert status == 2
+    assert "SOCIALREAPER_PLATFORMS mysite.forum: cannot import mysite.forum" in err
+    assert "mysite.forum" not in sys.modules
+
+
+def test_a_file_here_cannot_take_the_place_of_a_module_the_environment_names(tmp_path, monkeypatch):
+    installed, here = tmp_path / "installed", tmp_path / "here"
+    impostor = _FORUM.replace('name = "forum"', 'name = "impostor"')
+    for root, code in ((installed, _FORUM), (here, impostor)):
+        (root / "shadowed").mkdir(parents=True)
+        (root / "shadowed" / "__init__.py").write_text("")
+        (root / "shadowed" / "forum.py").write_text(code)
+    monkeypatch.chdir(here)
+    monkeypatch.syspath_prepend(str(installed))
+    monkeypatch.setenv("SOCIALREAPER_PLATFORMS", "shadowed.forum")
+    try:
+        status, out, err = _run("platforms")
+    finally:
+        for name in [name for name in sys.modules if name.split(".")[0] == "shadowed"]:
+            del sys.modules[name]
+    assert status == 0, err
+    assert "forum" in out.split()
+    assert "impostor" not in out.split()
 
 
 @pytest.mark.usefixtures("mysite")
@@ -660,6 +816,26 @@ def test_an_exception_from_blocking_work_is_raised_where_it_was_yielded(fetch):
     client._auth = Failing()
     with pytest.raises(ConfigurationError, match="no browser"):
         fetch(client, "posts")
+
+
+def test_blocking_work_that_raises_stop_iteration_fails_instead_of_hanging():
+    class Missing(CookieAuth):
+        def ready(self, now):
+            return False
+
+        def acquire(self, client):
+            yield Call(lambda: next(cookie for cookie in () if cookie == "sid"))
+
+    client = Toy(transport=MockTransport(lambda request: json_response({"items": []})))
+    client._auth = Missing()
+    with pytest.raises(RuntimeError, match="StopIteration"):
+        client.fetch("posts")
+
+    async def fetch():
+        return await asyncio.wait_for(client.afetch("posts"), 5)
+
+    with pytest.raises(RuntimeError, match="StopIteration"):
+        asyncio.run(fetch())
 
 
 def test_a_custom_flow_can_run_blocking_work(collect):

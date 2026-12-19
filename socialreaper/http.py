@@ -42,16 +42,47 @@ CREDENTIAL_PARAMS = frozenset(
     }
 )
 
-#: Request headers whose values are credentials. Checkpoints keep a
-#: placeholder in their place, in case a caller puts one in a request.
+#: Request headers whose values are credentials, in any case. Checkpoints keep
+#: a placeholder in their place, in case a caller puts one in a request. See
+#: :func:`credential_header`, which also goes by how a name ends.
 CREDENTIAL_HEADERS = frozenset(
     {
+        "api-key",
+        "apikey",
         "authorization",
         "cookie",
+        "private-token",
         "proxy-authorization",
         "x-api-key",
+        "x-apikey",
     }
 )
+
+#: Endings of header names whose values are credentials, such as
+#: ``X-Auth-Token`` and ``X-Goog-Api-Key``. A plain ``-token`` is not one of
+#: them, since some APIs send a page token in a header.
+CREDENTIAL_HEADER_ENDINGS = (
+    "-access-token",
+    "-api-key",
+    "-apikey",
+    "-auth-key",
+    "-auth-token",
+    "-csrf-token",
+    "-csrftoken",
+    "-id-token",
+    "-password",
+    "-refresh-token",
+    "-secret",
+    "-security-token",
+    "-session-token",
+    "-xsrf-token",
+)
+
+
+def credential_header(name: str) -> bool:
+    """Whether the value of the request header called ``name`` is a credential."""
+    name = name.lower()
+    return name in CREDENTIAL_HEADERS or name.endswith(CREDENTIAL_HEADER_ENDINGS)
 
 
 def _scalar(value: Any) -> str:
@@ -370,8 +401,9 @@ class Call:
     or a browser to set up a session. The synchronous driver calls it in
     place; the asynchronous one runs it in a worker thread, so that other
     queries go on meanwhile. An exception it raises is raised where the
-    effect was yielded. A function that the asynchronous driver started
-    runs to its end even if the query is cancelled.
+    effect was yielded, a StopIteration as a RuntimeError. A function that
+    the asynchronous driver started runs to its end even if the query is
+    cancelled.
     """
 
     function: Callable[[], Any]

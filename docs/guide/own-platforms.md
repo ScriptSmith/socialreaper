@@ -64,10 +64,10 @@ class Forum(Client):
 `Forum.from_env().posts(limit=50).comments().resumable("comments.progress")`
 then works like any built-in platform.
 
-A client's `name` cannot be one of the built-in platforms' names, since the
-name chooses the environment variables credentials are read from. A subclass
-of a built-in client, such as one that adds a method to `YouTube`, keeps the
-built-in name and its variables.
+A client's `name` cannot be one of the built-in platforms' names, in any
+case, since the name chooses the environment variables credentials are read
+from. A subclass of a built-in client, such as one that adds a method to
+`YouTube`, keeps the built-in name and its variables.
 
 ## What you can override and call
 
@@ -96,19 +96,22 @@ pipeline), `_follow(request, ...)` (from an auth, see below), `_fail(...)`,
 {mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`, the effects in
 {mod}`socialreaper.http` and {mod}`socialreaper.testing` are part of it too.
 
-`_follow`, `_credentials_for` and `_without_secrets` cannot be overridden: a
-class that defines one is refused when it is created. Together they keep
-credentials to the hosts allowed to receive them and out of messages.
+`_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials` and
+`_outgoing` cannot be overridden: a class that defines one, or inherits one
+from a class other than `Client`, is refused when it is created. Together
+they fetch credentials, keep them to the hosts allowed to receive them and
+keep them out of messages.
 
 ## Sessions kept in cookies
 
 {class}`~socialreaper.auth.CookieAuth` sends cookies and keeps the ones that
 responses set. Cookies go only to the client's credential hosts. A cookie a
 response sets goes back to the host that set it, or to every host under its
-`Domain`; cookies given to the constructor go to all credential hosts.
-Every value it has held stays secret, so a cookie the service replaced is
-still hidden in logs and error messages. The responses that `_page`, `_error`
-and errors see have no `Set-Cookie` headers.
+`Domain`; cookies given to the constructor go to all credential hosts. A
+`Domain` that many sites share, such as `co.uk`, is refused. The values it
+holds are secret, and so are the last hundred it let go, so a cookie the
+service replaced is still hidden in logs and error messages. The responses
+that `_page`, `_error` and errors see have no `Set-Cookie` headers.
 
 An auth that starts its own session sends requests from
 {meth}`~socialreaper.auth.Auth.acquire` with `client._follow(request,
@@ -260,7 +263,8 @@ something that blocks, such as another program or a browser, yields a
 {class}`~socialreaper.http.Call` effect. The synchronous driver calls the
 function in place. The asynchronous one runs it in a worker thread, so that
 other queries go on in the meantime. Its return value comes back from the
-`yield`, and an exception it raises is raised there:
+`yield`, and an exception it raises is raised there, with a `StopIteration`
+turned into a `RuntimeError` as a generator would turn it:
 
 ```python
 from socialreaper.http import Call
@@ -360,7 +364,10 @@ defines or imports, apart from the built-in platforms. It can be given more
 than once, anywhere on the line. To load modules on every run, list them in
 the `SOCIALREAPER_PLATFORMS` environment variable, separated by spaces or
 commas. socialreaper reads that variable from the environment only, never
-from a `.env` file, because loading a module runs its code.
+from a `.env` file, because loading a module runs its code. For the same
+reason the modules it names are imported from the installed packages only,
+not from the current directory, so that a file in whatever directory the
+command runs in cannot take their place.
 
 The command line reads the client's constructor arguments, methods and
 docstrings as it does for the built-in platforms, `--help` included.

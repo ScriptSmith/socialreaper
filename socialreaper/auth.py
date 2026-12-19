@@ -181,12 +181,14 @@ class CookieAuth(Auth):
     For services that identify a session with cookies. Like any credential,
     cookies go only to the client's credential hosts. The cookies given here
     go to all of them; a cookie that a response sets goes back to the host
-    that set it, or to every host under its ``Domain``. Paths are not
-    tracked: a cookie goes with requests for any path. A cookie the service
-    sets replaces a given one of the same name.
+    that set it, or to every host under its ``Domain``, unless that is a
+    domain that many sites share, such as ``co.uk``. Paths are not tracked:
+    a cookie goes with requests for any path. A cookie the service sets
+    replaces a given one of the same name.
 
-    Every value held, including values the service has since replaced, is
-    a secret that logs and error messages hide.
+    Every value held is a secret that logs and error messages hide, and so
+    are the last hundred values that were replaced or removed, which may
+    still appear in text from before.
 
     Subclasses that start the session themselves can send requests from
     :meth:`~Auth.acquire` with ``client._follow(request, ensure=False)``, so
@@ -200,7 +202,8 @@ class CookieAuth(Auth):
         # (name, domain) -> (value, host_only). A domain of None is a cookie
         # that was given rather than set, and goes to every credential host.
         self._jar: dict[tuple[str, str | None], tuple[str, bool]] = {}
-        self._held: set[str] = set()
+        # Values no longer in the jar, oldest first.
+        self._replaced: dict[str, None] = {}
         pairs = _cookie_pairs(cookies) if isinstance(cookies, str) else cookies.items()
         for name, value in pairs:
             self.set(name, value)
@@ -232,8 +235,10 @@ class CookieAuth(Auth):
     def clear(self) -> None:
         """Forget every cookie, such as before starting a new session.
 
-        The values stay secrets, and remain hidden in logs.
+        The values stay secrets, as replaced values do, and remain hidden in logs.
         """
+        for value, _ in self._jar.values():
+            self._retire(value)
         self._jar.clear()
 
     def apply(self, request: Request) -> Request:
@@ -270,25 +275,84 @@ class CookieAuth(Auth):
                 continue
             name, value, attributes = parsed
             domain = attributes.get("domain", "").lstrip(".").lower()
-            if domain and host != domain and not host.endswith(f".{domain}"):
+            if domain and ((host != domain and not host.endswith(f".{domain}")) or _shared(domain)):
                 # A host cannot set cookies for another site.
                 continue
             if not value.isascii() or any(unicodedata.category(c) == "Cc" for c in value):
                 continue
             # The service's cookie replaces one of the same name that was given.
-            self._jar.pop((name, None), None)
+            self._drop((name, None))
             if _expired(value, attributes):
-                self._jar.pop((name, domain or host), None)
+                self._drop((name, domain or host))
             else:
                 self._keep(name, value, domain or host, host_only=not domain)
 
     def secrets(self) -> tuple[str, ...]:
-        return tuple(self._held)
+        held = {value for value, _ in self._jar.values()}
+        return (*held, *(value for value in self._replaced if value not in held))
 
     def _keep(self, name: str, value: str, domain: str | None, *, host_only: bool) -> None:
-        self._jar.pop((name, domain), None)
+        old = self._jar.pop((name, domain), None)
+        if old is not None and old[0] != value:
+            self._retire(old[0])
         self._jar[(name, domain)] = (value, host_only)
-        self._held.add(value)
+        self._replaced.pop(value, None)
+
+    def _drop(self, key: tuple[str, str | None]) -> None:
+        old = self._jar.pop(key, None)
+        if old is not None:
+            self._retire(old[0])
+
+    def _retire(self, value: str) -> None:
+        """Keep a value that is no longer held as a secret, among the last few."""
+        self._replaced.pop(value, None)
+        self._replaced[value] = None
+        while len(self._replaced) > _REPLACED_KEPT:
+            del self._replaced[next(iter(self._replaced))]
+
+
+#: How many values a :class:`CookieAuth` no longer holds that it keeps as secrets.
+_REPLACED_KEPT = 100
+
+#: Second-level names that many countries' domains offer to the public, as in
+#: ``co.uk`` or ``com.au``. The list is the one :mod:`http.cookiejar` uses.
+_SHARED_SECOND_LEVEL = frozenset(
+    {
+        "ac",
+        "aero",
+        "biz",
+        "cat",
+        "co",
+        "com",
+        "coop",
+        "edu",
+        "eu",
+        "gov",
+        "info",
+        "int",
+        "jobs",
+        "mil",
+        "mobi",
+        "museum",
+        "name",
+        "net",
+        "org",
+        "pro",
+        "travel",
+    }
+)
+
+
+def _shared(domain: str) -> bool:
+    """Whether many sites share a domain, so that no cookie may be set for all of it.
+
+    Without a public suffix list this catches top-level domains and the usual
+    country-code ones, such as ``co.uk``.
+    """
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return True
+    return len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _SHARED_SECOND_LEVEL
 
 
 def _cookie_pairs(header: str) -> Iterable[tuple[str, str]]:

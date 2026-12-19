@@ -1375,23 +1375,29 @@ def _stop_cleanly_on_terminate() -> Callable[[], None]:
     return restore
 
 
-def _loaded(modules: Sequence[str]) -> dict[str, type[Client]]:
-    """The platforms that ``--load`` adds, by name.
+def _loaded(variable: Sequence[str], options: Sequence[str]) -> dict[str, type[Client]]:
+    """The platforms that :data:`PLATFORMS_VARIABLE` and ``--load`` add, by name.
 
-    Each of ``modules`` is a module, for every client class with a ``name``
-    that it defines or imports from outside socialreaper, or
-    ``module:Class`` for one class. Modules are imported as ``python -m``
-    would, from the current directory or the installed packages.
+    Each module the variable or the options name is a module, for every
+    client class with a ``name`` that it defines or imports from outside
+    socialreaper, or ``module:Class`` for one class. Modules that ``--load``
+    names are imported as ``python -m`` would, from the current directory or
+    the installed packages. The variable's come from the installed packages
+    only: it is set once for every run, wherever that is, and a file in the
+    current directory must not take the place of a module it names.
     """
     found: dict[str, type[Client]] = {}
-    for spec in modules:
+    named = [(spec, PLATFORMS_VARIABLE) for spec in variable]
+    named += [(spec, "--load") for spec in options]
+    for spec, source in named:
+        where = f"{source} {spec}"
         module_name, _, class_name = spec.partition(":")
-        module = _import(module_name, spec)
+        module = _import(module_name, where, here=source == "--load")
         if class_name:
             cls = getattr(module, class_name, None)
             if not (isinstance(cls, type) and issubclass(cls, Client) and cls.name):
                 raise UsageError(
-                    f"--load {spec}: {module_name} has no client class {class_name!r} with a name"
+                    f"{where}: {module_name} has no client class {class_name!r} with a name"
                 )
             classes = [cls]
         else:
@@ -1404,28 +1410,29 @@ def _loaded(modules: Sequence[str]) -> dict[str, type[Client]]:
                 and not value.__module__.startswith(f"{__package__}.")
             ]
             if not classes and module_name.startswith(f"{__package__}."):
-                raise UsageError(f"--load {spec}: the built-in platforms need no --load")
+                raise UsageError(f"{where}: the built-in platforms need no --load")
             if not classes:
-                raise UsageError(f"--load {spec}: {module_name} has no client class with a name")
+                raise UsageError(f"{where}: {module_name} has no client class with a name")
         for cls in classes:
             other = found.setdefault(cls.name, cls)
             if other is not cls:
                 raise UsageError(
-                    f"--load: {other.__module__}.{other.__qualname__} and "
+                    f"{source}: {other.__module__}.{other.__qualname__} and "
                     f"{cls.__module__}.{cls.__qualname__} are both called {cls.name!r}"
                 )
     return found
 
 
-def _import(name: str, spec: str) -> Any:
+def _import(name: str, where: str, *, here: bool) -> Any:
+    """Import a module, also from the current directory if ``here``."""
     directory = os.getcwd()
-    added = directory not in sys.path
+    added = here and directory not in sys.path
     if added:
         sys.path.insert(0, directory)
     try:
         return importlib.import_module(name)
     except ImportError as exc:
-        raise UsageError(f"--load {spec}: cannot import {name}: {exc}") from exc
+        raise UsageError(f"{where}: cannot import {name}: {exc}") from exc
     finally:
         if added:
             sys.path.remove(directory)
@@ -1475,9 +1482,9 @@ def _main(
             from .platforms import all_platforms
 
             platforms = all_platforms()
-        modules = [*os.environ.get(PLATFORMS_VARIABLE, "").replace(",", " ").split(), *early.load]
-        if modules:
-            platforms = {**platforms, **_loaded(modules)}
+        variable = os.environ.get(PLATFORMS_VARIABLE, "").replace(",", " ").split()
+        if variable or early.load:
+            platforms = {**platforms, **_loaded(variable, early.load)}
         words.skip_globals()
         if words.settings.version:
             out.write(f"socialreaper {__version__}\n")

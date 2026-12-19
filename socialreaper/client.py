@@ -179,12 +179,12 @@ class Client:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        sealed = sorted(_SEALED.intersection(vars(cls)))
+        sealed = sorted(name for name in _SEALED if getattr(cls, name) is not vars(Client)[name])
         if sealed:
             raise TypeError(
-                f"{cls.__name__} overrides {', '.join(sealed)}, which keep credentials to the "
-                "hosts allowed to receive them and out of logs; override _credential_hosts "
-                "or the auth instead"
+                f"{cls.__name__} overrides {', '.join(sealed)}, which fetch credentials, keep "
+                "them to the hosts allowed to receive them and keep them out of logs; override "
+                "_credential_hosts or the auth instead"
             )
         if "name" in vars(cls) and not cls.__module__.startswith(f"{__package__}.platforms."):
             _check_name(cls)
@@ -229,6 +229,9 @@ class Client:
         self._spec_source = spec
         self._spec: OpenAPI | None = None
         self._acquiring = False
+        # Counts the times credentials were forgotten or fetched, so that a
+        # refusal of credentials that have since changed renews nothing.
+        self._renewals = 0
         # Replaced in tests so that nothing really waits.
         self._clock: Callable[[], float] = time.monotonic
         self._time: Callable[[], float] = time.time
@@ -638,7 +641,7 @@ class Client:
                 yield from self._pause(wait, "rate limit")
             log.debug("%s: %s", self.name, request.describe())
             error: ApiError | None
-            applied: list[tuple[str, ...]] = []
+            applied: list[int] = []
             try:
                 raw = yield from self._follow(prepared, applied=applied)
             except TransportError as exc:
@@ -669,9 +672,11 @@ class Client:
                 ):
                     refreshed = True
                     # Concurrent requests refused the same credentials renew
-                    # them once: credentials a neighbour fetched since this
-                    # request went out are not the ones the API refused.
-                    if not applied or applied[-1] == self._auth.secrets():
+                    # them once: credentials a neighbour forgot or fetched
+                    # since this request went out are not the ones the API
+                    # refused.
+                    if not applied or applied[-1] == self._renewals:
+                        self._renewals += 1
                         self._auth.invalidate()
                     continue
                 if not recovered and self._recover(error):
@@ -713,7 +718,7 @@ class Client:
         *,
         credentials: bool = True,
         ensure: bool = True,
-        applied: list[tuple[str, ...]] | None = None,
+        applied: list[int] | None = None,
     ) -> Generator[Effect, Any, Response]:
         """Send a prepared request and follow its redirects. Returns the last response.
 
@@ -730,8 +735,8 @@ class Client:
             ``False`` sends the credentials held so far, which is how an
             auth's :meth:`~socialreaper.auth.Auth.acquire` sends requests
             that the session it is starting should go along with.
-        :param applied: Gets the auth's :meth:`~socialreaper.auth.Auth.secrets`
-            as they were each time credentials were added.
+        :param applied: Gets how many times credentials had been forgotten or
+            fetched, each time they were added.
         """
         for _ in range(MAX_REDIRECTS + 1):
             outgoing = request
@@ -748,12 +753,12 @@ class Client:
                         )
                     trusted = True
                     if applied is not None:
-                        applied.append(self._auth.secrets())
+                        applied.append(self._renewals)
                 self.stats.requests += 1
             response: Response = yield Send(outgoing)
             if trusted:
                 self._auth.observe(outgoing, response)
-            following = _redirect(request, response)
+            following = _redirect(request, response, outgoing.url)
             if following is None:
                 return Response(
                     response.status,
@@ -794,6 +799,7 @@ class Client:
                 yield Sleep(0.05, "waiting for credentials")
                 continue
             self._acquiring = True
+            self._renewals += 1
             try:
                 yield from self._auth.acquire(self)
             finally:
@@ -883,9 +889,12 @@ class Client:
         return self._async
 
 
-#: Methods a platform cannot override: together they keep credentials to the
-#: hosts allowed to receive them and out of messages.
-_SEALED = frozenset({"_follow", "_credentials_for", "_without_secrets"})
+#: Methods a platform can neither override nor inherit from a class other than
+#: Client: together they fetch credentials, keep them to the hosts allowed to
+#: receive them and keep them out of messages.
+_SEALED = frozenset(
+    {"_follow", "_credentials_for", "_without_secrets", "_ensure_credentials", "_outgoing"}
+)
 
 
 def _check_name(cls: type[Client]) -> None:
@@ -893,13 +902,18 @@ def _check_name(cls: type[Client]) -> None:
 
     The name picks the environment variables credentials are read from and
     the command line's platform, so taking a built-in name would read that
-    platform's credentials. A subclass of the built-in client may keep it.
+    platform's credentials. Names are compared as the variables spell them,
+    in capitals. A subclass of the built-in client may keep it.
     """
     from .platforms import BUILT_IN
 
-    if cls.name not in BUILT_IN:
+    spelled = cls.name.upper()
+    if spelled not in {name.upper() for name in BUILT_IN}:
         return
-    if any(base is not cls and getattr(base, "name", None) == cls.name for base in cls.__mro__):
+    if any(
+        base is not cls and str(getattr(base, "name", "")).upper() == spelled
+        for base in cls.__mro__
+    ):
         return
     raise TypeError(
         f"{cls.__name__} is called {cls.name!r}, which is the name of a platform socialreaper "
@@ -924,15 +938,17 @@ def _origin(url: SplitResult) -> tuple[str, str | None, int | None]:
     return url.scheme, url.hostname, port or _DEFAULT_PORTS.get(url.scheme)
 
 
-def _redirect(request: Request, response: Response) -> Request | None:
+def _redirect(request: Request, response: Response, sent_to: str) -> Request | None:
     """The request that a redirect asks for next, or ``None`` if ``response`` is not one.
 
-    Headers carry over, without credentials, since ``request`` has none.
+    Headers carry over, without credentials, since ``request`` has none. A
+    relative location is resolved against ``sent_to``, the URL the request
+    went to, which the auth may have changed.
     """
     location = response.headers.get("location", "").strip()
     if response.status not in _REDIRECTS or not location:
         return None
-    url = urljoin(request.url, location)
+    url = urljoin(sent_to, location)
     if (response.status == 303 and request.method != "HEAD") or (
         response.status in (301, 302) and request.method == "POST"
     ):

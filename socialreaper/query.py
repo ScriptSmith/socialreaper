@@ -47,7 +47,6 @@ from .exceptions import (
     SchemaError,
 )
 from .http import (
-    CREDENTIAL_HEADERS,
     CREDENTIAL_PARAMS,
     Call,
     Effect,
@@ -55,6 +54,7 @@ from .http import (
     Response,
     Send,
     Sleep,
+    credential_header,
 )
 from .transport import TransportError
 from .util import check_extra_keywords
@@ -247,8 +247,7 @@ def _saved(request: Request) -> dict[str, Any]:
     headers = data.get("headers")
     if headers:
         data["headers"] = {
-            name: _WITHHELD if name.lower() in CREDENTIAL_HEADERS else value
-            for name, value in headers.items()
+            name: _WITHHELD if credential_header(name) else value for name, value in headers.items()
         }
     return data
 
@@ -268,13 +267,12 @@ def _restored(data: Mapping[str, Any], origin: Request) -> Request:
     if withheld:
         request = request.with_params(**{name: origin.params.get(name) for name in withheld})
     if any(
-        name.lower() in CREDENTIAL_HEADERS and value == _WITHHELD
-        for name, value in request.headers.items()
+        credential_header(name) and value == _WITHHELD for name, value in request.headers.items()
     ):
         given = {name.lower(): value for name, value in origin.headers.items()}
         headers = {}
         for name, value in request.headers.items():
-            if name.lower() in CREDENTIAL_HEADERS and value == _WITHHELD:
+            if credential_header(name) and value == _WITHHELD:
                 value = given.get(name.lower())
                 if value is None:
                     continue
@@ -627,7 +625,7 @@ def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
                     client._sleep(effect.seconds)
                     result = None
                 elif isinstance(effect, Call):
-                    result = effect.function()
+                    result = _call(effect.function)
                 else:
                     result = transport.send(client._outgoing(effect.request))
             except TransportError as exc:
@@ -659,7 +657,7 @@ async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
                     await client._asleep(effect.seconds)
                     result = None
                 elif isinstance(effect, Call):
-                    result = await asyncio.to_thread(effect.function)
+                    result = await asyncio.to_thread(_call, effect.function)
                 else:
                     result = await transport.asend(client._outgoing(effect.request))
             except TransportError as exc:
@@ -674,6 +672,18 @@ async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
         return stop.value
     finally:
         steps.close()
+
+
+def _call(function: Callable[[], R]) -> R:
+    """Run a :class:`Call`'s function, raising RuntimeError where it raises StopIteration.
+
+    A StopIteration cannot be raised into a generator, and on Python 3.11 one
+    raised in a worker thread leaves the task waiting for it waiting forever.
+    """
+    try:
+        return function()
+    except StopIteration as exc:
+        raise RuntimeError("a Call's function raised StopIteration") from exc
 
 
 #: The version of the progress file's format. Files of another version are refused.
