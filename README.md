@@ -14,8 +14,9 @@ Pinterest, Stack Exchange, Threads, Tumblr, Twitch, X, and YouTube.
 from socialreaper import YouTube
 
 youtube = YouTube.from_env()
-for comment in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
-    print(comment["snippet"]["topLevelComment"]["snippet"]["textOriginal"])
+for thread in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
+    comment = thread["snippet"]["topLevelComment"]["snippet"]
+    print(comment["authorDisplayName"], comment["textOriginal"])
 ```
 
 - Start from an account, a post or a search, and chain to what is connected
@@ -68,31 +69,75 @@ twitch = Twitch.from_env()
 
 ## Examples
 
-The biggest streams in the five most watched games on Twitch, saved to CSV:
+The games and categories that match "chess" on Twitch and on Kick, mixed
+into one list with the platform each came from, then saved as JSON and as
+CSV:
 
 ```python
-from socialreaper import Twitch
-from socialreaper.tools import write_csv
+from socialreaper import Kick, Twitch
+from socialreaper.tools import write_csv, write_json
 
 twitch = Twitch.from_env()
-write_csv(twitch.top_games(limit=5).streams(limit=20), "streams.csv")
+kick = Kick.from_env()
+
+categories = [
+    *twitch.search_categories("chess", limit=20).map(lambda game: {"platform": "twitch", **game}),
+    *kick.categories("chess", limit=20).map(lambda category: {"platform": "kick", **category}),
+]
+write_json(categories, "categories.json")
+write_csv(categories, "categories.csv")
 ```
 
-Posts on a Mastodon hashtag and on Bluesky at the same time:
+Comments on a channel's most discussed videos, cut down to four values each:
+
+```python
+from socialreaper import YouTube
+from socialreaper.tools import get, write_csv
+
+youtube = YouTube.from_env()
+videos = youtube.channel("@BBCNews").videos(limit=50)
+discussed = videos.where(lambda video: int(get(video, "statistics.commentCount", 0)) > 500)
+
+comments = (
+    discussed.comments(limit=100)
+    .map(lambda thread: thread["snippet"]["topLevelComment"])
+    .select(
+        "id",
+        video="snippet.videoId",
+        author="snippet.authorDisplayName",
+        text="snippet.textOriginal",
+    )
+)
+write_csv(comments, "comments.csv")
+```
+
+Posts with a hashtag on X, Bluesky, Threads and Mastodon at the same time,
+then one person's posts on each:
 
 ```python
 import asyncio
-from socialreaper import Bluesky, Mastodon
+from socialreaper import Bluesky, Mastodon, Threads, X
 
 
 async def main():
-    mastodon = Mastodon(instance_url="https://mastodon.social")
+    x = X.from_env()
     bluesky = Bluesky()
-    toots, skeets = await asyncio.gather(
-        mastodon.hashtag("python").limit(100).acollect(),
-        bluesky.profile("bsky.app").posts(limit=100).acollect(),
+    threads = Threads.from_env()
+    mastodon = Mastodon(instance_url="https://mastodon.social")
+
+    tagged = await asyncio.gather(
+        x.search("#python", limit=100).acollect(),
+        bluesky.search("#python", limit=100).acollect(),
+        threads.search("python", mode="tag", limit=100).acollect(),
+        mastodon.hashtag("python", limit=100).acollect(),
     )
-    print(len(toots), len(skeets))
+    alice = await asyncio.gather(
+        x.user("alice_example").posts(limit=100).acollect(),
+        bluesky.profile("alice.example.com").posts(limit=100).acollect(),
+        threads.profile("alice_example").threads(limit=100).acollect(),
+        mastodon.account("alice@example.com").statuses(limit=100).acollect(),
+    )
+    print([len(posts) for posts in tagged], [len(posts) for posts in alice])
 
 
 asyncio.run(main())
@@ -128,6 +173,15 @@ for issue in github.call(
 socialreaper twitch user twitchdev videos --limit 20 -o videos.csv
 socialreaper youtube channel @BBCNews videos --limit 200 comments -o comments.jsonl --checkpoint comments.state
 socialreaper --help
+```
+
+`--select` keeps the values you name, as `select()` does in Python. Each is a
+path, which also names the column, or `NAME=PATH`:
+
+```sh
+socialreaper youtube channel @BBCNews videos --limit 50 comments --limit 100 \
+  --select id,video=snippet.videoId,text=snippet.topLevelComment.snippet.textOriginal \
+  -o comments.csv
 ```
 
 ## Development

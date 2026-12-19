@@ -142,6 +142,84 @@ for comment in youtube.search("eclipse", limit=10).comments(limit=20).with_paren
     print(comment["video_id"], comment["id"])
 ```
 
+## Choosing values and items
+
+Some APIs nest the values you want deep inside each item. A YouTube comment
+thread holds the comment, which holds its own `snippet`:
+
+```python
+thread["snippet"]["topLevelComment"]["snippet"]["textOriginal"]
+```
+
+{meth}`~socialreaper.Query.select` cuts each item down to the values you
+name. A path is keys joined by dots. Given by position, a path is also the
+value's name; given as a keyword, the value gets the keyword's name:
+
+```python
+threads = youtube.channel("@BBCNews").videos(limit=10).comments(limit=100)
+comments = threads.select(
+    "id",
+    text="snippet.topLevelComment.snippet.textOriginal",
+    likes="snippet.topLevelComment.snippet.likeCount",
+)
+for comment in comments:
+    print(comment["likes"], comment["text"])
+```
+
+A number in a path is a position in a list, counted from 0, so
+`"snippet.tags.0"` is the first tag. A path that an item does not have gives
+`None`, so every result has the same keys. Keep an id among the values: a
+resumed collection can deliver an item twice, and the id is how to tell.
+
+To read one value in code of your own, {func}`socialreaper.tools.get` takes
+the same paths, and returns `None`, or a default you give, where there is
+nothing:
+
+```python
+from socialreaper.tools import get
+
+get(thread, "snippet.topLevelComment.snippet.textOriginal")
+get(video, "statistics.commentCount", 0)
+```
+
+{meth}`~socialreaper.Query.map` passes each item through a function, for
+anything a path cannot say:
+
+```python
+threads = youtube.channel("@BBCNews").videos(limit=10).comments()
+comments = threads.map(lambda thread: thread["snippet"]["topLevelComment"])
+```
+
+{meth}`~socialreaper.Query.where` keeps the items that a function accepts.
+The steps after it run only for those items, which saves their requests:
+
+```python
+videos = youtube.channel("@BBCNews").videos(limit=50)
+busy = videos.where(lambda video: int(video["statistics"].get("commentCount", 0)) > 100)
+for thread in busy.comments(limit=20):
+    ...
+```
+
+A step's own `limit` counts the items before `where` tests them, and a
+`.limit()` after `where` counts the items it keeps.
+
+The result of each is still a query, which a generator expression around the
+query is not. It works with `async for`, `.limit()` and `.resumable()`, and
+the writers in `socialreaper.tools` add to their file when it continues an
+earlier run (see [](resuming.md)).
+
+- `where` keeps the query's steps. `map` and `select` return a plain
+  {class}`~socialreaper.Query`, because steps such as `.comments()` read
+  items as the API returned them, so those steps go first.
+  `with_parent()` goes before them too, since their results need not keep
+  the key it adds; after them it raises
+  {class}`~socialreaper.ConfigurationError`.
+- The functions given to `map` and `where` run as each item arrives, in
+  `for` and in `async for` alike, so they must be ordinary functions, not
+  `async def`. If one raises, the query stops at that item, and resuming
+  comes back to the same item. Let the function cope with missing data
+  itself, as `select` does.
+
 ## When one parent fails
 
 In a chain, one parent can fail where the rest are fine: a deleted post, a

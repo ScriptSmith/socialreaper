@@ -38,9 +38,25 @@ seen, with blanks where an item lacks one.
 # Only these columns
 write_csv(query, "items.csv", fields=["id", "user.name", "text"])
 
+# Columns with names of your own
+write_csv(query.select("id", author="user.name", text="text"), "items.csv")
+
 # Add rows later
 write_csv(more, "items.csv", append=True)
 ```
+
+Each of `fields` is a path into the item, the same paths that
+{meth}`~socialreaper.Query.select` and {func}`~socialreaper.tools.get` take.
+A path that ends at a list or a dictionary gives one column, which holds it
+as JSON: `fields=["tags"]` gives `["a", "b"]`, where flattening gives the
+columns `tags.0` and `tags.1`. A field that is a key of the item, such as a
+name that `select` gave, is used as it is. A path that no item has leaves its
+column blank, and the writer logs a warning about it, since that is usually a
+typo.
+
+A list that `select` keeps becomes the columns `tags.0`, `tags.1` and so on,
+as in any item. To keep it in one column, give the names as `fields` too:
+`write_csv(selected, "items.csv", fields=["id", "tags"])`.
 
 Appending rows that bring new columns rewrites the file with the earlier
 rows padded.

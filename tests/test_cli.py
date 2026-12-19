@@ -578,6 +578,71 @@ def test_with_parent():
     assert [(c["id"], c["post_id"]) for c in lines(out)] == [("p0c0", "p0"), ("p1c0", "p1")]
 
 
+def test_select():
+    status, out, _ = run("toy", "posts", "--limit", "2", "--select", "id, name=title ,gone=a.b")
+    assert status == 0
+    assert lines(out) == [
+        {"id": "p0", "name": "Post 0", "gone": None},
+        {"id": "p1", "name": "Post 1", "gone": None},
+    ]
+
+
+def test_select_keeps_the_key_that_with_parent_adds():
+    argv = ["toy", "posts", "--limit", "2", "comments", "--limit", "1", "--with-parent", "post_id"]
+    assert lines(run(*argv, "--select", "id")[1]) == [
+        {"id": "p0c0", "post_id": "p0"},
+        {"id": "p1c0", "post_id": "p1"},
+    ]
+    # A value the line names itself keeps the name.
+    assert lines(run(*argv, "--select=id,post_id=id")[1])[0] == {"id": "p0c0", "post_id": "p0c0"}
+    dotted = [
+        "toy",
+        "posts",
+        "--limit",
+        "1",
+        "comments",
+        "--limit",
+        "1",
+        "--with-parent",
+        "post.id",
+    ]
+    assert lines(run(*dotted, "--select", "id")[1]) == [{"id": "p0c0", "post.id": "p0"}]
+
+
+def test_select_into_a_csv_that_continues(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "comments", "-o", "c.csv", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run(*argv, "--select", "id,parent=post")[0] == 1
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv, "--select", "id,parent=post")
+    assert status == 0, err
+    with (tmp_path / "c.csv").open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [row["id"] for row in rows] == ALL_COMMENTS
+    assert {tuple(row) for row in rows} == {("id", "parent")}
+    assert all(row["id"].startswith(row["parent"]) for row in rows)
+
+
+def test_select_gives_csv_one_column_for_each_value_in_order(tmp_path):
+    status, _, err = run(
+        "toy", "posts", "--limit", "2", "--select", "whole=.,title,id,gone=a", "-o", "p.csv"
+    )
+    assert status == 2
+    assert "empty key" in err
+    status, _, err = run(
+        "toy", "posts", "--limit", "2", "--select", "title,id,gone=a", "-o", "p.csv"
+    )
+    assert status == 0, err
+    assert (tmp_path / "p.csv").read_text() == "title,id,gone\nPost 0,p0,\nPost 1,p1,\n"
+
+
+@pytest.mark.parametrize("text", ["", "id,", "=title", "name=", " , ", "id,id", "a=id,a=title"])
+def test_select_refuses_what_it_cannot_read(text):
+    status, out, err = run("toy", "posts", "--select", text)
+    assert (status, out) == (2, "")
+    assert "--select" in err
+
+
 def plain(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text)
 

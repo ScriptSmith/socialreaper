@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -44,7 +45,7 @@ from .exceptions import (
 )
 from .http import CREDENTIAL_PARAMS, Request, Response, Send, Sleep
 from .transport import TransportError
-from .util import check_extra_keywords
+from .util import check_extra_keywords, get
 
 if TYPE_CHECKING:
     import os
@@ -106,7 +107,7 @@ DONE: Final[State] = {"done": True}
 
 # The keys each kind of node puts in its checkpoints.
 _PAGED = frozenset({"request", "index", "count"})
-_NESTED = frozenset({"parent", "child"})
+_NESTED = frozenset({"parent", "child", "key"})
 _CUSTOM = frozenset({"skip"})
 _FIXED = frozenset({"index"})
 _CONCAT = frozenset({"node", "inner"})
@@ -327,6 +328,12 @@ class Nested(Node[U], Generic[T, U]):
 
     When a limit stopped the children of the last parent, the flow returns
     that place, so that a run with a higher limit continues them.
+
+    With ``key``, a checkpoint among a parent's children also holds that
+    parent's key. If the parent that comes next when the flow continues has
+    another key, because the one before was deleted or a
+    :meth:`Query.where` now drops it, its children start from the beginning
+    instead of where the other parent's stopped.
     """
 
     parent: Node[T]
@@ -345,6 +352,8 @@ class Nested(Node[U], Generic[T, U]):
             return None
         resume: State | None = state.get("parent") if state else None
         child_state: State | None = state.get("child") if state else None
+        checked = bool(state) and "key" in state and self.key is not None
+        expected = state.get("key") if state else None
         parents = self.parent.flow(client, resume)
         size = self.batch or 1
         end: _End | None = None
@@ -362,6 +371,9 @@ class Nested(Node[U], Generic[T, U]):
                 after = emit.state
             if not values:
                 break
+            mark = self._mark(values)
+            if checked and child_state is not None and mark != expected:
+                child_state = None
             node = self.child(values if self.batch else values[0])
             children = node.flow(client, child_state)
             child_state = None
@@ -371,13 +383,13 @@ class Nested(Node[U], Generic[T, U]):
                     produced = yield from _next(children)
                     if isinstance(produced, _End):
                         if produced.state is not None:
-                            last = {"parent": resume, "child": produced.state}
+                            last = self._place(resume, produced.state, mark)
                         break
                     value = produced.value
                     if self.parent_key and self.key and not self.batch and isinstance(value, dict):
                         value = cast("U", {**value, self.parent_key: self.key(values[0])})
                     if not _is_done(produced.state):
-                        position: State = {"parent": resume, "child": produced.state}
+                        position = self._place(resume, produced.state, mark)
                     elif _is_done(after):
                         position = DONE
                     else:
@@ -393,6 +405,21 @@ class Nested(Node[U], Generic[T, U]):
         if end is not None and end.state is not None:
             return {"parent": end.state, "child": None}
         return None
+
+    def _mark(self, values: list[T]) -> Any:
+        """The key of a parent, or the keys of a batch, as a checkpoint keeps them."""
+        if self.key is None:
+            return None
+        if self.batch:
+            return [_plain(self.key(value)) for value in values]
+        return _plain(self.key(values[0]))
+
+    def _place(self, resume: State | None, child: State, mark: Any) -> State:
+        """The checkpoint for a place among the children of the parent that ``mark`` names."""
+        place: State = {"parent": resume, "child": child}
+        if self.key is not None:
+            place["key"] = mark
+        return place
 
 
 @dataclass(frozen=True)
@@ -539,10 +566,16 @@ class Limited(Node[T]):
 
 @dataclass(frozen=True)
 class Mapped(Node[U], Generic[T, U]):
-    """Another node's items, each passed through ``fn``."""
+    """Another node's items, each passed through ``fn``.
+
+    ``keeps_keys`` says that ``fn`` returns each item with the keys it had,
+    so that a key added beneath it, as :meth:`Query.with_parent` does,
+    comes through.
+    """
 
     node: Node[T]
     fn: Callable[[T], U]
+    keeps_keys: bool = True
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
         return fn(replace(self, node=self.node.rewrite(fn)))
@@ -709,14 +742,41 @@ def _fingerprint(query: Query[Any]) -> str:
     all is kept, since that can change how the step is fetched and what its
     checkpoints hold. A query built some other way, such as with
     :meth:`Client.paginate`, is known by the requests in its nodes.
+
+    :meth:`Query.map`, :meth:`Query.where` and :meth:`Query.select` are
+    left out, so that the functions and paths given to them can change
+    between runs.
     """
     if query._steps is not None:
         where = [query._client.name, query._client._source()]
         text = json.dumps([*where, query._steps], sort_keys=True, default=str)
     else:
-        text = query._client._source() + re.sub(r" at 0x[0-9a-f]+", "", repr(query._node))
+        node = query._node.rewrite(_without_shaping)
+        text = query._client._source() + re.sub(r" at 0x[0-9a-f]+", "", repr(node))
         text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _without_shaping(node: Node[Any]) -> Node[Any]:
+    """``node`` without a step that changes or drops items, which never touches checkpoints."""
+    return node.node if isinstance(node, (Mapped, Filtered)) else node
+
+
+def _check_function(method: str, fn: Any) -> None:
+    """Refuse ``fn`` for ``method`` unless it is an ordinary function to call on each item.
+
+    :raises ConfigurationError: If it is not callable, or is ``async def``.
+    """
+    if not callable(fn):
+        raise ConfigurationError(f"{method}() takes a function, not {fn!r}")
+    if any(
+        inspect.iscoroutinefunction(candidate) or inspect.isasyncgenfunction(candidate)
+        for candidate in (fn, type(fn).__call__)
+    ):
+        raise ConfigurationError(
+            f"{method}() takes an ordinary function, not an async one: it is called as each "
+            "item arrives"
+        )
 
 
 def _plain(value: Any) -> Any:
@@ -1087,10 +1147,16 @@ class Query(Generic[T]):
         :raises ConfigurationError: If the last step looks up its items for
             many parents in one request, which leaves no way to tell which
             parent an item came from. Such items usually name their parent
-            already.
+            already. Also if it comes after :meth:`map` or :meth:`select`,
+            whose results need not keep the key: call it before them.
         """
 
         def apply(node: Node[Any]) -> Node[Any]:
+            if isinstance(node, Mapped) and not node.keeps_keys:
+                raise ConfigurationError(
+                    "with_parent() cannot follow map() or select(): their results need not "
+                    "keep the key it adds. Call with_parent() before them."
+                )
             if isinstance(node, Nested):
                 if node.batch:
                     raise ConfigurationError(
@@ -1105,6 +1171,125 @@ class Query(Generic[T]):
             return node
 
         return self._copy(apply(self._node))
+
+    def where(self, keep: Callable[[T], bool]) -> Self:
+        """Only the items that ``keep`` returns true for.
+
+        The query keeps its type, so the steps that follow from its items
+        still work, and run only for the items kept. Testing videos before
+        asking for their comments saves the requests for the rest::
+
+            videos = youtube.channel("@BBCNews").videos(limit=50)
+            busy = videos.where(lambda video: int(video["statistics"].get("commentCount", 0)) > 100)
+            for thread in busy.comments(limit=20):
+                ...
+
+        A step's own ``limit`` counts the items before they are tested, and
+        a :meth:`limit` after ``where`` counts the items kept. ``keep`` is
+        called as each item arrives, in ``for`` and in ``async for`` alike,
+        so it must be an ordinary function, not ``async def``. If it raises,
+        see :meth:`map`.
+
+        :raises ConfigurationError: If ``keep`` is not a function, or is an
+            ``async def`` function. When iterated, if it returns something to
+            await.
+        """
+        _check_function("where", keep)
+
+        def kept(item: T) -> bool:
+            result = keep(item)
+            if inspect.isawaitable(result):
+                if inspect.iscoroutine(result):
+                    result.close()
+                raise ConfigurationError(
+                    "where() got something to await from its function, which is never true "
+                    "or false; give it an ordinary function"
+                )
+            return bool(result)
+
+        return self._copy(Filtered(self._node, kept))
+
+    def map(self, fn: Callable[[T], U]) -> Query[U]:
+        """Each item passed through ``fn``.
+
+        Unlike a generator expression over the query, the result is still a
+        query: it works with ``for`` and ``async for``, with :meth:`limit`
+        and :meth:`resumable`, and with the writers in
+        :mod:`socialreaper.tools`, which add to their file when a resumable
+        query continues::
+
+            threads = youtube.channel("@BBCNews").videos(limit=10).comments()
+            comments = threads.map(lambda thread: thread["snippet"]["topLevelComment"])
+            write_jsonl(comments.resumable("comments.progress"), "comments.jsonl")
+
+        The result is a plain :class:`Query`, because the steps that follow
+        from items, such as ``.comments()``, read them as the API returned
+        them. Put those steps, and :meth:`with_parent`, before ``map``.
+
+        ``fn`` is called as each item arrives, so it must be an ordinary
+        function, not ``async def``. If it raises, the query stops with its
+        error at that item, and retrying or resuming comes back to the same
+        item, so ``fn`` should cope with missing data itself, as
+        :meth:`select` does.
+
+        :raises ConfigurationError: If ``fn`` is not a function, or is an
+            ``async def`` function.
+        """
+        _check_function("map", fn)
+        query: Query[U] = Query(self._client, Mapped(self._node, fn, keeps_keys=False))
+        query._start = self._start
+        query._progress = self._progress
+        query._steps = self._steps
+        return query
+
+    def select(self, /, *paths: str, **named: str | tuple[str | int, ...]) -> Query[Item]:
+        """Each item cut down to the values at ``paths``, one key for each.
+
+        A path is keys joined by dots, as :func:`socialreaper.tools.get`
+        takes it. A path given by position keeps the path as its name, and a
+        keyword gives its value a name of its own::
+
+            threads = youtube.channel("@BBCNews").videos(limit=10).comments()
+            comments = threads.select(
+                "id",
+                "snippet.videoId",
+                text="snippet.topLevelComment.snippet.textOriginal",
+                likes="snippet.topLevelComment.snippet.likeCount",
+            )
+            # {"id": "Ugz...", "snippet.videoId": "...", "text": "...", "likes": 3}
+
+        Keep an id among them: a resumed collection can deliver an item a
+        second time, and the id is how to tell. A path that an item does not
+        have gives ``None``, so every result has the same keys and a
+        collection never stops at an item that lacks one. A keyword's path
+        can be a tuple of keys, for a key with a dot in it. The result is a
+        plain :class:`Query`, as with :meth:`map`.
+
+        :raises ConfigurationError: If no path is given, a path has an empty
+            key, or two values would have the same name.
+        """
+        if not paths and not named:
+            raise ConfigurationError("select() needs at least one path")
+        for path in paths:
+            if not isinstance(path, str):
+                raise ConfigurationError(
+                    f"select() takes paths by position as strings, not {path!r}; give a tuple "
+                    "of keys as a keyword, which names it"
+                )
+        chosen: dict[str, str | tuple[str | int, ...]] = {}
+        for name, path in [*((path, path) for path in paths), *named.items()]:
+            if not isinstance(path, (str, tuple)):
+                raise ConfigurationError(f"select() takes a path as a string, not {path!r}")
+            if isinstance(path, str) and "" in path.split("."):
+                raise ConfigurationError(f"select() got a path with an empty key: {path!r}")
+            if name in chosen:
+                raise ConfigurationError(f"select() would give two values the name {name!r}")
+            chosen[name] = path
+
+        def pick(item: T) -> Item:
+            return {name: get(item, path) for name, path in chosen.items()}
+
+        return self.map(pick)
 
     def _copy(self, node: Node[Any]) -> Self:
         """This query with another node, keeping whatever else it holds."""

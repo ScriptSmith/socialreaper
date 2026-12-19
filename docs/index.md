@@ -9,8 +9,9 @@ official APIs, for research, archiving and analysis.
 from socialreaper import YouTube
 
 youtube = YouTube.from_env()
-for comment in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
-    print(comment["snippet"]["topLevelComment"]["snippet"]["textOriginal"])
+for thread in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
+    comment = thread["snippet"]["topLevelComment"]["snippet"]
+    print(comment["authorDisplayName"], comment["textOriginal"])
 ```
 
 - **One way of working across platforms.** Start from an account, a post or

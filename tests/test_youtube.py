@@ -806,7 +806,10 @@ def test_replies_resume_when_a_thread_gains_or_loses_replies():
         return [request.url.rsplit("/", 1)[-1] for request in transport.requests]
 
     # Held replies, then held again: the rest of them, without a request for replies.
-    assert stop_after(2) == (["t1.r0", "t1.r1"], {"parent": None, "child": {"index": 2}})
+    assert stop_after(2) == (
+        ["t1.r0", "t1.r1"],
+        {"parent": None, "child": {"index": 2}, "key": "t1"},
+    )
     transport.requests.clear()
     assert [reply["id"] for reply in query.resume({"parent": None, "child": {"index": 2}})] == [
         "t1.r2",

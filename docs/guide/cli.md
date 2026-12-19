@@ -85,12 +85,28 @@ time left. It needs the `cli` extra; `--progress never` turns it off.
 | `--append` | Add to the file instead of replacing it. |
 | `--flatten` | Flatten nested items into one level. CSV is always flat. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
+| `--select PATHS` | Keep only these values of each item: paths separated by commas, each `PATH` or `NAME=PATH`. |
 | `--total N` | Stop after N items in total, whatever the steps' own limits. |
 | `--pretty WHEN` | Indent JSON: `auto` (on a terminal), `always` or `never`. |
 | `--color WHEN` | Colour JSON: `auto` (on a terminal), `always` or `never`. |
 | `--progress WHEN` | Show progress: `auto` (on a terminal, when the items go elsewhere), `always` or `never`. |
 
 These options can go anywhere on the line.
+
+`--select` keeps only some values of each item, which suits CSV. Each entry
+is a path, keys joined by dots, which also names the value, or `NAME=PATH`
+to name it yourself:
+
+```sh
+socialreaper youtube channel @BBCNews videos --limit 10 comments \
+  --select id,video=snippet.videoId,text=snippet.topLevelComment.snippet.textOriginal \
+  -o comments.csv
+```
+
+A path that an item does not have gives `null`, or an empty cell in CSV.
+In CSV each value has one column, in the order given, and a list or an
+object goes into its cell as JSON. With `--with-parent`, the key it adds is
+kept as well. [](queries.md) has more on paths.
 
 ## Long collections
 

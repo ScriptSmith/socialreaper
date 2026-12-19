@@ -1,8 +1,8 @@
 """Helpers for saving what a query returns.
 
-Items come back from the APIs as nested JSON objects. :func:`flatten` turns
-one into a single-level dictionary, and the writers save a stream of them as
-CSV, JSON Lines or JSON::
+Items come back from the APIs as nested JSON objects. :func:`get` reads one
+value out of one, :func:`flatten` turns one into a single-level dictionary,
+and the writers save a stream of them as CSV, JSON Lines or JSON::
 
     from socialreaper.tools import write_csv
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 import tempfile
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -25,6 +26,7 @@ from typing import IO, TYPE_CHECKING, Any
 import httpx
 
 from .query import AsyncQueryIterator, Query, QueryIterator
+from .util import get
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -35,12 +37,17 @@ __all__ = [
     "JsonlWriter",
     "download",
     "flatten",
+    "get",
     "write_csv",
     "write_json",
     "write_jsonl",
 ]
 
 StrPath = str | os.PathLike[str]
+
+log = logging.getLogger("socialreaper")
+
+_MISSING = object()
 
 
 def flatten(
@@ -126,7 +133,9 @@ class CsvWriter:
     file keeps memory use flat however many items there are.
 
     Text that ``encoding`` cannot hold, such as half of an emoji that an API
-    cut off, is written as a backslash escape like ``\\ud83d``.
+    cut off, is written as a backslash escape like ``\\ud83d``. A value that
+    is a list or a dictionary, which happens with ``fields`` or without
+    ``flat``, goes into its cell as JSON.
 
     A :meth:`~socialreaper.Query.resumable` query saves its progress as the
     loop goes, while the rows are still in the temporary file. If the
@@ -142,11 +151,16 @@ class CsvWriter:
     :func:`write_csv` does this by itself.
 
     :param path: The file to write.
-    :param fields: The columns, in order. Other keys are left out.
+    :param fields: The columns, in order, each a key of the item or a path
+        into it as :func:`get` takes it, with ``separator`` between keys:
+        ``["id", "snippet.title", "snippet.tags"]``. Other keys are left out.
+        A path that no item written had is logged as a warning when the
+        writer closes.
     :param append: Add to an existing file instead of replacing it. If the new
         rows bring new columns, the file is rewritten with the old rows padded.
-    :param flat: Flatten nested items with :func:`flatten` first.
-    :param separator: The separator :func:`flatten` uses.
+    :param flat: Without ``fields``, flatten nested items with :func:`flatten` first.
+    :param separator: The separator :func:`flatten` uses, and that ``fields``
+        has between keys.
     :param headers: Write the header row.
     :param encoding: Text encoding of the file.
     :param progress: The iterator of a resumable query whose items are
@@ -169,6 +183,7 @@ class CsvWriter:
         self.path = Path(path)
         self.count = 0
         self._fixed = list(fields) if fields is not None else None
+        self._found: set[str] = set()
         self._seen: dict[str, None] = {}
         self._append = append
         self._flat = flat
@@ -184,7 +199,18 @@ class CsvWriter:
         """Add one row."""
         if self._spool is None:
             raise ValueError("the writer is closed")
-        row = flatten(item, separator=self._separator) if self._flat else dict(item)
+        if self._fixed is not None:
+            row: dict[str, Any] = {}
+            for field in self._fixed:
+                value = get(item, field, _MISSING, separator=self._separator)
+                if value is not _MISSING:
+                    row[field] = value
+                    self._found.add(field)
+        elif self._flat:
+            row = flatten(item, separator=self._separator)
+        else:
+            row = dict(item)
+        row = {key: _cell(value) for key, value in row.items()}
         self._seen.update(dict.fromkeys(row))
         _write_json_line(self._spool, row, default=str)
         self.count += 1
@@ -198,6 +224,12 @@ class CsvWriter:
             self._finish(spool)
         finally:
             spool.close()
+        if self.count:
+            for field in dict.fromkeys(self._fixed or ()):
+                if field not in self._found:
+                    log.warning(
+                        "%s: no item written had anything at %s; check the path", self.path, field
+                    )
         if self._held is not None:
             self._held._save()
 
@@ -345,6 +377,13 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
         if held is not None:
             held._save()
     return len(data)
+
+
+def _cell(value: Any) -> Any:
+    """``value`` as a CSV cell holds it: lists and dictionaries as JSON."""
+    if isinstance(value, (Mapping, list, tuple)):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return value
 
 
 def _write_json_line(file: IO[str], item: Any, **options: Any) -> None:

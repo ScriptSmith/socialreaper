@@ -77,6 +77,12 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
         "Add the id of the item each result came from under KEY, such as repo_id.",
     ),
     (
+        ("--select",),
+        "PATHS",
+        "Keep only these values of each item, such as id,text=snippet.title: each is PATH "
+        "or NAME=PATH.",
+    ),
+    (
         ("--pretty",),
         "WHEN",
         "Indent JSON output: auto (when writing to a terminal), always or never.",
@@ -135,6 +141,7 @@ class _Settings:
     skip_errors: bool = False
     flatten: bool = False
     with_parent: str | None = None
+    select: str | None = None
     pretty: str = "auto"
     color: str = "auto"
     progress: str = "auto"
@@ -210,6 +217,8 @@ class _Words:
             raise UsageError(f"--format is one of {', '.join(FORMATS)}, not {text!r}")
         if field in ("pretty", "color", "progress") and text not in WHEN:
             raise UsageError(f"{name} is one of {', '.join(WHEN)}, not {text!r}")
+        if field == "select":
+            _selection(text)
         return True
 
     def skip_globals(self) -> None:
@@ -705,7 +714,9 @@ def _format(settings: _Settings) -> str:
     return suffix if suffix in FORMATS else "jsonl"
 
 
-def _writer(settings: _Settings, append: bool, stdout: IO[str]) -> Any:
+def _writer(
+    settings: _Settings, append: bool, stdout: IO[str], fields: list[str] | None = None
+) -> Any:
     output, fmt = settings.output, _format(settings)
     if output is None:
         if fmt == "csv":
@@ -713,7 +724,7 @@ def _writer(settings: _Settings, append: bool, stdout: IO[str]) -> Any:
         indent, color = _style(settings, stdout)
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
-        return CsvWriter(output, append=append)
+        return CsvWriter(output, append=append, fields=fields)
     if fmt == "json":
         if append:
             raise UsageError("a JSON array cannot be added to; use jsonl or csv")
@@ -1025,6 +1036,24 @@ class _Pending:
         return wrote
 
 
+def _selection(text: str) -> dict[str, str]:
+    """The paths that ``--select`` names, by the name each value gets."""
+    chosen: dict[str, str] = {}
+    for part in text.split(","):
+        name, separator, path = (piece.strip() for piece in part.partition("="))
+        if not separator:
+            path = name
+        if not name or not path:
+            raise UsageError(
+                f"--select takes paths separated by commas, each one PATH or NAME=PATH, "
+                f"not {text!r}"
+            )
+        if name in chosen:
+            raise UsageError(f"--select gives two values the name {name!r}")
+        chosen[name] = path
+    return chosen
+
+
 def _reaches(checkpoint: State | None, total: int | None) -> bool:
     """Whether the checkpoint of a whole run counts as many items as ``--total`` allows."""
     count = checkpoint.get("count") if isinstance(checkpoint, dict) else None
@@ -1049,6 +1078,15 @@ def _run(
         query = query.with_parent(settings.with_parent)
     if settings.skip_errors:
         query = query.skip_errors()
+    columns: list[str] | None = None
+    if settings.select:
+        chosen: dict[str, str | tuple[str, ...]] = dict(_selection(settings.select))
+        # --with-parent asked for the key, wherever it is on the line.
+        if settings.with_parent:
+            chosen.setdefault(settings.with_parent, (settings.with_parent,))
+        query = query.select(**chosen)
+        # One column for each value, a list or an object included, in the order given.
+        columns = list(chosen)
     # A limit node with or without --total, so that a checkpoint has the same
     # shape either way and --total can change between runs.
     query = query._copy(Limited(query._node, settings.total))
@@ -1075,7 +1113,7 @@ def _run(
             return 0
         query = query.resume(resumed)
         stderr.write(f"continuing from {checkpoint_path}\n")
-    writer = _writer(settings, settings.append or resumed is not None, stdout)
+    writer = _writer(settings, settings.append or resumed is not None, stdout, columns)
     iterator = iter(query)
     # CSV rows reach the file only when the writer closes, so saving progress
     # before then could get ahead of the file.
