@@ -1,6 +1,6 @@
 [project]
 name = "socialreaper"
-version = "2.0.0a1"
+version = "2.0.0b1"
 description = "Collect public data from social media platforms through their official APIs"
 readme = "README.md"
 license = "MIT"
@@ -33,7 +33,7 @@ keywords = [
     "youtube",
 ]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",

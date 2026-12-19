@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 (unreleased)
+## 2.0.0b1 (2026-12-19)
 
 A rewrite for the APIs as they are today. See the
 [migration guide](https://socialreaper.readthedocs.io/en/latest/migrating.html)
@@ -97,4 +97,4 @@ for how to update 1.x code.
 
 ## 1.0.3 and earlier
 
-See the [GitHub releases](https://github.com/ScriptSmith/socialreaper/releases).
+See the [release history on PyPI](https://pypi.org/project/socialreaper/#history).
