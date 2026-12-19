@@ -39,7 +39,7 @@ from ..exceptions import (
     QuotaExceededError,
     RateLimitError,
 )
-from ..http import Request, Response, Send, Sleep
+from ..http import Effect, Request, Response, Send
 from ..openapi import OpenAPI, Operation
 from ..query import (
     DONE,
@@ -155,7 +155,7 @@ class _Session(Auth):
     def ready(self, now: float) -> bool:
         return self._access is not None
 
-    def acquire(self, client: Client) -> Generator[Send | Sleep, Any, None]:
+    def acquire(self, client: Client) -> Generator[Effect, Any, None]:
         if self._refresh:
             # Renewing takes the refresh token where other calls take the access token.
             headers = {"Authorization": f"Bearer {self._refresh}"}
@@ -795,7 +795,7 @@ class Bluesky(Client):
         request = Request("GET", method, {"limit": self._page_size(limit, PAGE), **params})
         return Paged(request, self._items(key), limit)
 
-    def _did(self, actor: str) -> Generator[Send | Sleep, Any, str]:
+    def _did(self, actor: str) -> Generator[Effect, Any, str]:
         """The DID of a handle, asked for once and then remembered."""
         if actor.startswith("did:"):
             return actor

@@ -16,6 +16,30 @@ The platform clients are documented on their own pages under
    :no-show-inheritance:
 ```
 
+The hooks a platform overrides, for platforms of your own
+([](guide/own-platforms.md)):
+
+```{eval-rst}
+.. automethod:: socialreaper.Client._page
+.. automethod:: socialreaper.Client._error
+.. automethod:: socialreaper.Client._recover
+.. automethod:: socialreaper.Client._rate_limit
+.. automethod:: socialreaper.Client._bucket
+.. automethod:: socialreaper.Client._prepare
+.. automethod:: socialreaper.Client._credential_hosts
+.. automethod:: socialreaper.Client._new_transport
+.. automethod:: socialreaper.Client._new_async_transport
+.. automethod:: socialreaper.Client._follow
+```
+
+## Credentials
+
+```{eval-rst}
+.. automodule:: socialreaper.auth
+   :members: Auth, CookieAuth, NoAuth, HeaderAuth, BearerAuth, QueryAuth, ClientCredentialsAuth
+   :member-order: bysource
+```
+
 ## Queries
 
 ```{eval-rst}
@@ -27,6 +51,21 @@ The platform clients are documented on their own pages under
 
 .. autoclass:: socialreaper.AsyncQueryIterator
    :members: checkpoint, save_progress, aclose
+```
+
+Steps that queries are made of, for platforms of your own:
+
+```{eval-rst}
+.. autoclass:: socialreaper.query.Node
+   :members: flow
+.. autoclass:: socialreaper.query.Paged
+.. autoclass:: socialreaper.query.Page
+.. autoclass:: socialreaper.query.Fixed
+.. autoclass:: socialreaper.query.Custom
+.. autoclass:: socialreaper.query.Emit
+.. autodata:: socialreaper.query.DONE
+.. autodata:: socialreaper.query.State
+.. autodata:: socialreaper.query.Flow
 ```
 
 ## Retries
@@ -72,7 +111,22 @@ The platform clients are documented on their own pages under
    :members: get, from_url, with_params, with_headers, describe
 
 .. autoclass:: socialreaper.Response
-   :members: ok, text, json
+   :members: ok, text, json, json_or_none, need
+
+.. autoclass:: socialreaper.http.Headers
+   :members: get_all, without
+
+.. autoclass:: socialreaper.http.Send
+
+.. autoclass:: socialreaper.http.Sleep
+
+.. autoclass:: socialreaper.http.Call
+
+.. autodata:: socialreaper.http.Effect
+
+.. automodule:: socialreaper.transport
+   :members: Transport, AsyncTransport, TransportError
+   :member-order: bysource
 
 .. automodule:: socialreaper.testing
    :members: MockTransport, json_response, instant, Cassette, RecordingTransport, ReplayTransport, Scrubber, Anonymiser, Rule

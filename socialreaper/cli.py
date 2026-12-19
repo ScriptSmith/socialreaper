@@ -14,6 +14,7 @@ whatever the Python API has, the command has too.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import inspect
 import json
@@ -54,6 +55,10 @@ _FALSE = ("false", "no", "0")
 USAGE = "usage: socialreaper [options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
 
 #: Options that apply to the whole run. They may appear anywhere on the line.
+#: Modules whose platforms every run adds, as ``--load`` does. Read from the
+#: environment only, never from a ``.env`` file: loading a module runs its code.
+PLATFORMS_VARIABLE = "SOCIALREAPER_PLATFORMS"
+
 #: Each is (names, value placeholder or None for a flag, help).
 OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
     (("-o", "--output"), "FILE", "Write to FILE instead of standard output."),
@@ -93,6 +98,12 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
         "always or never. Needs the cli extra.",
     ),
     (("--env-file",), "FILE", "Read credentials from FILE instead of ./.env"),
+    (
+        ("--load",),
+        "MODULE",
+        "Add the platforms that MODULE defines, or only MODULE:CLASS. Repeatable; "
+        f"{PLATFORMS_VARIABLE} names modules to load on every run.",
+    ),
     (
         ("--max-wait",),
         "SECONDS",
@@ -141,6 +152,7 @@ class _Settings:
     env_file: str | None = None
     max_wait: float | None = None
     page_size: int | None = None
+    load: tuple[str, ...] = ()
     verbose: int = 0
     version: bool = False
 
@@ -195,6 +207,9 @@ class _Words:
             )
             return True
         text = inline if separator else self.value(name)
+        if field == "load":
+            self.settings.load = (*self.settings.load, text)
+            return True
         value: Any = text
         try:
             if field in ("total", "page_size"):
@@ -1360,6 +1375,62 @@ def _stop_cleanly_on_terminate() -> Callable[[], None]:
     return restore
 
 
+def _loaded(modules: Sequence[str]) -> dict[str, type[Client]]:
+    """The platforms that ``--load`` adds, by name.
+
+    Each of ``modules`` is a module, for every client class with a ``name``
+    that it defines or imports from outside socialreaper, or
+    ``module:Class`` for one class. Modules are imported as ``python -m``
+    would, from the current directory or the installed packages.
+    """
+    found: dict[str, type[Client]] = {}
+    for spec in modules:
+        module_name, _, class_name = spec.partition(":")
+        module = _import(module_name, spec)
+        if class_name:
+            cls = getattr(module, class_name, None)
+            if not (isinstance(cls, type) and issubclass(cls, Client) and cls.name):
+                raise UsageError(
+                    f"--load {spec}: {module_name} has no client class {class_name!r} with a name"
+                )
+            classes = [cls]
+        else:
+            classes = [
+                value
+                for value in vars(module).values()
+                if isinstance(value, type)
+                and issubclass(value, Client)
+                and value.name
+                and not value.__module__.startswith(f"{__package__}.")
+            ]
+            if not classes and module_name.startswith(f"{__package__}."):
+                raise UsageError(f"--load {spec}: the built-in platforms need no --load")
+            if not classes:
+                raise UsageError(f"--load {spec}: {module_name} has no client class with a name")
+        for cls in classes:
+            other = found.setdefault(cls.name, cls)
+            if other is not cls:
+                raise UsageError(
+                    f"--load: {other.__module__}.{other.__qualname__} and "
+                    f"{cls.__module__}.{cls.__qualname__} are both called {cls.name!r}"
+                )
+    return found
+
+
+def _import(name: str, spec: str) -> Any:
+    directory = os.getcwd()
+    added = directory not in sys.path
+    if added:
+        sys.path.insert(0, directory)
+    try:
+        return importlib.import_module(name)
+    except ImportError as exc:
+        raise UsageError(f"--load {spec}: cannot import {name}: {exc}") from exc
+    finally:
+        if added:
+            sys.path.remove(directory)
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -1371,6 +1442,7 @@ def main(
 
     :param argv: The arguments, without the program name. Defaults to ``sys.argv``.
     :param platforms: Use these client classes instead of the installed platforms.
+        ``--load`` and :data:`PLATFORMS_VARIABLE` add to them.
     :param stdout: Where results and help go. Defaults to ``sys.stdout``.
     :param stderr: Where messages go. Defaults to ``sys.stderr``.
     """
@@ -1398,10 +1470,14 @@ def _main(
     handler: logging.StreamHandler[Any] | None = None
     log = logging.getLogger("socialreaper")
     try:
+        early, wants_help = _prescan(command)
         if platforms is None:
             from .platforms import all_platforms
 
             platforms = all_platforms()
+        modules = [*os.environ.get(PLATFORMS_VARIABLE, "").replace(",", " ").split(), *early.load]
+        if modules:
+            platforms = {**platforms, **_loaded(modules)}
         words.skip_globals()
         if words.settings.version:
             out.write(f"socialreaper {__version__}\n")
@@ -1417,7 +1493,6 @@ def _main(
         cls = platforms.get(name.lower())
         if cls is None:
             raise UsageError(f"no platform called {name!r}; choose from: {', '.join(platforms)}")
-        early, wants_help = _prescan(command)
         if wants_help:
             # Help reads the line without calling anything, so it needs no credentials.
             _build(_make_client(cls, words, dry=True), words, out, dry=True)

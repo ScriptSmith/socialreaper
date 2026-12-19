@@ -5,7 +5,29 @@ A transport turns a :class:`~socialreaper.http.Request` into a
 protocols use different method names (``send`` and ``asend``) so that one
 object can implement both, as the test transports do.
 
-This is the only module that imports the HTTP library.
+This is the only module that imports the HTTP library. A platform that
+sends requests some other way, such as with another HTTP library, overrides
+:meth:`Client._new_transport <socialreaper.Client._new_transport>` and
+:meth:`Client._new_async_transport <socialreaper.Client._new_async_transport>`.
+Whatever it uses, a transport:
+
+* sends the request as given, with its method, URL, parameters, headers and
+  body, and adds no credentials or cookies of its own;
+* does not follow redirects, but returns them, so that the client can decide
+  at each step whether credentials go along;
+* does not keep cookies that responses set: the client's auth sees them;
+* keeps each value of a repeated header, such as ``Set-Cookie``, as a pair
+  of its own in the response's headers;
+* does not retry, and raises :class:`TransportError` when no response
+  arrives, saying whether sending again could work.
+
+A transport that keeps a session of its own, such as one that sends requests
+from a browser, cannot do all of this: the browser holds cookies and may
+follow redirects itself. The credentials it holds never pass through the
+client, which can then neither keep them to the credential hosts nor hide
+them. Such a transport must send its session only to the hosts it belongs
+to, and its client's auth should add nothing that may not go wherever the
+transport sends a request.
 """
 
 from __future__ import annotations

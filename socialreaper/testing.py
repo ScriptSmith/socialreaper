@@ -55,19 +55,26 @@ Handler = Callable[[Request], "Response | TransportError"]
 def json_response(
     data: Any = None,
     status: int = 200,
-    headers: Mapping[str, str] | None = None,
+    headers: Mapping[str, str] | Iterable[tuple[str, str]] | None = None,
     *,
     text: str | None = None,
 ) -> Response:
-    """Build a response for a mock, from JSON data or from raw text."""
+    """Build a response for a mock, from JSON data or from raw text.
+
+    :param headers: A mapping, or pairs for a header that appears more than
+        once, such as ``[("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")]``.
+    """
     if text is not None:
         content = text.encode()
         content_type = "text/plain"
     else:
         content = json.dumps(data).encode()
         content_type = "application/json"
-    merged = {"content-type": content_type, **(headers or {})}
-    return Response(status, Headers(merged), content, Request("GET", "mock://"))
+    given = Headers(headers or {})
+    pairs = [(name, value) for name in given for value in given.get_all(name)]
+    if "content-type" not in given:
+        pairs.insert(0, ("content-type", content_type))
+    return Response(status, Headers(pairs), content, Request("GET", "mock://"))
 
 
 class MockTransport:

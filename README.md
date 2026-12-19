@@ -26,6 +26,8 @@ for comment in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
 - Any endpoint is reachable by path, by OpenAPI operation id, or with
   GraphQL, with the same paging and retries.
 - A command line that mirrors the Python API.
+- Platforms it does not include can be written in your own code, with the
+  same queries, checkpoints and command line.
 
 See the [documentation](https://socialreaper.readthedocs.io), the
 [guide to migrating from 1.x](https://socialreaper.readthedocs.io/en/latest/migrating.html)

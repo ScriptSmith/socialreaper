@@ -7,7 +7,27 @@ import pkgutil
 
 from ..client import Client
 
-__all__ = ["all_platforms"]
+__all__ = ["BUILT_IN", "all_platforms"]
+
+#: The names of the platforms in this package. Platforms of other packages
+#: cannot take them.
+BUILT_IN = frozenset(
+    {
+        "bluesky",
+        "facebook",
+        "github",
+        "hackernews",
+        "kick",
+        "mastodon",
+        "pinterest",
+        "stackexchange",
+        "threads",
+        "tumblr",
+        "twitch",
+        "x",
+        "youtube",
+    }
+)
 
 
 def all_platforms() -> dict[str, type[Client]]:

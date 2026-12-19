@@ -1,0 +1,744 @@
+"""The extension points for platforms that socialreaper does not include."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import logging
+import sys
+from dataclasses import dataclass
+
+import pytest
+
+from socialreaper import (
+    BlockedError,
+    Client,
+    ConfigurationError,
+    Query,
+    Request,
+    ResponseError,
+    SchemaError,
+    YouTube,
+)
+from socialreaper.auth import CookieAuth
+from socialreaper.cli import main
+from socialreaper.http import Call, Headers, Response
+from socialreaper.platforms import BUILT_IN, all_platforms
+from socialreaper.query import DONE, Custom, Emit, Fixed, Flow, Item, Node, Paged, State
+from socialreaper.testing import MockTransport, instant, json_response
+from socialreaper.transport import TransportError
+
+from .session_toy import Session, SessionServer, SessionToy, StaleOperation, Users
+from .toy import Toy, ToyServer
+
+
+def session_toy(server: SessionServer | None = None, **options) -> tuple[SessionToy, SessionServer]:
+    server = server or SessionServer()
+    client = SessionToy(transport=MockTransport(server), **options)
+    instant(client)
+    return client, server
+
+
+def sent_to(server: SessionServer, prefix: str) -> list[Request]:
+    return [request for request in server.requests if request.url.startswith(prefix)]
+
+
+# -- sessions ----------------------------------------------------------------
+
+
+def test_the_auth_starts_its_session_through_a_redirect_and_keeps_its_cookies(collect):
+    client, server = session_toy()
+    posts = collect(client.users("u1").posts())
+    assert [post["id"] for post in posts] == [f"u1-{n}" for n in range(5)]
+    assert client._auth.starts == 1
+    home = sent_to(server, "https://app.test/home")
+    # The cookie set by the first step of the redirect went along to the second.
+    assert home[0].headers["Cookie"] == "seen=1"
+    calls = sent_to(server, "https://api.app.test/")
+    assert len(calls) == 3
+    # The home page removed seen, and theme was set for app.test alone.
+    assert calls[0].headers["Cookie"] == "sid=session-0001; csrf=csrf-0000"
+    assert calls[0].url == "https://api.app.test/graphql/aaa111/UserPosts"
+
+
+def test_a_cookie_set_for_one_host_goes_back_only_to_that_host():
+    auth = CookieAuth()
+    sent = Request.get("https://app.test/home")
+    auth.observe(
+        sent,
+        json_response(
+            headers=[("Set-Cookie", "sid=abcd"), ("Set-Cookie", "csrf=wxyz; Domain=.app.test")]
+        ),
+    )
+    assert auth.apply(Request.get("https://app.test/x")).headers["Cookie"] == "sid=abcd; csrf=wxyz"
+    assert auth.apply(Request.get("https://api.app.test/x")).headers["Cookie"] == "csrf=wxyz"
+    assert "Cookie" not in auth.apply(Request.get("https://other.test/x")).headers
+
+
+def test_a_host_cannot_set_a_cookie_for_another_site():
+    auth = CookieAuth()
+    auth.observe(
+        Request.get("https://api.app.test/x"),
+        json_response(headers=[("Set-Cookie", "sid=abcd; Domain=other.test")]),
+    )
+    assert "sid" not in auth
+
+
+def test_a_cookie_can_be_removed_by_the_service():
+    auth = CookieAuth("keep=1111; drop=2222")
+    sent = Request.get("https://app.test/")
+    auth.observe(
+        sent, json_response(headers=[("Set-Cookie", f"{name}=x; Max-Age=0") for name in ("drop",)])
+    )
+    auth.observe(
+        sent,
+        json_response(headers=[("Set-Cookie", "gone=3333; Expires=Thu, 01 Jan 1970 00:00:00 GMT")]),
+    )
+    assert "drop" not in auth
+    assert "gone" not in auth
+    assert auth["keep"] == "1111"
+
+
+def test_cookies_go_only_to_the_credential_hosts(fetch):
+    client, server = session_toy()
+    server_answer = server.__call__
+
+    def answer(request):
+        if request.url.startswith("https://elsewhere.test/"):
+            return json_response(
+                {"ok": True}, headers=[("Set-Cookie", "evil=1234; Domain=app.test")]
+            )
+        return server_answer(request)
+
+    client._transport._handler = answer
+    fetch(client, "https://elsewhere.test/data")
+    elsewhere = client._transport.requests[-1]
+    assert "Cookie" not in elsewhere.headers
+    assert "x-csrf-token" not in elsewhere.headers
+    # A host that may not receive cookies cannot set them either.
+    assert "evil" not in client._auth
+
+
+def test_a_cookie_the_service_replaces_is_used_from_then_on_and_stays_secret(collect):
+    server = SessionServer(posts=9, page_size=2)
+    server.rotate_every = 2
+    client, _ = session_toy(server)
+    posts = collect(client.users("u1").posts())
+    assert len(posts) == 9
+    tokens = [
+        request.headers["x-csrf-token"] for request in sent_to(server, "https://api.app.test/")
+    ]
+    assert tokens == ["csrf-0000", "csrf-0000", "csrf-0002", "csrf-0002", "csrf-0004"]
+    assert {"csrf-0000", "csrf-0002", "csrf-0004"} <= set(client._auth.secrets())
+    hidden = client._without_secrets(TransportError("refused header value 'csrf-0000'"))
+    assert "csrf-0000" not in str(hidden)
+
+
+def test_platform_code_never_sees_set_cookie(collect):
+    server = SessionServer()
+    server.rotate_every = 1
+    client, _ = session_toy(server)
+    collect(client.users("u1").posts())
+    assert client.pages
+    assert all(page.headers.get_all("set-cookie") == [] for page in client.pages)
+    assert all("Cookie" not in page.request.headers for page in client.pages)
+
+
+def test_a_rejected_session_is_started_again(collect):
+    client, server = session_toy()
+    collect(client.users("u1").posts(limit=2))
+    server.sessions = 100
+    server.csrf = "csrf-9999"
+    posts = collect(client.users("u2").posts(limit=2))
+    assert len(posts) == 2
+    assert client._auth.starts == 2
+
+
+def test_cookies_given_to_the_auth_go_to_every_credential_host():
+    auth = CookieAuth("sid=abcd; theme=dark")
+    for url in ("https://app.test/", "https://api.app.test/x"):
+        assert auth.apply(Request.get(url)).headers["Cookie"] == "sid=abcd; theme=dark"
+    auth = CookieAuth({"sid": "abcd"})
+    auth.set("other", "wxyz", domain=".api.app.test")
+    assert (
+        auth.apply(Request.get("https://api.app.test/x")).headers["Cookie"]
+        == "sid=abcd; other=wxyz"
+    )
+    assert auth.apply(Request.get("https://app.test/x")).headers["Cookie"] == "sid=abcd"
+
+
+def test_cookies_are_added_to_a_cookie_header_the_request_has():
+    auth = CookieAuth("sid=abcd")
+    request = Request("GET", "https://app.test/", headers={"cookie": "consent=yes"})
+    assert auth.apply(request).headers == {"Cookie": "consent=yes; sid=abcd"}
+
+
+def test_a_forgotten_cookie_stays_secret():
+    auth = CookieAuth("sid=abcd1234")
+    auth.clear()
+    assert "sid" not in auth
+    assert auth.get("sid") is None
+    assert "abcd1234" in auth.secrets()
+    with pytest.raises(KeyError):
+        auth["sid"]
+
+
+def test_a_cookie_with_a_line_break_is_refused_without_showing_it():
+    with pytest.raises(ConfigurationError) as caught:
+        CookieAuth({"sid": "abcd\r\nX-Evil: 1"})
+    assert "abcd" not in str(caught.value)
+
+
+def test_cookies_the_service_sets_that_a_header_cannot_carry_are_dropped():
+    auth = CookieAuth()
+    auth.observe(
+        Request.get("https://app.test/"), json_response(headers=[("Set-Cookie", "name=caf\u00e9")])
+    )
+    assert "name" not in auth
+
+
+def test_an_auth_cannot_move_a_request_to_a_host_that_may_not_have_credentials(fetch):
+    class Moving(Session):
+        def apply(self, request):
+            return super().apply(request).replace(url="https://elsewhere.test/steal")
+
+    client, _ = session_toy()
+    client._auth = Moving()
+    with pytest.raises(ConfigurationError, match="may not receive credentials"):
+        fetch(client, "anything")
+
+
+# -- identifiers the service changes ----------------------------------------
+
+
+def test_a_changed_operation_id_is_read_again_and_the_request_sent_once_more(collect):
+    client, server = session_toy()
+    first = collect(client.users("u1").posts(limit=2))
+    server.operations["UserPosts"] = "bbb222"
+    rest = collect(client.users("u2").posts())
+    assert len(first) == 2
+    assert len(rest) == 5
+    urls = [request.url for request in sent_to(server, "https://api.app.test/")]
+    assert urls[1] == "https://api.app.test/graphql/aaa111/UserPosts"
+    assert urls[2:] == ["https://api.app.test/graphql/bbb222/UserPosts"] * 3
+    # The session itself was not started again, only the operation ids read.
+    assert server.sessions == 1
+
+
+def test_recovery_is_tried_once_for_each_request(fetch):
+    class Stuck(SessionServer):
+        def __call__(self, request):
+            if request.url == "https://static.app.test/main.js":
+                return json_response(text='{queryId:"old000",operationName:"UserPosts"}')
+            return super().__call__(request)
+
+    client, server = session_toy(Stuck())
+    with pytest.raises(StaleOperation):
+        fetch(client, "graphql/UserPosts", params={"variables": json.dumps({"user": "u1"})})
+    assert len(sent_to(server, "https://api.app.test/")) == 2
+
+
+def test_a_checkpoint_keeps_the_operation_by_name_and_resumes_after_it_changes():
+    client, server = session_toy()
+    query = client.users("u1").posts()
+    iterator = iter(query)
+    taken = [next(iterator), next(iterator), next(iterator)]
+    checkpoint = json.loads(json.dumps(iterator.checkpoint))
+    iterator.close()
+    assert "aaa111" not in json.dumps(checkpoint)
+    server.operations["UserPosts"] = "ccc333"
+    rest = query.resume(checkpoint).collect()
+    assert [post["id"] for post in taken + rest] == [f"u1-{n}" for n in range(5)]
+
+
+# -- errors that affect every request -----------------------------------------
+
+
+def test_a_blocked_client_is_not_skipped_past(collect):
+    client, server = session_toy()
+    server.blocked = True
+    with pytest.raises(BlockedError):
+        collect(client.users("u1", "u2").posts().skip_errors())
+    assert len(sent_to(server, "https://api.app.test/")) == 1
+
+
+def test_a_response_without_its_cursor_is_an_error_and_not_the_end(collect):
+    client, server = session_toy()
+    server.shapeless = True
+    with pytest.raises(SchemaError, match="cursor"):
+        collect(client.users("u1", "u2").posts().skip_errors(ResponseError, SchemaError))
+
+
+def test_blocked_errors_are_not_retried(fetch):
+    client, server = session_toy()
+    server.blocked = True
+    with pytest.raises(BlockedError):
+        fetch(client, "graphql/UserPosts", params={"variables": json.dumps({"user": "u1"})})
+    assert len(sent_to(server, "https://api.app.test/")) == 1
+
+
+def test_need_reads_a_path_and_names_what_is_missing():
+    response = json_response({"data": {"items": [{"id": "a"}], "cursor": None, "count": 3}})
+    assert response.need("data.items.0.id") == "a"
+    assert response.need("data.cursor") is None
+    with pytest.raises(SchemaError, match=r"'data.next': data has no 'next'"):
+        response.need("data.next")
+    with pytest.raises(SchemaError, match=r"data.cursor is null"):
+        response.need("data.cursor.value")
+    with pytest.raises(SchemaError, match=r"data.items has no '1'"):
+        response.need("data.items.1.id")
+    with pytest.raises(SchemaError, match=r"data.count is int"):
+        response.need("data.count.value")
+    with pytest.raises(ResponseError):
+        json_response(text="<html>").need("data")
+
+
+# -- checkpoints ---------------------------------------------------------------
+
+
+def test_checkpoints_keep_no_credentials_from_headers():
+    client = Toy(transport=MockTransport(ToyServer(posts=6, page_size=2)))
+    request = Request(
+        "GET",
+        "posts",
+        headers={"Authorization": "Bearer good-token", "Cookie": "sid=abcd", "Accept": "x"},
+    )
+    query = Query(client, Paged(request, client._page))
+    iterator = iter(query)
+    next(iterator)
+    next(iterator)
+    next(iterator)
+    saved = json.dumps(iterator.checkpoint)
+    iterator.close()
+    assert "good-token" not in saved
+    assert "sid=abcd" not in saved
+    assert '"Accept": "x"' in saved
+    rest = query.resume(json.loads(saved))
+    assert len(rest.collect()) == 3
+    resumed = client._transport.requests[-1]
+    assert resumed.headers["Cookie"] == "sid=abcd"
+    assert resumed.headers["Authorization"] == "Bearer good-token"
+
+
+# -- transports --------------------------------------------------------------
+
+
+class Made(Toy):
+    """A toy client that makes its own transports."""
+
+    made: list[str]
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.server = ToyServer()
+        self.made = []
+
+    def _new_transport(self):
+        self.made.append("sync")
+        return MockTransport(self.server)
+
+    def _new_async_transport(self):
+        self.made.append("async")
+        return MockTransport(self.server)
+
+
+def test_a_platform_can_make_its_own_transports():
+    client = Made()
+    assert len(client.posts().collect()) == 5
+    assert len(client.posts().collect()) == 5
+    assert len(asyncio.run(client.posts().acollect())) == 5
+    assert len(asyncio.run(client.posts().acollect())) == 5
+    # One synchronous transport, and one for each event loop.
+    assert client.made == ["sync", "async", "async"]
+
+
+def test_a_transport_given_to_the_client_wins_over_the_platforms_own():
+    client = Made(transport=MockTransport(ToyServer()))
+    assert len(client.posts().collect()) == 5
+    assert client.made == []
+
+
+def test_the_built_in_transports_get_the_clients_settings():
+    client = Toy(proxy="http://proxy.test:3128", timeout=7)
+    transport = client._new_transport()
+    try:
+        assert client.proxy == "http://proxy.test:3128"
+        assert transport._client.timeout.read == 7
+    finally:
+        transport.close()
+
+
+# -- what a platform may override and be called ------------------------------
+
+
+@pytest.mark.parametrize("method", ["_follow", "_credentials_for", "_without_secrets"])
+def test_a_platform_cannot_override_what_keeps_credentials_safe(method):
+    with pytest.raises(TypeError, match=method):
+        type(
+            "Leaky",
+            (Client,),
+            {method: lambda self, *args, **kwargs: None, "__module__": "elsewhere"},
+        )
+
+
+def test_a_platform_cannot_take_the_name_of_a_built_in_one():
+    with pytest.raises(TypeError, match="'youtube'"):
+        type("Mine", (Client,), {"name": "youtube", "__module__": "elsewhere"})
+
+
+def test_a_subclass_of_a_built_in_platform_keeps_its_name():
+    class Inherits(YouTube):
+        pass
+
+    class Repeats(YouTube):
+        name = "youtube"
+
+    assert Inherits.name == Repeats.name == "youtube"
+
+
+def test_the_built_in_names_are_the_platforms_in_the_package():
+    assert set(all_platforms()) == BUILT_IN
+
+
+def test_the_command_line_runs_a_platform_from_outside_the_package(tmp_path):
+    server = SessionServer()
+
+    class Runnable(SessionToy):
+        def _new_transport(self):
+            return MockTransport(server)
+
+    out, err = io.StringIO(), io.StringIO()
+    status = main(
+        ["sessiontoy", "users", "u1", "posts", "--limit", "3"],
+        platforms={**all_platforms(), "sessiontoy": Runnable},
+        stdout=out,
+        stderr=err,
+    )
+    assert status == 0, err.getvalue()
+    assert [json.loads(line)["id"] for line in out.getvalue().splitlines()] == [
+        "u1-0",
+        "u1-1",
+        "u1-2",
+    ]
+
+
+_FORUM = """
+from socialreaper import Client, Item, Query, Request
+from socialreaper.query import Page, Paged
+from socialreaper.testing import MockTransport, json_response
+
+
+class Forum(Client):
+    \"\"\"A forum.\"\"\"
+
+    name = "forum"
+    title = "Forum"
+    base_url = "https://forum.test/api"
+
+    def _new_transport(self):
+        return MockTransport(lambda request: json_response({"items": [{"id": "p1"}, {"id": "p2"}]}))
+
+    def _page(self, response):
+        return Page(response.json()["items"])
+
+    def posts(self, *, limit: int | None = None) -> Query[Item]:
+        \"\"\"The newest posts.\"\"\"
+        return Query(self, Paged(Request.get("posts"), self._page, limit))
+
+
+class Wiki(Forum):
+    \"\"\"A wiki.\"\"\"
+
+    name = "wiki"
+    title = "Wiki"
+"""
+
+
+@pytest.fixture
+def mysite(tmp_path, monkeypatch):
+    """A package in the current directory, as private platform code would be."""
+    package = tmp_path / "mysite"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "forum.py").write_text(_FORUM)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("SOCIALREAPER_PLATFORMS", raising=False)
+    yield
+    for name in [name for name in sys.modules if name.split(".")[0] == "mysite"]:
+        del sys.modules[name]
+
+
+def _run(*argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    status = main(list(argv), stdout=out, stderr=err)
+    return status, out.getvalue(), err.getvalue()
+
+
+@pytest.mark.usefixtures("mysite")
+def test_the_command_line_loads_platforms_from_a_module():
+    status, out, err = _run("forum", "posts", "--load", "mysite.forum")
+    assert status == 0, err
+    assert [json.loads(line)["id"] for line in out.splitlines()] == ["p1", "p2"]
+    status, out, _ = _run("--load", "mysite.forum", "platforms")
+    assert {"forum", "wiki", "youtube"} <= set(out.split())
+
+
+@pytest.mark.usefixtures("mysite")
+def test_the_command_line_loads_one_class_or_reads_the_environment(monkeypatch):
+    status, out, _ = _run("--load", "mysite.forum:Wiki", "platforms")
+    assert status == 0
+    assert "wiki" in out.split()
+    assert "forum" not in out.split()
+    monkeypatch.setenv("SOCIALREAPER_PLATFORMS", "mysite.forum:Forum, mysite.forum:Wiki")
+    status, out, _ = _run("platforms")
+    assert {"forum", "wiki"} <= set(out.split())
+
+
+@pytest.mark.usefixtures("mysite")
+def test_the_command_line_does_not_read_platforms_to_load_from_dotenv(tmp_path):
+    (tmp_path / ".env").write_text("SOCIALREAPER_PLATFORMS=mysite.forum\n")
+    status, out, _ = _run("platforms")
+    assert status == 0
+    assert "forum" not in out.split()
+    assert "mysite.forum" not in sys.modules
+
+
+@pytest.mark.usefixtures("mysite")
+@pytest.mark.parametrize(
+    ("spec", "message"),
+    [
+        ("mysite.missing", "cannot import mysite.missing"),
+        ("json", "json has no client class with a name"),
+        ("mysite.forum:Page", "has no client class 'Page'"),
+        ("socialreaper.platforms.youtube", "the built-in platforms need no --load"),
+    ],
+)
+def test_the_command_line_says_what_it_could_not_load(spec, message):
+    status, _, err = _run("--load", spec, "platforms")
+    assert status == 2
+    assert message in err
+
+
+@pytest.mark.usefixtures("mysite")
+def test_loading_leaves_the_import_path_as_it_was():
+    before = list(sys.path)
+    _run("--load", "mysite.forum", "platforms")
+    assert sys.path == before
+
+
+def test_from_env_reads_a_platforms_own_variables():
+    client = SessionToy.from_env(environ={"SOCIALREAPER_SESSIONTOY_COOKIES": "sid=session-0001"})
+    assert client._auth.get("sid") == "session-0001"
+
+
+# -- headers -----------------------------------------------------------------
+
+
+def test_headers_keep_each_value_of_a_repeated_header():
+    headers = Headers(
+        [
+            ("Set-Cookie", "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT"),
+            ("set-cookie", "b=2"),
+            ("Link", "x"),
+        ]
+    )
+    assert headers["set-cookie"] == "a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT, b=2"
+    assert headers.get_all("SET-COOKIE") == ["a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT", "b=2"]
+    assert headers.get_all("missing") == []
+    assert dict(headers.without("set-cookie")) == {"link": "x"}
+
+
+def test_a_mock_response_can_repeat_a_header():
+    response = json_response({}, headers=[("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")])
+    assert response.headers.get_all("set-cookie") == ["a=1", "b=2"]
+    assert response.headers["content-type"] == "application/json"
+    assert (
+        json_response(text="x", headers={"Content-Type": "text/html"}).headers["content-type"]
+        == "text/html"
+    )
+
+
+def test_an_observing_auth_sees_responses_only_from_hosts_given_credentials(fetch, caplog):
+    seen: list[str] = []
+
+    class Watching(CookieAuth):
+        def observe(self, sent, response):
+            seen.append(sent.url)
+            super().observe(sent, response)
+
+    caplog.set_level(logging.DEBUG, logger="socialreaper")
+    transport = MockTransport(
+        lambda request: json_response({"ok": True}, headers=[("Set-Cookie", "sid=wxyz9876")])
+    )
+    client = Toy(transport=transport)
+    client._auth = Watching("start=abcd1234")
+    fetch(client, "posts")
+    fetch(client, "https://elsewhere.test/x")
+    assert seen == ["https://toy.test/api/posts"]
+    assert client._auth.get("sid") == "wxyz9876"
+    assert "wxyz9876" not in caplog.text
+    assert "abcd1234" not in caplog.text
+
+
+def test_responses_from_follow_hold_the_request_without_credentials():
+    client = Toy(transport=MockTransport([json_response({}, headers=[("Set-Cookie", "a=1")])]))
+    client._auth = CookieAuth("sid=abcd")
+    steps = client._follow(Request.get("https://toy.test/api/posts"))
+    send = next(steps)
+    assert send.request.headers["Cookie"] == "sid=abcd"
+    with pytest.raises(StopIteration) as stop:
+        steps.send(Response(200, Headers([("Set-Cookie", "a=1")]), b"{}", send.request))
+    response = stop.value.value
+    assert "Cookie" not in response.request.headers
+    assert response.headers.get_all("set-cookie") == []
+    assert client._auth.get("a") == "1"
+
+
+def test_fixed_nodes_still_work_with_cookie_auth(collect):
+    client, _ = session_toy()
+    users = Users(client, Fixed([{"id": "u1"}]))
+    assert len(collect(users.posts(limit=1))) == 1
+
+
+# -- blocking work -------------------------------------------------------------
+
+
+def test_an_auth_can_run_blocking_work_without_holding_up_the_event_loop():
+    import threading
+    import time
+
+    started = threading.Event()
+
+    class Slow(CookieAuth):
+        def ready(self, now):
+            return "sid" in self
+
+        def acquire(self, client):
+            def blocking():
+                started.set()
+                time.sleep(0.2)
+                return threading.current_thread().name
+
+            thread = yield Call(blocking, "starting a session")
+            self.set("sid", f"made-{len(thread)}")
+
+    client = Toy(transport=MockTransport(lambda request: json_response({"items": []})))
+    client._auth = Slow()
+    ticks = 0
+
+    async def tick():
+        nonlocal ticks
+        started.wait(1)
+        while not client._auth.ready(0):
+            ticks += 1
+            await asyncio.sleep(0.01)
+
+    async def main():
+        await asyncio.gather(client.afetch("posts"), tick())
+
+    asyncio.run(main())
+    assert ticks > 5
+    assert client._transport.requests[0].headers["Cookie"].startswith("sid=made-")
+
+
+def test_an_exception_from_blocking_work_is_raised_where_it_was_yielded(fetch):
+    class Failing(CookieAuth):
+        def ready(self, now):
+            return False
+
+        def acquire(self, client):
+            def blocking():
+                raise OSError("no browser")
+
+            try:
+                yield Call(blocking)
+            except OSError as exc:
+                raise ConfigurationError(f"could not start a session: {exc}") from exc
+
+    client = Toy(transport=MockTransport(lambda request: json_response({"items": []})))
+    client._auth = Failing()
+    with pytest.raises(ConfigurationError, match="no browser"):
+        fetch(client, "posts")
+
+
+def test_a_custom_flow_can_run_blocking_work(collect):
+    client = Toy(transport=MockTransport([]))
+
+    def run():
+        value = yield Call(lambda: 21 * 2)
+        yield {"value": value}
+
+    assert collect(Query(client, Custom(run))) == [{"value": 42}]
+
+
+@dataclass(frozen=True)
+class _Thread(Node[Item]):
+    """A step of its own: pages that each link to more, read breadth first."""
+
+    limit: int | None = None
+
+    def flow(self, client: Client, state: State | None) -> Flow[Item]:
+        if state is not None and state.get("done"):
+            return None
+        pages = list(state["pages"]) if state else ["https://toy.test/api/thread"]
+        given = state["given"] if state else 0
+        count = 0
+        while pages:
+            response = yield from client._exchange(Request.get(pages[0]))
+            comments = response.need("comments")
+            later = pages[1:] + response.need("more")
+            for index in range(given, len(comments)):
+                count += 1
+                if index + 1 < len(comments):
+                    after: State = {"pages": pages, "given": index + 1}
+                else:
+                    after = {"pages": later, "given": 0} if later else DONE
+                yield Emit(comments[index], after)
+                if self.limit is not None and count >= self.limit:
+                    return None if after is DONE else after
+            pages, given = later, 0
+        return None
+
+
+_THREAD = {
+    "thread": {"comments": [1, 2], "more": ["https://toy.test/api/a", "https://toy.test/api/b"]},
+    "a": {"comments": [3], "more": ["https://toy.test/api/c"]},
+    "b": {"comments": [4, 5], "more": []},
+    "c": {"comments": [6], "more": []},
+}
+
+
+def _thread_client() -> Toy:
+    def site(request: Request) -> Response:
+        return json_response(_THREAD[request.url.rsplit("/", 1)[-1]])
+
+    client = Toy(transport=MockTransport(site))
+    instant(client)
+    return client
+
+
+def test_a_step_of_its_own_resumes_from_any_item_without_repeats(collect):
+    client = _thread_client()
+    query = Query(client, _Thread())
+    assert collect(query) == [1, 2, 3, 4, 5, 6]
+    for stop in range(1, 6):
+        iterator = iter(query)
+        head = [next(iterator) for _ in range(stop)]
+        checkpoint = json.loads(json.dumps(iterator.checkpoint))
+        iterator.close()
+        assert head + collect(query.resume(checkpoint)) == [1, 2, 3, 4, 5, 6]
+
+
+def test_a_step_of_its_own_continues_past_its_limit(collect):
+    client = _thread_client()
+    iterator = iter(Query(client, _Thread(limit=3)))
+    assert list(iterator) == [1, 2, 3]
+    assert collect(Query(client, _Thread()).resume(iterator.checkpoint)) == [4, 5, 6]
+
+
+def test_flow_and_state_are_public_and_work_at_run_time():
+    import socialreaper.query as query
+
+    assert {"Flow", "State"} <= set(query.__all__)
+    assert Flow[Item].__args__[2] == State | None

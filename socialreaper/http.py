@@ -14,14 +14,14 @@ cassette.
 from __future__ import annotations
 
 import json as jsonlib
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any, TypeAlias, cast
 from urllib.parse import parse_qsl, urlencode
 
-from .exceptions import ResponseError
+from .exceptions import ResponseError, SchemaError
 
-__all__ = ["Headers", "Request", "Response", "Send", "Sleep"]
+__all__ = ["Call", "Effect", "Headers", "Request", "Response", "Send", "Sleep"]
 
 Params = Mapping[str, Any]
 
@@ -39,6 +39,17 @@ CREDENTIAL_PARAMS = frozenset(
         "sig",
         "signature",
         "token",
+    }
+)
+
+#: Request headers whose values are credentials. Checkpoints keep a
+#: placeholder in their place, in case a caller puts one in a request.
+CREDENTIAL_HEADERS = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "x-api-key",
     }
 )
 
@@ -204,19 +215,23 @@ class Request:
 class Headers(Mapping[str, str]):
     """Response headers with case-insensitive names.
 
-    A header that appears more than once is joined with ``", "``.
+    A header that appears more than once is joined with ``", "``. Its
+    separate values are in :meth:`get_all`, for a header such as
+    ``Set-Cookie`` whose values cannot be told apart once joined.
     """
 
-    __slots__ = ("_values",)
+    __slots__ = ("_all", "_values")
 
     def __init__(self, items: Mapping[str, str] | Iterable[tuple[str, str]] = ()) -> None:
         self._values: dict[str, str] = {}
+        self._all: dict[str, list[str]] = {}
         pairs = cast("Mapping[str, str]", items).items() if isinstance(items, Mapping) else items
         for name, value in pairs:
             self._add(name, value)
 
     def _add(self, name: str, value: str) -> None:
         key = name.lower()
+        self._all.setdefault(key, []).append(value)
         if key in self._values:
             self._values[key] = f"{self._values[key]}, {value}"
         else:
@@ -224,6 +239,20 @@ class Headers(Mapping[str, str]):
 
     def __getitem__(self, name: str) -> str:
         return self._values[name.lower()]
+
+    def get_all(self, name: str) -> list[str]:
+        """Each value of a header that appears more than once, in order; empty if it is absent."""
+        return list(self._all.get(name.lower(), ()))
+
+    def without(self, *names: str) -> Headers:
+        """A copy without the headers named."""
+        dropped = {name.lower() for name in names}
+        return Headers(
+            (name, value)
+            for name, values in self._all.items()
+            if name not in dropped
+            for value in values
+        )
 
     def __iter__(self) -> Iterator[str]:
         return iter(self._values)
@@ -279,6 +308,37 @@ class Response:
                 raise ResponseError(f"expected JSON but got: {preview!r}", response=self) from exc
         return self._json
 
+    def need(self, path: str) -> Any:
+        """The value at ``path`` in the JSON body, which the client cannot do without.
+
+        ``path`` is keys separated by dots, with numbers for positions in
+        lists, such as ``"data.user.posts.0.id"``. Reading what pagination
+        depends on this way turns a response that has changed shape into an
+        error, where ``.get()`` would quietly end the results early.
+
+        :raises SchemaError: If a key on the way is missing, or a value on
+            the way is ``null`` or not an object or list. The last key may
+            hold ``null``, which comes back as ``None``.
+        :raises ResponseError: If the body is not JSON.
+        """
+        value = self.json()
+        walked: list[str] = []
+        for key in path.split("."):
+            if isinstance(value, dict) and key in value:
+                value = value[key]
+            elif isinstance(value, list) and key.isdigit() and int(key) < len(value):
+                value = value[int(key)]
+            else:
+                where = ".".join(walked) or "the body"
+                found = "null" if value is None else type(value).__name__
+                if isinstance(value, (dict, list)):
+                    problem = f"{where} has no {key!r}"
+                else:
+                    problem = f"{where} is {found}"
+                raise SchemaError(f"the response has no {path!r}: {problem}", response=self)
+            walked.append(key)
+        return value
+
     def json_or_none(self) -> Any:
         """The body parsed as JSON, or ``None`` if it is not JSON."""
         try:
@@ -300,3 +360,24 @@ class Sleep:
 
     seconds: float
     reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class Call:
+    """Effect: call a function that blocks, and give back what it returns.
+
+    For work that is not an HTTP request, such as starting another program
+    or a browser to set up a session. The synchronous driver calls it in
+    place; the asynchronous one runs it in a worker thread, so that other
+    queries go on meanwhile. An exception it raises is raised where the
+    effect was yielded. A function that the asynchronous driver started
+    runs to its end even if the query is cancelled.
+    """
+
+    function: Callable[[], Any]
+    reason: str = ""
+
+
+#: What generators that send requests yield. Annotate a generator that uses
+#: ``yield from client._exchange(...)`` as ``Generator[Effect, Any, ...]``.
+Effect: TypeAlias = Send | Sleep | Call

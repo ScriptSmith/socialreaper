@@ -3,15 +3,21 @@
 Requests built by platform code never carry credentials. A client's
 :class:`Auth` adds them in :meth:`Auth.apply` just before each request is
 sent, and can first fetch whatever it needs (an OAuth token, a session) by
-yielding requests of its own from :meth:`Auth.acquire`.
+yielding requests of its own from :meth:`Auth.acquire`. It sees the response
+to each request it added credentials to in :meth:`Auth.observe`, for
+credentials that the service replaces as it answers, such as cookies.
 """
 
 from __future__ import annotations
 
 import base64
+import time
 import unicodedata
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Iterable, Mapping
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, ClassVar
+from urllib.parse import urlsplit
 
 from .exceptions import (
     ApiError,
@@ -20,7 +26,7 @@ from .exceptions import (
     RateLimitError,
     ServerError,
 )
-from .http import Request, Response, Send, Sleep
+from .http import Effect, Request, Response, Send
 
 if TYPE_CHECKING:
     from .client import Client
@@ -29,6 +35,7 @@ __all__ = [
     "Auth",
     "BearerAuth",
     "ClientCredentialsAuth",
+    "CookieAuth",
     "HeaderAuth",
     "NoAuth",
     "QueryAuth",
@@ -77,20 +84,54 @@ class Auth:
         """Whether :meth:`apply` can be used without calling :meth:`acquire` first."""
         return True
 
-    def acquire(self, client: Client) -> Generator[Send | Sleep, Any, None]:
-        """Fetch whatever :meth:`apply` needs, by yielding :class:`Send` effects."""
+    def acquire(self, client: Client) -> Generator[Effect, Any, None]:
+        """Fetch whatever :meth:`apply` needs, by yielding :class:`Send` effects.
+
+        To send a request with the credentials held so far, and have its
+        responses reach :meth:`observe`, use
+        ``response = yield from client._follow(request, ensure=False)``;
+        ``credentials=False`` sends one without any. Do not use
+        ``client._exchange`` here for a request that needs credentials: it
+        would wait for this method to finish.
+
+        Work that is not an HTTP request, such as running another program
+        or a browser, goes in a :class:`~socialreaper.http.Call` effect, so
+        that it does not hold up an event loop:
+        ``result = yield Call(function)``.
+        """
         return
         yield
 
     def apply(self, request: Request) -> Request:
-        """Return ``request`` with credentials added."""
+        """Return ``request`` with credentials added.
+
+        It may also change the URL, such as to fill in an identifier that
+        the service changes from time to time and that should not be kept
+        in checkpoints, as long as the request still goes to a host that
+        may receive credentials.
+        """
         return request
+
+    def observe(self, sent: Request, response: Response) -> None:
+        """Take what a response gives back, such as cookies the service set.
+
+        Called with the response to each request that :meth:`apply` added
+        credentials to, the steps of a redirect included, and with no other.
+        This is the only place ``Set-Cookie`` headers reach: the response
+        that platform code gets has none.
+
+        :param sent: The request as :meth:`apply` returned it.
+        """
 
     def invalidate(self) -> None:
         """Forget fetched credentials, after the API rejected them."""
 
     def secrets(self) -> tuple[str, ...]:
-        """Secret values this object holds, for scrubbing recordings."""
+        """Secret values this object holds or has held, to hide in logs, errors and recordings.
+
+        Keep values that were replaced, such as an expired token or a cookie
+        the service changed: they may still appear in text from before.
+        """
         return ()
 
 
@@ -132,6 +173,166 @@ class BearerAuth(HeaderAuth):
 
     def __init__(self, token: str) -> None:
         super().__init__("Authorization", token, prefix="Bearer ")
+
+
+class CookieAuth(Auth):
+    """Sends cookies, and keeps the cookies that responses set.
+
+    For services that identify a session with cookies. Like any credential,
+    cookies go only to the client's credential hosts. The cookies given here
+    go to all of them; a cookie that a response sets goes back to the host
+    that set it, or to every host under its ``Domain``. Paths are not
+    tracked: a cookie goes with requests for any path. A cookie the service
+    sets replaces a given one of the same name.
+
+    Every value held, including values the service has since replaced, is
+    a secret that logs and error messages hide.
+
+    Subclasses that start the session themselves can send requests from
+    :meth:`~Auth.acquire` with ``client._follow(request, ensure=False)``, so
+    that the cookies set in answer are kept.
+
+    :param cookies: Cookies to start with: the value of a ``Cookie`` header,
+        such as ``"a=1; b=2"``, or a mapping of names to values.
+    """
+
+    def __init__(self, cookies: str | Mapping[str, str] = "") -> None:
+        # (name, domain) -> (value, host_only). A domain of None is a cookie
+        # that was given rather than set, and goes to every credential host.
+        self._jar: dict[tuple[str, str | None], tuple[str, bool]] = {}
+        self._held: set[str] = set()
+        pairs = _cookie_pairs(cookies) if isinstance(cookies, str) else cookies.items()
+        for name, value in pairs:
+            self.set(name, value)
+
+    def set(self, name: str, value: str, *, domain: str | None = None) -> None:
+        """Keep a cookie, such as one read from a browser.
+
+        :param domain: The host it belongs to, which also covers the hosts
+            under it. Without one, it goes to every credential host.
+        """
+        name = clean_credential(name, "cookie name", header=True)
+        value = clean_credential(value, f"{name} cookie", header=True)
+        self._keep(name, value, domain.lstrip(".").lower() if domain else None, host_only=False)
+
+    def get(self, name: str, default: str | None = None) -> str | None:
+        """The value of the cookie called ``name``, as last set."""
+        found = [value for (key, _), (value, _) in self._jar.items() if key == name]
+        return found[-1] if found else default
+
+    def __getitem__(self, name: str) -> str:
+        value = self.get(name)
+        if value is None:
+            raise KeyError(name)
+        return value
+
+    def __contains__(self, name: object) -> bool:
+        return any(key == name for key, _ in self._jar)
+
+    def clear(self) -> None:
+        """Forget every cookie, such as before starting a new session.
+
+        The values stay secrets, and remain hidden in logs.
+        """
+        self._jar.clear()
+
+    def apply(self, request: Request) -> Request:
+        host = (urlsplit(request.url).hostname or "").lower()
+        chosen: dict[str, tuple[int, str]] = {}
+        for (name, domain), (value, host_only) in self._jar.items():
+            if domain is None:
+                rank = 0
+            elif host == domain or (not host_only and host.endswith(f".{domain}")):
+                # The cookie for the most specific domain wins.
+                rank = len(domain) + (1 if host_only else 0)
+            else:
+                continue
+            if name not in chosen or rank >= chosen[name][0]:
+                chosen[name] = (rank, value)
+        if not chosen:
+            return request
+        cookie = "; ".join(f"{name}={value}" for name, (_, value) in chosen.items())
+        existing = next(
+            (value for name, value in request.headers.items() if name.lower() == "cookie"), None
+        )
+        if existing:
+            cookie = f"{existing}; {cookie}"
+        headers = {
+            name: value for name, value in request.headers.items() if name.lower() != "cookie"
+        }
+        return request.replace(headers={**headers, "Cookie": cookie})
+
+    def observe(self, sent: Request, response: Response) -> None:
+        host = (urlsplit(sent.url).hostname or "").lower()
+        for header in response.headers.get_all("set-cookie"):
+            parsed = _set_cookie(header)
+            if parsed is None:
+                continue
+            name, value, attributes = parsed
+            domain = attributes.get("domain", "").lstrip(".").lower()
+            if domain and host != domain and not host.endswith(f".{domain}"):
+                # A host cannot set cookies for another site.
+                continue
+            if not value.isascii() or any(unicodedata.category(c) == "Cc" for c in value):
+                continue
+            # The service's cookie replaces one of the same name that was given.
+            self._jar.pop((name, None), None)
+            if _expired(value, attributes):
+                self._jar.pop((name, domain or host), None)
+            else:
+                self._keep(name, value, domain or host, host_only=not domain)
+
+    def secrets(self) -> tuple[str, ...]:
+        return tuple(self._held)
+
+    def _keep(self, name: str, value: str, domain: str | None, *, host_only: bool) -> None:
+        self._jar.pop((name, domain), None)
+        self._jar[(name, domain)] = (value, host_only)
+        self._held.add(value)
+
+
+def _cookie_pairs(header: str) -> Iterable[tuple[str, str]]:
+    """The names and values in the value of a ``Cookie`` header."""
+    for part in header.split(";"):
+        name, equals, value = part.partition("=")
+        if equals and name.strip():
+            yield name.strip(), value.strip()
+
+
+def _set_cookie(header: str) -> tuple[str, str, dict[str, str]] | None:
+    """The name, value and lower-cased attributes of a ``Set-Cookie`` header."""
+    first, *rest = header.split(";")
+    name, equals, value = first.partition("=")
+    name = name.strip()
+    if not equals or not name:
+        return None
+    attributes: dict[str, str] = {}
+    for part in rest:
+        key, _, attribute = part.partition("=")
+        attributes[key.strip().lower()] = attribute.strip()
+    return name, value.strip(), attributes
+
+
+def _expired(value: str, attributes: Mapping[str, str]) -> bool:
+    """Whether a ``Set-Cookie`` header removes its cookie rather than setting it."""
+    if not value:
+        return True
+    max_age = attributes.get("max-age")
+    if max_age is not None:
+        try:
+            return int(max_age) <= 0
+        except ValueError:
+            return False
+    expires = attributes.get("expires")
+    if expires:
+        try:
+            when = parsedate_to_datetime(expires)
+        except (TypeError, ValueError):
+            return False
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return when.timestamp() <= time.time()
+    return False
 
 
 class ClientCredentialsAuth(Auth):
@@ -183,7 +384,7 @@ class ClientCredentialsAuth(Auth):
     def ready(self, now: float) -> bool:
         return self._token is not None and now < self._expires_at - self.leeway
 
-    def acquire(self, client: Client) -> Generator[Send | Sleep, Any, None]:
+    def acquire(self, client: Client) -> Generator[Effect, Any, None]:
         data: dict[str, str] = {"grant_type": "client_credentials", **self.params}
         headers = dict(self.token_headers)
         if self.basic:

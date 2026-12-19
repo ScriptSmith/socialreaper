@@ -36,7 +36,7 @@ from .exceptions import (
     RateLimitError,
     ServerError,
 )
-from .http import Request, Response, Send, Sleep
+from .http import Effect, Request, Response, Send, Sleep
 from .openapi import OpenAPI, Operation
 from .query import Flow, Item, Node, Page, Paged, Query, State, run_async, run_sync
 from .ratelimit import RateLimit, RateLimiter
@@ -179,6 +179,15 @@ class Client:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
+        sealed = sorted(_SEALED.intersection(vars(cls)))
+        if sealed:
+            raise TypeError(
+                f"{cls.__name__} overrides {', '.join(sealed)}, which keep credentials to the "
+                "hosts allowed to receive them and out of logs; override _credential_hosts "
+                "or the auth instead"
+            )
+        if "name" in vars(cls) and not cls.__module__.startswith(f"{__package__}.platforms."):
+            _check_name(cls)
         check_extra_keywords(cls)
 
     def __init__(
@@ -212,7 +221,7 @@ class Client:
         self.page_size = page_size
         self.timeout = timeout
         self.user_agent = user_agent or f"socialreaper/{__version__}"
-        self._proxy = proxy
+        self.proxy = proxy
         self._transport = transport
         self._sync: Transport | None = None
         self._async: AsyncTransport | None = None
@@ -486,6 +495,35 @@ class Client:
         """Which rate limit a request counts against, for APIs with several."""
         return ""
 
+    def _recover(self, error: ApiError) -> bool:
+        """Whether whatever caused ``error`` has been put right, so that the request can be sent again.
+
+        Asked about each error that :meth:`_error` returns, at most once for
+        each request, before the retry policy. Return ``True`` after
+        marking what is out of date, such as an identifier that the service
+        has changed, so that the auth's :meth:`~socialreaper.auth.Auth.ready`
+        reports it and :meth:`~socialreaper.auth.Auth.acquire` fetches it
+        again before the request is sent once more.
+        """
+        return False
+
+    def _new_transport(self) -> Transport:
+        """The transport for synchronous calls, made when the first one is sent.
+
+        Used unless the client was given a ``transport``. Override it to send
+        requests some other way; read :attr:`timeout` and :attr:`proxy` for the
+        client's settings. :mod:`socialreaper.transport` describes what a
+        transport must do.
+        """
+        return HttpxTransport(timeout=self.timeout, proxy=self.proxy, tls=self._tls())
+
+    def _new_async_transport(self) -> AsyncTransport:
+        """The transport for asynchronous calls, made once for each event loop.
+
+        See :meth:`_new_transport`.
+        """
+        return AsyncHttpxTransport(timeout=self.timeout, proxy=self.proxy, tls=self._tls())
+
     # -- helpers for platform subclasses ---------------------------------
 
     def _query(self, node: Node[Any], cls: type[Q]) -> Q:
@@ -566,7 +604,7 @@ class Client:
 
     # -- the request pipeline --------------------------------------------
 
-    def _exchange(self, request: Request) -> Generator[Send | Sleep, Any, Response]:
+    def _exchange(self, request: Request) -> Generator[Effect, Any, Response]:
         """Send one request and return its successful response.
 
         A generator of effects, shared by the synchronous and asynchronous
@@ -579,6 +617,7 @@ class Client:
         failures = 0
         throttles = 0
         refreshed = False
+        recovered = False
         bucket = self._bucket(request)
         while True:
             prepared = self._prepare(request)
@@ -635,6 +674,9 @@ class Client:
                     if not applied or applied[-1] == self._auth.secrets():
                         self._auth.invalidate()
                     continue
+                if not recovered and self._recover(error):
+                    recovered = True
+                    continue
 
             if isinstance(error, RateLimitError) and not isinstance(error, QuotaExceededError):
                 throttles += 1
@@ -670,31 +712,55 @@ class Client:
         request: Request,
         *,
         credentials: bool = True,
+        ensure: bool = True,
         applied: list[tuple[str, ...]] | None = None,
-    ) -> Generator[Send | Sleep, Any, Response]:
+    ) -> Generator[Effect, Any, Response]:
         """Send a prepared request and follow its redirects. Returns the last response.
 
         At each step credentials go along only where :meth:`_credentials_for`
-        allows. Without ``credentials`` none are added, and nothing is
-        counted in :attr:`stats`. As in browsers, a 303, and a 301 or 302
-        after a POST, continue as a GET without a body.
+        allows, and the auth's :meth:`~socialreaper.auth.Auth.observe` sees
+        each response to a step that had them. Without ``credentials`` none
+        are added, and nothing is counted in :attr:`stats`. As in browsers, a
+        303, and a 301 or 302 after a POST, continue as a GET without a body.
 
+        The response returned holds the request of the last step without
+        credentials, and no ``Set-Cookie`` headers.
+
+        :param ensure: Fetch credentials first if the auth is not ready.
+            ``False`` sends the credentials held so far, which is how an
+            auth's :meth:`~socialreaper.auth.Auth.acquire` sends requests
+            that the session it is starting should go along with.
         :param applied: Gets the auth's :meth:`~socialreaper.auth.Auth.secrets`
             as they were each time credentials were added.
         """
         for _ in range(MAX_REDIRECTS + 1):
             outgoing = request
+            trusted = False
             if credentials:
                 if self._auth.needs(request) and self._credentials_for(request):
-                    yield from self._ensure_credentials()
+                    if ensure:
+                        yield from self._ensure_credentials()
                     outgoing = self._auth.apply(request)
+                    if outgoing.url != request.url and not self._credentials_for(outgoing):
+                        raise ConfigurationError(
+                            f"the auth of {self.name or type(self).__name__} sent a request to "
+                            "a host that may not receive credentials"
+                        )
+                    trusted = True
                     if applied is not None:
                         applied.append(self._auth.secrets())
                 self.stats.requests += 1
             response: Response = yield Send(outgoing)
+            if trusted:
+                self._auth.observe(outgoing, response)
             following = _redirect(request, response)
             if following is None:
-                return response
+                return Response(
+                    response.status,
+                    response.headers.without("set-cookie"),
+                    response.content,
+                    request,
+                )
             request = following
         raise TransportError(f"more than {MAX_REDIRECTS} redirects", retryable=False)
 
@@ -717,7 +783,7 @@ class Client:
             self.stats.waiting = self.stats.waiting_until = None
             self.stats.waited += seconds
 
-    def _ensure_credentials(self) -> Generator[Send | Sleep, Any, None]:
+    def _ensure_credentials(self) -> Generator[Effect, Any, None]:
         """Fetch credentials if they are missing, once even when many requests want them.
 
         Concurrent queries on one client would otherwise each log in or fetch
@@ -740,7 +806,7 @@ class Client:
             return request
         return request.with_headers(**{"User-Agent": self.user_agent})
 
-    def _load_spec(self, refresh: bool = False) -> Generator[Send | Sleep, Any, OpenAPI]:
+    def _load_spec(self, refresh: bool = False) -> Generator[Effect, Any, OpenAPI]:
         """Get the OpenAPI description: given, cached on disk, or downloaded.
 
         The download is sent without credentials, since descriptions are
@@ -794,9 +860,7 @@ class Client:
     def _sync_transport(self) -> Transport:
         if self._sync is None:
             if self._transport is None:
-                self._sync = HttpxTransport(
-                    timeout=self.timeout, proxy=self._proxy, tls=self._tls()
-                )
+                self._sync = self._new_transport()
             elif isinstance(self._transport, Transport):
                 self._sync = self._transport
             else:
@@ -814,11 +878,34 @@ class Client:
             # httpx keeps connections in the event loop that opened them, and
             # asyncio.run() closes its loop at the end. Each loop gets its own
             # transport, and connections left in a loop that ended are dropped.
-            self._async = AsyncHttpxTransport(
-                timeout=self.timeout, proxy=self._proxy, tls=self._tls()
-            )
+            self._async = self._new_async_transport()
             self._async_loop = loop
         return self._async
+
+
+#: Methods a platform cannot override: together they keep credentials to the
+#: hosts allowed to receive them and out of messages.
+_SEALED = frozenset({"_follow", "_credentials_for", "_without_secrets"})
+
+
+def _check_name(cls: type[Client]) -> None:
+    """Refuse a platform of another package that takes the name of a built-in one.
+
+    The name picks the environment variables credentials are read from and
+    the command line's platform, so taking a built-in name would read that
+    platform's credentials. A subclass of the built-in client may keep it.
+    """
+    from .platforms import BUILT_IN
+
+    if cls.name not in BUILT_IN:
+        return
+    if any(base is not cls and getattr(base, "name", None) == cls.name for base in cls.__mro__):
+        return
+    raise TypeError(
+        f"{cls.__name__} is called {cls.name!r}, which is the name of a platform socialreaper "
+        f"includes; give it a name of its own, which also keeps its "
+        f"SOCIALREAPER_<NAME>_... variables apart"
+    )
 
 
 def _running_loop() -> asyncio.AbstractEventLoop | None:

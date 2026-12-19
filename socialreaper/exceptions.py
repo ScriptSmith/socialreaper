@@ -26,6 +26,7 @@ __all__ = [
     "ApiError",
     "AuthenticationError",
     "BadRequestError",
+    "BlockedError",
     "ConfigurationError",
     "FatalApiError",
     "ForbiddenError",
@@ -34,6 +35,7 @@ __all__ = [
     "QuotaExceededError",
     "RateLimitError",
     "ResponseError",
+    "SchemaError",
     "ServerError",
     "SocialReaperError",
 ]
@@ -110,6 +112,15 @@ class ResponseError(ApiError):
     """The API answered with something that could not be understood."""
 
 
+class SchemaError(ResponseError):
+    """A response lacks something the client depends on, such as the cursor of the next page.
+
+    The API has changed in a way the client does not know about. Skipping
+    parents would not help, since every response would lack it, so
+    :meth:`~socialreaper.Query.skip_errors` never skips this error.
+    """
+
+
 class RateLimitError(ApiError):
     """The API is throttling requests and the wait is longer than ``max_wait``."""
 
@@ -124,6 +135,16 @@ class FatalApiError(ApiError):
 
 class AuthenticationError(FatalApiError):
     """The credentials are missing, invalid or expired."""
+
+
+class BlockedError(FatalApiError):
+    """The service refused the client as a whole, not this one request.
+
+    A service may answer this way when it asks for a check that the client
+    cannot pass, or refuses the network address requests come from. Every
+    request would fail alike, so :meth:`~socialreaper.Query.skip_errors`
+    never skips this error, and it is not retried.
+    """
 
 
 class ForbiddenError(FatalApiError):
