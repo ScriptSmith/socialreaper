@@ -369,6 +369,222 @@ def test_with_parent_refuses_batched_steps():
         batched.with_parent()
 
 
+# -- shaping items -----------------------------------------------------------
+
+
+def odd(post: dict[str, Any]) -> bool:
+    return int(post["id"][1:]) % 2 == 1
+
+
+def test_where_keeps_the_items_a_function_accepts(collect):
+    client, _, _ = toy()
+    assert ids(collect(client.posts().where(odd))) == ["p1", "p3"]
+
+
+def test_where_keeps_the_steps_that_follow_and_skips_their_requests(collect):
+    client, server, _ = toy(ToyServer(posts=3, comments=1))
+    query = client.posts().where(lambda post: post["id"] != "p1")
+    assert isinstance(query, Posts)
+    assert ids(collect(query.comments())) == ["p0c0", "p2c0"]
+    assert not any(path.startswith("/posts/p1/") for path in server.paths)
+
+
+def test_a_steps_limit_counts_before_where_and_a_query_limit_after_it(collect):
+    client, _, _ = toy()
+    assert ids(collect(client.posts(limit=2).where(odd))) == ["p1"]
+    assert ids(collect(client.posts().where(odd).limit(2))) == ["p1", "p3"]
+
+
+def test_map_passes_each_item_through_a_function(collect):
+    client, _, _ = toy(ToyServer(posts=3, comments=2))
+    titles = client.posts().map(lambda post: post["title"])
+    assert collect(titles) == ["Post 0", "Post 1", "Post 2"]
+    # Its items are no longer posts, so the steps for posts are gone.
+    assert type(titles) is Query
+    assert not hasattr(titles, "comments")
+    comments = client.posts().comments(limit=1).map(lambda comment: comment["id"])
+    assert collect(comments.limit(2)) == ["p0c0", "p1c0"]
+    assert collect(client.posts().where(odd).map(lambda post: post["id"])) == ["p1"]
+
+
+def test_select_keeps_the_values_at_some_paths(collect):
+    client, _, _ = toy(ToyServer(posts=2, comments=1))
+    query = client.posts().comments().select("id", post="post", missing="post.id")
+    assert collect(query) == [
+        {"id": "p0c0", "post": "p0", "missing": None},
+        {"id": "p1c0", "post": "p1", "missing": None},
+    ]
+    assert collect(client.posts().select(self="id", dotted=("title",)))[0] == {
+        "self": "p0",
+        "dotted": "Post 0",
+    }
+    odd_items = Query(client, Fixed([1, "text", None, {"id": {"deep": [7]}}]))
+    assert collect(odd_items.select("id.deep.0")) == [{"id.deep.0": None}] * 3 + [{"id.deep.0": 7}]
+
+
+def test_select_refuses_what_it_cannot_name():
+    posts = toy()[0].posts()
+    with pytest.raises(ConfigurationError, match="at least one path"):
+        posts.select()
+    with pytest.raises(ConfigurationError, match="two values the name 'id'"):
+        posts.select("id", id="title")
+    with pytest.raises(ConfigurationError, match="as a keyword"):
+        posts.select(("a", "b"))  # ty: ignore[invalid-argument-type]
+    with pytest.raises(ConfigurationError, match="as a string, not 3"):
+        posts.select(three=3)  # ty: ignore[invalid-argument-type]
+    for path in ("", "id.", "a..b"):
+        with pytest.raises(ConfigurationError, match="empty key"):
+            posts.select(path)
+
+
+class Later:
+    async def __call__(self, item: Any) -> Any:
+        return item
+
+
+async def later(item: Any) -> Any:
+    return item
+
+
+async def stream(item: Any) -> Any:
+    yield item
+
+
+@pytest.mark.parametrize("fn", [later, stream, Later()])
+def test_map_and_where_refuse_async_functions(fn):
+    posts = toy()[0].posts()
+    with pytest.raises(ConfigurationError, match="not an async one"):
+        posts.map(fn)
+    with pytest.raises(ConfigurationError, match="not an async one"):
+        posts.where(fn)
+
+
+def test_map_and_where_refuse_what_is_not_a_function():
+    posts = toy()[0].posts()
+    for method in (posts.map, posts.where):
+        with pytest.raises(ConfigurationError, match="takes a function, not None"):
+            method(None)  # ty: ignore[invalid-argument-type]
+
+
+def test_where_refuses_a_function_that_gives_something_to_await(collect):
+    posts = toy()[0].posts()
+    with pytest.raises(ConfigurationError, match="something to await"):
+        collect(posts.where(lambda post: later(post)))
+
+
+def test_with_parent_must_come_before_map_or_select(collect):
+    client, _, _ = toy(ToyServer(posts=2, comments=1))
+    comments = client.posts().comments()
+    with pytest.raises(ConfigurationError, match="before them"):
+        comments.select("id").with_parent()
+    with pytest.raises(ConfigurationError, match="before them"):
+        comments.map(dict).limit(3).with_parent()
+    assert collect(comments.with_parent("post_id").select("id", "post_id")) == [
+        {"id": "p0c0", "post_id": "p0"},
+        {"id": "p1c0", "post_id": "p1"},
+    ]
+    assert ids(collect(comments.where(lambda c: c["id"] != "p0c0").with_parent())) == ["p1c0"]
+
+
+def test_shaped_queries_keep_where_to_start_and_their_progress_file(tmp_path):
+    progress = tmp_path / "progress.json"
+    client, _, _ = toy(ToyServer(posts=3, comments=2))
+    comments = client.posts().comments()
+    iterator = iter(comments.resumable(progress, every=0).select("id"))
+    assert [next(iterator) for _ in range(3)] == [{"id": "p0c0"}, {"id": "p0c1"}, {"id": "p1c0"}]
+    iterator.save_progress()
+    checkpoint = iterator.checkpoint
+    rest = ["p1c1", "p2c0", "p2c1"]
+    assert comments.resume(checkpoint).map(lambda c: c["id"]).collect() == rest
+    assert ids(comments.where(bool).resume(checkpoint).collect()) == rest
+    # The same steps, shaped another way, continue the same progress file.
+    later = comments.where(lambda c: c["id"] != "p2c0").map(lambda c: c["id"])
+    assert later.resumable(progress).collect() == ["p1c1", "p2c1"]
+
+
+def test_a_where_changed_between_runs_never_gives_one_parents_children_to_another(tmp_path):
+    progress = tmp_path / "progress.json"
+    client, _, _ = toy(ToyServer(posts=4, comments=3))
+
+    def comments(keep: Any) -> Query[Any]:
+        query = client.posts().where(keep).comments().with_parent("post_id")
+        return query.resumable(progress, every=0)
+
+    iterator = iter(comments(lambda post: True))
+    assert ids([next(iterator) for _ in range(4)]) == ["p0c0", "p0c1", "p0c2", "p1c0"]
+    iterator.save_progress()
+    rest = comments(lambda post: post["id"] != "p1").collect()
+    assert [(c["id"], c["post_id"]) for c in rest] == [
+        ("p2c0", "p2"),
+        ("p2c1", "p2"),
+        ("p2c2", "p2"),
+        ("p3c0", "p3"),
+        ("p3c1", "p3"),
+        ("p3c2", "p3"),
+    ]
+
+
+def test_a_parent_gone_between_runs_leaves_the_next_ones_children_whole(tmp_path):
+    server = ToyServer(posts=3, comments=3)
+    client, _, _ = toy(server)
+    query = client.posts().comments().resumable(tmp_path / "progress.json", every=0)
+    iterator = iter(query)
+    assert ids([next(iterator) for _ in range(4)]) == ["p0c0", "p0c1", "p0c2", "p1c0"]
+    iterator.save_progress()
+    del server.posts[1]
+    assert ids(query.collect()) == ["p2c0", "p2c1", "p2c2"]
+
+
+def test_a_checkpoint_names_the_parent_or_the_batch_its_children_belong_to():
+    client, _, _ = toy(ToyServer(posts=4, comments=2))
+    iterator = iter(client.posts().comments())
+    next(iterator)
+    checkpoint = dict(iterator.checkpoint or {})
+    assert checkpoint.pop("key") == "p0"
+
+    def comments_of(posts: list[dict[str, Any]]) -> Node[Any]:
+        pages = [Paged(Request.get(f"posts/{post['id']}/comments"), client._page) for post in posts]
+        return Concat(pages)
+
+    iterator = iter(client.posts()._each(comments_of, Query, batch=2))
+    next(iterator)
+    assert iterator.checkpoint["key"] == ["p0", "p1"]
+    # A checkpoint without a key is taken as it is.
+    assert ids(client.posts().comments().resume(checkpoint).collect())[:2] == ["p0c1", "p1c0"]
+
+
+def test_an_error_in_map_stops_at_that_item_and_retrying_comes_back_to_it():
+    client, _, _ = toy(ToyServer(posts=3))
+    broken = {"p1"}
+
+    def title(post: dict[str, Any]) -> str:
+        if post["id"] in broken:
+            raise KeyError("title")
+        return post["title"]
+
+    iterator = iter(client.posts().map(title))
+    assert next(iterator) == "Post 0"
+    with pytest.raises(KeyError):
+        next(iterator)
+    broken.clear()
+    assert list(iterator) == ["Post 1", "Post 2"]
+
+
+def test_shaping_items_leaves_the_fingerprint_alone():
+    client = searchable()
+    for query in (
+        client.search("cats").comments(order="new"),
+        client.paginate("posts"),
+        client.paginate("posts", limit=3),
+    ):
+        for shaped in (query.map(str), query.where(bool), query.select("id")):
+            assert _fingerprint(shaped) == _fingerprint(query)
+    new, top = (
+        client.search("cats").comments(order=order).select("id") for order in ("new", "top")
+    )
+    assert _fingerprint(new) != _fingerprint(top)
+
+
 # -- resumable queries -----------------------------------------------------
 
 

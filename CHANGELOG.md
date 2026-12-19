@@ -14,6 +14,8 @@ for how to update 1.x code.
 - Checkpoints: any query can continue from where an error or interruption
   stopped it, and `query.resumable(path)` does so by itself when a script is
   run again. A run with a higher limit continues where a lower one stopped.
+  A checkpoint part way through one item's children names that item, so if it
+  is gone when the query continues, its place is not given to the next one.
 - Calls to any endpoint by path (`fetch`, `paginate`), by OpenAPI operation id
   (`call`, `operations`) and with GraphQL (`graphql`).
 - The `socialreaper` command, with indented and coloured output on a
@@ -27,7 +29,11 @@ for how to update 1.x code.
   when a request is redirected, and logs and error messages hide them.
 - `tools.write_csv`, `write_jsonl`, `write_json`, `CsvWriter` and `JsonlWriter`.
   `CsvWriter(progress=iterator)` saves a resumable query's progress only once
-  its rows are written.
+  its rows are written. `fields` picks CSV columns by path.
+- `query.select(...)`, `query.map(fn)` and `query.where(fn)`, which pick
+  values, change items and keep some of them, and give back a query that can
+  still be resumed and written. `--select` does the same on the command line,
+  and `tools.get(item, "snippet.title")` reads one value by its path.
 - `socialreaper.testing`, with mock, recording and replaying transports, and
   an anonymiser for recordings.
 - Retry policies: `Retry(...)` or any function, through the `retry` option.

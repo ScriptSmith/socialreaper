@@ -1,4 +1,4 @@
-"""Small helpers shared by the platform modules."""
+"""Small helpers shared by the platform modules and the rest of the package."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import inspect
 import re
 import warnings
 import weakref
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from types import FunctionType
 from typing import Any, TypeVar
@@ -17,6 +17,7 @@ __all__ = [
     "check_extra_keywords",
     "chunks",
     "compact",
+    "get",
     "link_header",
     "listify",
     "rfc3339",
@@ -73,6 +74,67 @@ def unique(items: Iterable[T]) -> list[T]:
 def compact(mapping: dict[str, Any]) -> dict[str, Any]:
     """A dictionary without its ``None`` values."""
     return {key: value for key, value in mapping.items() if value is not None}
+
+
+def get(
+    item: Any, path: str | Sequence[str | int], default: Any = None, *, separator: str = "."
+) -> Any:
+    """The value at ``path`` inside a nested item, or ``default`` if it has none.
+
+    ``path`` is keys joined by dots, the names that
+    :func:`~socialreaper.tools.flatten` gives columns:
+    ``get(video, "snippet.title")``, or ``"snippet.tags.0"`` for the first
+    entry of a list. An item that has the whole of ``path`` as one key, as
+    flattened items and the results of :meth:`~socialreaper.Query.select`
+    can, gives that key's value. For a key with a dot in it, give the keys as
+    a tuple instead: ``get(item, ("labels", "a.b"))``.
+
+    In a dictionary each part of the path is a key, numbers included; in a
+    list it is a position, counted from 0. ``default`` comes back when a key
+    is missing, a position is past the end, or the path goes on from
+    something that is neither, such as a string or ``None``. A value that is
+    there but ``null`` comes back as ``None``.
+
+    :param item: A dictionary as an API returned it.
+    :param path: Where the value is.
+    :param default: What to return when there is nothing at ``path``.
+    :param separator: What joins the keys in ``path``.
+    """
+    if isinstance(path, str):
+        if isinstance(item, Mapping) and path in item:
+            return item[path]
+        keys: Sequence[str | int] = path.split(separator)
+    else:
+        keys = path
+    value = item
+    for key in keys:
+        if isinstance(value, Mapping):
+            if key in value:
+                value = value[key]
+            elif not isinstance(key, str) and str(key) in value:
+                value = value[str(key)]
+            else:
+                return default
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+            position = _position(key)
+            if position is None or position >= len(value):
+                return default
+            value = value[position]
+        else:
+            return default
+    return value
+
+
+def _position(key: str | int) -> int | None:
+    """``key`` as a position in a list, or ``None`` if it is not a whole number of 0 or more."""
+    if isinstance(key, bool):
+        return None
+    if isinstance(key, int):
+        return key if key >= 0 else None
+    # No list is long enough for more digits, and int() refuses thousands of them.
+    if isinstance(key, str) and key.isascii() and key.isdigit() and len(key) <= 18:
+        return int(key)
+    return None
 
 
 def link_header(value: str | None) -> dict[str, str]:

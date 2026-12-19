@@ -6,6 +6,7 @@ import asyncio
 import csv
 import http.server
 import json
+import logging
 import threading
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from socialreaper.tools import (
     JsonlWriter,
     download,
     flatten,
+    get,
     write_csv,
     write_json,
     write_jsonl,
@@ -64,6 +66,68 @@ def test_flatten_leaves_the_input_alone():
     assert nested == {"a": {"b": 1}}
 
 
+# -- get -------------------------------------------------------------------
+
+THREAD = {
+    "id": "t1",
+    "snippet": {
+        "topLevelComment": {"snippet": {"textOriginal": "First!", "likeCount": 0}},
+        "tags": ["a", "b"],
+        "parent": None,
+    },
+    "sizes": {"75": "small.jpg", "a.b": "dotted"},
+}
+
+
+def test_get_follows_a_dotted_path():
+    assert get(THREAD, "snippet.topLevelComment.snippet.textOriginal") == "First!"
+    assert get(THREAD, "snippet.topLevelComment.snippet.likeCount") == 0
+    assert get(THREAD, "snippet.tags") == ["a", "b"]
+    assert get(THREAD, "snippet.tags.1") == "b"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "missing",
+        "snippet.missing.deeper",
+        "snippet.tags.2",
+        "snippet.tags.x",
+        "snippet.tags.-1",
+        "snippet.tags.\u00b2",
+        "id.0",
+        "snippet.parent.id",
+    ],
+)
+def test_get_gives_the_default_when_there_is_nothing_at_the_path(path):
+    assert get(THREAD, path) is None
+    assert get(THREAD, path, "") == ""
+
+
+def test_get_gives_a_null_that_is_there_and_not_the_default():
+    assert get(THREAD, "snippet.parent", "default") is None
+    assert get(None, "a", "default") == "default"
+
+
+def test_get_reads_numbered_keys_and_takes_the_keys_as_a_tuple():
+    # Some APIs key dictionaries by number, such as image sizes.
+    assert get(THREAD, "sizes.75") == "small.jpg"
+    assert get(THREAD, ("sizes", 75)) == "small.jpg"
+    assert get(THREAD, ("sizes", "a.b")) == "dotted"
+    assert get(THREAD, ("snippet", "tags", 0)) == "a"
+    assert get(THREAD, ("snippet", "tags", True)) is None
+    assert get(THREAD, ()) is THREAD
+    assert get({"tags": [1]}, "tags." + "9" * 5000) is None
+
+
+def test_get_takes_a_whole_path_that_is_one_key_first():
+    flat = {"user.name": "ada", "user": {"name": "grace"}}
+    assert get(flat, "user.name") == "ada"
+    assert get(flat, ("user", "name")) == "grace"
+    assert get({"a": {"b_c": 1}}, "a_b_c", separator="_") is None
+    assert get({"a": {"b": 1}}, "a/b", separator="/") == 1
+
+
 # -- write_csv ---------------------------------------------------------------
 
 
@@ -91,10 +155,70 @@ def test_write_csv_with_fixed_fields(tmp_path):
     assert path.read_text() == "c,a\n3,1\n,4\n"
 
 
+def test_csv_fields_are_paths_into_each_item(tmp_path):
+    path = tmp_path / "data.csv"
+    text = "snippet.topLevelComment.snippet.textOriginal"
+    fields = ["id", text, "snippet.tags", "snippet.tags.0", "sizes.75", "snippet.parent"]
+    write_csv([THREAD, {"id": "t2", "snippet": {"tags": []}}], path, fields=fields)
+    assert header(path) == fields
+    assert rows(path) == [
+        {
+            "id": "t1",
+            text: "First!",
+            "snippet.tags": '["a", "b"]',
+            "snippet.tags.0": "a",
+            "sizes.75": "small.jpg",
+            "snippet.parent": "",
+        },
+        {
+            "id": "t2",
+            text: "",
+            "snippet.tags": "[]",
+            "snippet.tags.0": "",
+            "sizes.75": "",
+            "snippet.parent": "",
+        },
+    ]
+
+
+def test_csv_field_paths_use_the_separator(tmp_path):
+    path = tmp_path / "data.csv"
+    write_csv([{"a": {"b.c": [5]}}], path, fields=["a/b.c/0"], separator="/")
+    assert path.read_text() == "a/b.c/0\n5\n"
+    write_csv(
+        [{"created_at": 1, "user": {"id": 2}}],
+        path,
+        fields=["created_at", "user_id"],
+        separator="_",
+    )
+    assert path.read_text() == "created_at,user_id\n1,2\n"
+
+
+def test_csv_fields_take_keys_with_dots_as_they_are(tmp_path):
+    path = tmp_path / "data.csv"
+    items = [{"id": 1, "user": {"name": "ada", "tags": ["a"]}}]
+    write_csv([flatten(item) for item in items], path, fields=["id", "user.name", "user.tags.0"])
+    assert path.read_text() == "id,user.name,user.tags.0\n1,ada,a\n"
+    selected = [{"id": 1, "snippet.videoId": "v1", "tags": ["a", "b"]}]
+    write_csv(selected, path, fields=["id", "snippet.videoId", "tags"])
+    assert path.read_text() == 'id,snippet.videoId,tags\n1,v1,"[""a"", ""b""]"\n'
+
+
+def test_a_field_that_no_item_has_is_logged(tmp_path, caplog):
+    path = tmp_path / "data.csv"
+    with caplog.at_level(logging.WARNING, logger="socialreaper"):
+        write_csv([{"id": 1, "user": None}], path, fields=["id", "user", "titel", "user.name"])
+        write_csv([], tmp_path / "empty.csv", fields=["titel"])
+    assert [record.getMessage() for record in caplog.records] == [
+        f"{path}: no item written had anything at titel; check the path",
+        f"{path}: no item written had anything at user.name; check the path",
+    ]
+
+
 def test_write_csv_without_flattening_or_headers(tmp_path):
     path = tmp_path / "data.csv"
-    write_csv([{"a": {"b": 1}}], path, flat=False, headers=False)
-    assert path.read_text() == "{'b': 1}\n"
+    write_csv([{"a": {"b": 1}, "c": [1, "é"]}], path, flat=False, headers=False)
+    assert path.read_text() == '"{""b"": 1}","[1, ""é""]"\n'
 
 
 def test_write_csv_handles_commas_quotes_newlines_and_unicode(tmp_path):
@@ -246,6 +370,14 @@ def test_writers_add_to_their_file_when_a_query_continues(tmp_path):
 def test_csv_progress_is_saved_once_the_rows_are_written(tmp_path):
     assert _interrupted(tmp_path, write_csv, "items.csv") == 4
     assert [row["id"] for row in rows(tmp_path / "items.csv")] == EVERYTHING
+
+
+def test_a_selected_query_still_adds_to_its_file_when_it_continues(tmp_path):
+    def write(query, path):
+        return write_csv(query.select("id", parent="post"), path)
+
+    assert _interrupted(tmp_path, write, "items.csv") == 4
+    assert rows(tmp_path / "items.csv") == [{"id": name, "parent": name[:2]} for name in EVERYTHING]
 
 
 def test_a_json_array_is_extended_when_a_query_continues(tmp_path):

@@ -20,7 +20,7 @@ The platform clients are documented on their own pages under
 
 ```{eval-rst}
 .. autoclass:: socialreaper.Query
-   :members: collect, acollect, first, afirst, limit, resume, resumable, continuing, skip_errors, raise_errors, with_parent
+   :members: collect, acollect, first, afirst, limit, select, map, where, resume, resumable, continuing, skip_errors, raise_errors, with_parent
 
 .. autoclass:: socialreaper.QueryIterator
    :members: checkpoint, save_progress, close
@@ -49,7 +49,7 @@ The platform clients are documented on their own pages under
 
 ```{eval-rst}
 .. automodule:: socialreaper.tools
-   :members: write_csv, write_jsonl, write_json, CsvWriter, JsonlWriter, flatten, download
+   :members: write_csv, write_jsonl, write_json, CsvWriter, JsonlWriter, get, flatten, download
    :member-order: bysource
 ```
 

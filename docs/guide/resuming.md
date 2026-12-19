@@ -60,15 +60,32 @@ with CsvWriter("comments.csv", append=True, progress=iterator) as out:
 
 `write_csv` does this by itself.
 
+The writers can only tell that a query is continuing when they are given the
+query itself. Wrapped in a generator expression, or in a progress bar such as
+`tqdm`, it is like any other iterable: the writer replaces its file instead of
+adding to it, and `write_csv` cannot hold the progress back until the CSV is
+written. To change the items, use {meth}`~socialreaper.Query.select`,
+{meth}`~socialreaper.Query.map` or {meth}`~socialreaper.Query.where`, which
+return a query (see [](queries.md)):
+
+```python
+query = youtube.channel("@BBCNews").videos().comments().resumable("comments.progress")
+write_csv(query.select("id", text="snippet.topLevelComment.snippet.textOriginal"), "comments.csv")
+```
+
+Something else around the items needs `append=query.continuing`, and a CSV
+also needs a `CsvWriter` given the query's iterator, as above.
+
 Use one progress file per query. The file records which query it belongs to,
 and a different query refuses it with a `ConfigurationError`. A query is known
 by its platform and its steps, with the arguments given to each, so changing
 an argument of any step, adding or removing a `.limit()`, or giving a step a
 `limit` it did not have or taking one away, makes a different query. The
 numbers given as limits can change between runs, and so can the client's
-`page_size`: a limit counts items over all the runs together. A query that
-stopped at its limit collects nothing more with the same limit, and a higher
-one continues from where it stopped. When a later step has a limit, as in
+`page_size`, the functions given to `map` and `where`, and the paths given to
+`select`. A limit counts items over all the runs together. A query that stopped at its limit
+collects nothing more with the same limit, and a higher one continues from
+where it stopped. When a later step has a limit, as in
 `x.user("NASA").posts(limit=500)`, a higher limit gives more for the last
 parent reached and for the parents still to come. Parents before the last
 one are not visited again. A progress file written by another version of
@@ -169,6 +186,9 @@ query with a higher limit continues.
   again.
 - Lists that change while you read them (live streams, newest-first feeds)
   can shift between the first run and the resumed one, on any platform and
-  with any tool.
+  with any tool. When a run stopped part way through one item's children,
+  such as a post's comments, and that item is no longer the next one when the
+  query continues, because it was deleted or a `where` now leaves it out, the
+  next item's children start from the beginning.
 - socialreaper 1.x resumed with `page_jump(count)`, which fetched and threw
   away pages to get back to its place. Checkpoints replace it.
