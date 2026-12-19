@@ -26,7 +26,8 @@ for how to update 1.x code.
 - `from_env()` on every client, reading `SOCIALREAPER_<PLATFORM>_<FIELD>`
   variables from the environment and from `./.env`.
 - Credentials go only to the platform's own host and only over HTTPS, also
-  when a request is redirected, and logs and error messages hide them.
+  when a request is redirected, and logs, error messages and checkpoints
+  hide them.
 - `tools.write_csv`, `write_jsonl`, `write_json`, `CsvWriter` and `JsonlWriter`.
   `CsvWriter(progress=iterator)` saves a resumable query's progress only once
   its rows are written. `fields` picks CSV columns by path.
@@ -39,6 +40,27 @@ for how to update 1.x code.
 - Retry policies: `Retry(...)` or any function, through the `retry` option.
 - A warning when a keyword sent to the API looks like a misspelling of one of
   the method's own arguments, or is `limit` on a method without one.
+- Platforms of your own: a `Client` subclass in your own code gets queries,
+  checkpoints, `from_env()` and the command line, through `--load MODULE`,
+  the `SOCIALREAPER_PLATFORMS` variable or `main(platforms=...)`. The
+  hooks it may override and the helpers it may call are listed in the guide
+  and kept stable within a major version. It cannot override the methods
+  that keep credentials to their hosts, or take a built-in platform's name.
+- `CookieAuth`, for services that keep a session in cookies, and
+  `Auth.observe(sent, response)`, which sees the responses to requests an auth
+  added credentials to. `Client._follow(request, ensure=False)` lets an auth
+  start a session from `acquire`.
+- `Client._recover(error)`, for putting right what caused an error, such as an
+  identifier the service changed, before the request is sent again.
+- `Client._new_transport()` and `_new_async_transport()`, and a written
+  contract for transports.
+- `BlockedError` and `SchemaError`, which `skip_errors()` never skips, and
+  `Response.need(path)`, which raises `SchemaError` when a value the client
+  depends on is missing.
+- The `Call` effect, for work that blocks, which the asynchronous driver runs
+  in a worker thread, and the `Effect` type for annotating generators.
+- `Headers.get_all()` and `Headers.without()`; `json_response` takes header
+  pairs.
 
 ### Changed
 

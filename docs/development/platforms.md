@@ -1,5 +1,9 @@
 # Writing a platform module
 
+This page is about adding a platform to socialreaper itself. For a platform
+in your own code, start with [](../guide/own-platforms.md), which lists the
+hooks that stay stable for code outside the package.
+
 A platform is one module in `socialreaper/platforms/` holding a subclass of
 `Client` and the query classes its methods return, a test module, a directory
 of recorded cassettes and a page of documentation. `twitch.py` and
@@ -63,6 +67,8 @@ Override these hooks as the API needs:
 | `_prepare(request)` | Add default parameters or headers that every request needs (call `super()._prepare` first). |
 | `_credential_hosts()` | The hosts that may receive credentials. Defaults to the base URL's host; a request to any other host is sent without them. Override when the API spans several hosts. Credentials go to these hosts over HTTPS (plain HTTP only to `localhost`), on the usual port unless a host is named with its port, or to exactly the scheme, host and port of the base URL. The same check applies at each redirect. |
 | `_operation_request(spec, operation, arguments)` | How `call()` turns an OpenAPI operation into a request, for APIs whose description encodes parameters differently from what the server accepts. |
+| `_recover(error)` | Put right what caused an error that `_error` returned, such as an identifier the service changed, and return `True` to send the request again. Asked at most once per request. |
+| `_new_transport()`, `_new_async_transport()` | Make the transports, for a platform that sends requests other than with httpx. See `socialreaper/transport.py` for what a transport must do. |
 
 Class attributes worth knowing: `min_interval` (default seconds between
 requests), `openapi_url` (enables `call()` and `operations()`), and

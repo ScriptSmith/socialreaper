@@ -25,6 +25,9 @@ for thread in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
   OpenAPI operation id, or with GraphQL, with the same paging and retries.
 - **A command line** that mirrors the Python API, writing JSON Lines, JSON or
   CSV.
+- **Platforms of your own.** A platform socialreaper does not include can be
+  written in your own code and gets the same queries, checkpoints and
+  command line.
 
 ```{toctree}
 :maxdepth: 2
@@ -37,6 +40,7 @@ guide/errors
 guide/resuming
 guide/any-endpoint
 guide/cli
+guide/own-platforms
 migrating
 ```
 

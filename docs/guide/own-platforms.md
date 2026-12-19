@@ -1,0 +1,410 @@
+# Platforms of your own
+
+A platform that socialreaper does not include can live in your own code as a
+subclass of {class}`~socialreaper.Client`. It gets everything the built-in
+platforms get: chained queries that work with `for` and `async for`,
+checkpoints and `resumable()`, pacing, retries, `from_env()`, the writers and
+the command line.
+
+This page covers what such a client can override and call, and the parts of
+socialreaper written for services that work differently from a typical API:
+sessions kept in cookies, identifiers that the service changes from time to
+time, work that needs another program, and transports other than httpx.
+[](../development/platforms.md) describes the hooks in more detail, as they
+are used by the platforms in the package.
+
+## A minimal client
+
+```python
+from typing import Unpack
+
+from socialreaper import Client, ClientOptions, Item, Query, Request, Response
+from socialreaper.auth import HeaderAuth
+from socialreaper.query import Fixed, Page, Paged
+
+
+class Posts(Query[Item]):
+    def comments(self, *, limit: int | None = None) -> Query[Item]:
+        """Each post's comments.
+
+        :param limit: Most comments for each post.
+        """
+        client = self._client
+        return self._each(
+            lambda post: Paged(Request.get(f"posts/{post['id']}/comments"), client._page, limit),
+            Query,
+        )
+
+
+class Forum(Client):
+    """A forum's API."""
+
+    name = "forum"  # SOCIALREAPER_FORUM_API_KEY, and `socialreaper forum ...`
+    title = "Forum"
+    base_url = "https://forum.example/api"
+    env = ("api_key",)
+
+    def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
+        super().__init__(HeaderAuth("X-Api-Key", api_key), **options)
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        cursor = body.get("next")
+        following = response.request.with_params(cursor=cursor) if cursor else None
+        return Page(body["items"], following)
+
+    def posts(self, *, limit: int | None = None) -> Posts:
+        """The newest posts.
+
+        :param limit: Most posts.
+        """
+        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+```
+
+`Forum.from_env().posts(limit=50).comments().resumable("comments.progress")`
+then works like any built-in platform.
+
+A client's `name` cannot be one of the built-in platforms' names, in any
+case, since the name chooses the environment variables credentials are read
+from. A subclass of a built-in client, such as one that adds a method to
+`YouTube`, keeps the built-in name and its variables.
+
+## What you can override and call
+
+These are the extension points. They keep their names and behaviour across
+releases of the same major version, and the changelog lists any change to them
+under its own heading.
+
+Override on the client:
+
+| Hook | What it does |
+| --- | --- |
+| `_page(response)` | Splits a list response into its items and the request for the next page. |
+| `_error(response)` | Returns the error a response amounts to, or `None`. |
+| `_rate_limit(response)` | Reads rate-limit headers. |
+| `_bucket(request)` | Names the rate limit a request counts against. |
+| `_prepare(request)` | Adds defaults every request needs, without credentials. |
+| `_credential_hosts()` | The hosts that may receive credentials. |
+| `_recover(error)` | Puts right what caused an error, so the request is sent again. See below. |
+| `_new_transport()`, `_new_async_transport()` | Make the transports. See below. |
+| `_operation_request(...)`, `_source()` | For OpenAPI calls, and telling resumable queries apart. |
+
+Call from your code: `_exchange(request)` (send one request through the whole
+pipeline), `_follow(request, ...)` (from an auth, see below), `_fail(...)`,
+`_page_size(...)`, `_until(...)`, `_limiter.space(...)`, and on queries
+`_each(...)`, `_key(item)` and `_known`. Everything in
+{mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`, the effects in
+{mod}`socialreaper.http` and {mod}`socialreaper.testing` are part of it too.
+
+`_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials` and
+`_outgoing` cannot be overridden: a class that defines one, or inherits one
+from a class other than `Client`, is refused when it is created. Together
+they fetch credentials, keep them to the hosts allowed to receive them and
+keep them out of messages.
+
+## Sessions kept in cookies
+
+{class}`~socialreaper.auth.CookieAuth` sends cookies and keeps the ones that
+responses set. Cookies go only to the client's credential hosts. A cookie a
+response sets goes back to the host that set it, or to every host under its
+`Domain`; cookies given to the constructor go to all credential hosts. A
+`Domain` that many sites share, such as `co.uk`, is refused. The values it
+holds are secret, and so are the last hundred it let go, so a cookie the
+service replaced is still hidden in logs and error messages. The responses
+that `_page`, `_error` and errors see have no `Set-Cookie` headers.
+
+An auth that starts its own session sends requests from
+{meth}`~socialreaper.auth.Auth.acquire` with `client._follow(request,
+ensure=False)`. That sends the cookies held so far, follows redirects, and
+passes each response to {meth}`~socialreaper.auth.Auth.observe`, where
+`CookieAuth` keeps the cookies:
+
+```python
+from socialreaper.auth import CookieAuth
+
+
+class Session(CookieAuth):
+    refreshable = True  # start again when the service rejects the session
+
+    def ready(self, now):
+        return "csrftoken" in self
+
+    def acquire(self, client):
+        yield from client._follow(Request.get("https://forum.example/"), ensure=False)
+
+    def apply(self, request):
+        request = super().apply(request)
+        return request.with_headers(**{"X-CSRFToken": self.get("csrftoken") or ""})
+
+    def invalidate(self):
+        self.clear()
+```
+
+`client._follow(request, credentials=False)` sends a request with no
+credentials at all, such as for a script on another host. Inside `acquire`,
+do not use `client._exchange` for a request that needs credentials: it waits
+for `acquire` to finish.
+
+Any {class}`~socialreaper.auth.Auth` can override `observe` to read what
+responses give back. It is called only for responses to requests that the
+auth added credentials to.
+
+## Identifiers the service changes
+
+Some services name their operations with identifiers that change when the
+service ships a new version. Keep such values out of requests: checkpoints
+store requests, and a checkpoint can outlive the identifier. Build the
+request with a stable name and fill in the current identifier in
+{meth}`~socialreaper.auth.Auth.apply`, which may change the URL or body as
+long as the request still goes to a credential host:
+
+```python
+class Operations(Auth):
+    def apply(self, request):
+        head, _, name = request.url.rpartition("/")
+        if name in self.ids:  # "graphql/UserPosts" is what checkpoints keep
+            request = request.replace(url=f"{head}/{self.ids[name]}/{name}")
+        return request
+```
+
+When the service rejects an identifier, have `_error` return an error class of
+your own and `_recover` mark the identifiers as out of date:
+
+```python
+class StaleOperation(FatalApiError):
+    pass
+
+
+class Forum(Client):
+    def _error(self, response):
+        if response.status == 404 and response.request.url.startswith("graphql/"):
+            return self._fail(response, StaleOperation, message="the operation id changed")
+        return super()._error(response)
+
+    def _recover(self, error):
+        if isinstance(error, StaleOperation):
+            self._auth.ids = {}  # ready() is now False, so acquire() reads them again
+            return True
+        return False
+```
+
+`_recover` is asked about each error from `_error`, at most once for each
+request and before the retry policy. When it returns `True` the request is
+sent again, and the auth's `ready()` and `acquire()` fetch whatever was
+marked out of date.
+
+## Steps of your own
+
+A query is a chain of steps from {mod}`socialreaper.query`:
+{class}`~socialreaper.query.Paged` follows a list one page after another,
+{class}`~socialreaper.query.Fixed` gives items that are already known, and
+`Query._each` runs a step for each item of the query before it.
+{class}`~socialreaper.query.Custom` runs any generator, but it resumes by
+running the generator again and dropping the items it gave before.
+
+A list whose pages each link to several more, such as a comment tree with a
+"more replies" link under each thread, needs a step of its own: a subclass
+of {class}`~socialreaper.query.Node`. Its `flow(client, state)` is a
+generator. It gets responses with `yield from client._exchange(request)`,
+yields an {class}`~socialreaper.query.Emit` for each item with the
+checkpoint to continue after that item, and returns the checkpoint to
+continue from when its limit stops it, or `None` when nothing is left. A
+checkpoint is a dict of JSON values, and {data}`~socialreaper.query.DONE`
+says that nothing is left. This one keeps the pages still to read, and how
+many items of the first of them it has given:
+
+```python
+from dataclasses import dataclass
+
+from socialreaper import ConfigurationError
+from socialreaper.query import DONE, Emit, Flow, Node, State
+
+
+@dataclass(frozen=True)
+class Thread(Node[Item]):
+    post: str
+    limit: int | None = None
+
+    def flow(self, client, state: State | None) -> Flow[Item]:
+        if state is not None and state.get("done"):
+            return None
+        if state is not None and set(state) != {"pages", "given"}:
+            raise ConfigurationError("the checkpoint is not one of Thread's")
+        pages = list(state["pages"]) if state else [f"posts/{self.post}/comments"]
+        given = state["given"] if state else 0
+        count = 0
+        while pages:
+            response = yield from client._exchange(Request.get(pages[0]))
+            comments = response.need("comments")
+            later = pages[1:] + response.need("more")  # links to more replies
+            for index in range(given, len(comments)):
+                count += 1
+                if index + 1 < len(comments):
+                    after = {"pages": pages, "given": index + 1}
+                else:
+                    after = {"pages": later, "given": 0} if later else DONE
+                yield Emit(comments[index], after)
+                if self.limit is not None and count >= self.limit:
+                    return None if after is DONE else after
+            pages, given = later, 0
+        return None
+```
+
+`Posts.comments` would then return
+`self._each(lambda post: Thread(post["id"], limit), Comments)`.
+
+Checkpoints are written to files, so keep credentials out of them: let the
+auth add them in `apply`, and keep only what identifies the next request.
+
+## Work that is not an HTTP request
+
+An auth or a {class}`~socialreaper.query.Custom` flow that needs to run
+something that blocks, such as another program or a browser, yields a
+{class}`~socialreaper.http.Call` effect. The synchronous driver calls the
+function in place. The asynchronous one runs it in a worker thread, so that
+other queries go on in the meantime. Its return value comes back from the
+`yield`, and an exception it raises is raised there, with a `StopIteration`
+turned into a `RuntimeError` as a generator would turn it:
+
+```python
+from socialreaper.http import Call
+
+
+class BrowserSession(CookieAuth):
+    def acquire(self, client):
+        cookies = yield Call(read_cookies_with_a_browser, "starting a session")
+        for name, value, domain in cookies:
+            self.set(name, value, domain=domain)
+```
+
+Annotate generators that yield effects as `Generator[Effect, Any, ...]`, with
+{data}`~socialreaper.http.Effect` from {mod}`socialreaper.http`.
+
+## Errors that affect every request
+
+Two error classes are for failures that skipping one item cannot help:
+
+- {class}`~socialreaper.BlockedError`: the service refused the client as a
+  whole, such as by asking for a check the client cannot pass. It is not
+  retried.
+- {class}`~socialreaper.SchemaError`: a response lacks something the client
+  depends on, so the API has changed.
+
+{meth}`~socialreaper.Query.skip_errors` never skips either, whatever classes
+it is given. Subclass them for the service's own cases.
+
+{meth}`Response.need(path) <socialreaper.Response.need>` reads a value the
+client cannot do without and raises `SchemaError` when it is missing, naming
+what was missing. Use it for cursors and the lists that hold items, where
+`.get()` would end the results early without saying so:
+
+```python
+def _page(self, response):
+    timeline = response.need("data.user.timeline")
+    cursor = response.need("data.user.timeline.cursor")  # null on the last page
+    ...
+```
+
+Read values that a service leaves out to mean "no more", such as a cursor
+missing from the last page, with `.get()`.
+
+## Transports
+
+A client makes its transports with `_new_transport()` and, once for each
+event loop, `_new_async_transport()`. Override them to send requests some
+other way; read `self.timeout` and `self.proxy` for the client's settings.
+A `transport=` given to the constructor still wins.
+
+```python
+class Forum(Client):
+    def _new_transport(self):
+        return MyTransport(timeout=self.timeout, proxy=self.proxy)
+
+    def _new_async_transport(self):
+        return MyAsyncTransport(timeout=self.timeout, proxy=self.proxy)
+```
+
+A transport has `send(request)` and `close()`, or `asend(request)` and
+`aclose()`, and returns a {class}`~socialreaper.Response`. To keep the
+client's guarantees it must:
+
+- send the request as given and add no credentials or cookies of its own;
+- return redirects without following them, so that the client decides at
+  each step whether credentials go along;
+- keep no cookies that responses set, since the client's auth sees them;
+- keep each value of a repeated header such as `Set-Cookie` as a separate
+  pair in the response's headers;
+- not retry, and raise {class}`~socialreaper.transport.TransportError` when no
+  response arrives, with `retryable` saying whether sending again could work.
+
+A transport that keeps a session of its own, such as one that sends requests
+from a browser, holds cookies and may follow redirects itself. Those
+credentials never pass through the client, which can neither keep them to the
+credential hosts nor hide them. Such a transport must send its session only
+to the hosts it belongs to, and its client's auth should add nothing that may
+not go wherever the transport sends a request.
+
+The client adds its `User-Agent` to every request that has none
+(`socialreaper/<version>` unless `user_agent=` says otherwise).
+
+## The command line
+
+`--load` adds the platforms that a module defines to the `socialreaper`
+command. The module is imported as `python -m` would import it: from the
+current directory or from the installed packages.
+
+```sh
+socialreaper --load mytool.forum forum posts --limit 10 comments -o comments.jsonl
+socialreaper --load mytool.forum:Forum forum --help    # one class only
+socialreaper --load mytool platforms                   # every client mytool imports
+```
+
+`--load` adds every subclass of `Client` with a `name` that the module
+defines or imports, apart from the built-in platforms. It can be given more
+than once, anywhere on the line. To load modules on every run, list them in
+the `SOCIALREAPER_PLATFORMS` environment variable, separated by spaces or
+commas. socialreaper reads that variable from the environment only, never
+from a `.env` file, because loading a module runs its code. For the same
+reason the modules it names are imported from the installed packages only,
+not from the current directory, so that a file in whatever directory the
+command runs in cannot take their place.
+
+The command line reads the client's constructor arguments, methods and
+docstrings as it does for the built-in platforms, `--help` included.
+
+A script of your own can call `socialreaper.cli.main` with the platforms to
+offer, in place of the built-in ones:
+
+```python
+from socialreaper.cli import main
+from socialreaper.platforms import all_platforms
+
+from .forum import Forum
+
+if __name__ == "__main__":
+    raise SystemExit(main(platforms={**all_platforms(), "forum": Forum}))
+```
+
+## Testing
+
+{class}`~socialreaper.testing.MockTransport` answers requests from a function,
+with no network:
+
+```python
+from socialreaper.testing import MockTransport, instant, json_response
+
+
+def site(request):
+    assert request.headers["X-Api-Key"] == "key"
+    return json_response({"items": [{"id": "p1"}]})
+
+
+def test_posts():
+    forum = Forum(api_key="key", transport=MockTransport(site))
+    instant(forum)  # waits return at once
+    assert forum.posts().collect() == [{"id": "p1"}]
+```
+
+{func}`~socialreaper.testing.json_response` takes header pairs for a header
+that repeats, such as a page that starts a session:
+`json_response(text="", headers=[("Set-Cookie", "csrftoken=abc"), ("Set-Cookie", "sid=s1")])`.

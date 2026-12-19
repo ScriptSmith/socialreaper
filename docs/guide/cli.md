@@ -36,6 +36,10 @@ socialreaper twitch user twitchdev --help    # the same, part way along a chain
 
 Help needs no credentials and sends no requests.
 
+`--load MODULE` adds the platforms a module of your own defines, and the
+`SOCIALREAPER_PLATFORMS` environment variable names modules to load on every
+run. [](own-platforms.md) describes both.
+
 ## Credentials
 
 Credentials come from environment variables named

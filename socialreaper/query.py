@@ -5,7 +5,8 @@ iterated, with ``for`` or with ``async for``: the same object supports both.
 
 Underneath, a query is a tree of :class:`Node` objects. Each node's
 :meth:`Node.flow` is a generator that yields *effects* (:class:`Send` a
-request, :class:`Sleep` for a while) and receives their results, and yields
+request, :class:`Sleep` for a while, :class:`Call` a function that blocks)
+and receives their results, and yields
 :class:`Emit` for each item it produces. Flows never do I/O themselves, so
 every pagination loop, limit, retry and rate-limit wait is written once and
 driven either by :func:`run_sync` or by :func:`run_async`.
@@ -19,6 +20,7 @@ with a higher limit can carry on; a flow that has nothing more returns
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import copy
 import hashlib
@@ -37,13 +39,24 @@ from typing import TYPE_CHECKING, Any, Final, Generic, TypeAlias, TypeVar, cast
 from .exceptions import (
     ApiError,
     AuthenticationError,
+    BlockedError,
     ConfigurationError,
     ForbiddenError,
     NetworkError,
     NotFoundError,
     RateLimitError,
+    SchemaError,
 )
-from .http import CREDENTIAL_PARAMS, Request, Response, Send, Sleep
+from .http import (
+    CREDENTIAL_PARAMS,
+    Call,
+    Effect,
+    Request,
+    Response,
+    Send,
+    Sleep,
+    credential_header,
+)
 from .transport import TransportError
 from .util import check_extra_keywords, get
 
@@ -61,6 +74,7 @@ __all__ = [
     "Emit",
     "Filtered",
     "Fixed",
+    "Flow",
     "Item",
     "Limited",
     "Mapped",
@@ -71,6 +85,7 @@ __all__ = [
     "Query",
     "QueryIterator",
     "SkipRule",
+    "State",
     "advance",
     "run_async",
     "run_sync",
@@ -82,7 +97,7 @@ log = logging.getLogger("socialreaper")
 SkipRule = type[ApiError] | Callable[[ApiError], bool]
 
 #: Errors that say nothing about one parent in particular.
-_NEVER_SKIPPED = (AuthenticationError, RateLimitError, NetworkError)
+_NEVER_SKIPPED = (AuthenticationError, RateLimitError, NetworkError, BlockedError, SchemaError)
 
 
 def _skips(rules: tuple[SkipRule, ...], error: ApiError) -> bool:
@@ -100,7 +115,6 @@ Q = TypeVar("Q", bound="Query[Any]")
 Item: TypeAlias = dict[str, Any]
 #: Where a flow has got to, as plain JSON-serialisable data.
 State: TypeAlias = dict[str, Any]
-Effect: TypeAlias = Send | Sleep
 
 #: The checkpoint of a finished flow.
 DONE: Final[State] = {"done": True}
@@ -157,7 +171,7 @@ class Page(Generic[T]):
     next: Request | None = None
 
 
-Flow: TypeAlias = Generator["Effect | Emit[T]", Any, "State | None"]
+Flow: TypeAlias = Generator[Effect | Emit[T], Any, State | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,11 +231,12 @@ _WITHHELD = "REDACTED"
 
 
 def _saved(request: Request) -> dict[str, Any]:
-    """``request`` as a checkpoint keeps it, without the values of credential parameters.
+    """``request`` as a checkpoint keeps it, without the values of credentials.
 
-    A caller can put a credential in a request's parameters, or in the query
-    string of a URL. Checkpoints are written to files and printed, so they
-    keep a placeholder instead, which :func:`_restored` fills in again.
+    A caller can put a credential in a request's parameters, in the query
+    string of a URL, or in a header such as ``Authorization`` or ``Cookie``.
+    Checkpoints are written to files and printed, so they keep a placeholder
+    instead, which :func:`_restored` fills in again.
     """
     data = request.to_dict()
     params = data.get("params")
@@ -229,6 +244,11 @@ def _saved(request: Request) -> dict[str, Any]:
         data["params"] = {
             name: _WITHHELD if name.lower() in CREDENTIAL_PARAMS else value
             for name, value in params.items()
+        }
+    headers = data.get("headers")
+    if headers:
+        data["headers"] = {
+            name: _WITHHELD if credential_header(name) else value for name, value in headers.items()
         }
     return data
 
@@ -245,9 +265,21 @@ def _restored(data: Mapping[str, Any], origin: Request) -> Request:
         for name, value in request.params.items()
         if name.lower() in CREDENTIAL_PARAMS and value == _WITHHELD
     ]
-    if not withheld:
-        return request
-    return request.with_params(**{name: origin.params.get(name) for name in withheld})
+    if withheld:
+        request = request.with_params(**{name: origin.params.get(name) for name in withheld})
+    if any(
+        credential_header(name) and value == _WITHHELD for name, value in request.headers.items()
+    ):
+        given = {name.lower(): value for name, value in origin.headers.items()}
+        headers = {}
+        for name, value in request.headers.items():
+            if credential_header(name) and value == _WITHHELD:
+                value = given.get(name.lower())
+                if value is None:
+                    continue
+            headers[name] = value
+        request = request.replace(headers=headers)
+    return request
 
 
 class Node(Generic[T]):
@@ -429,6 +461,7 @@ class Custom(Node[T]):
     ``run()`` is a generator, usually a closure or a method of the client,
     that gets responses with
     ``response = yield from client._exchange(request)`` and yields plain items.
+    It may also yield a :class:`~socialreaper.http.Call` for work that blocks.
     Its checkpoint is coarse: resuming runs it again from the start and drops
     the items already delivered.
     """
@@ -453,7 +486,7 @@ class Custom(Node[T]):
             except StopIteration:
                 return None
             result, error = None, None
-            if isinstance(step, (Send, Sleep)):
+            if isinstance(step, (Send, Sleep, Call)):
                 try:
                     result = yield step
                 except GeneratorExit:
@@ -624,9 +657,15 @@ def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
                 if isinstance(effect, Sleep):
                     client._sleep(effect.seconds)
                     result = None
+                elif isinstance(effect, Call):
+                    result = _call(effect.function)
                 else:
                     result = transport.send(client._outgoing(effect.request))
             except TransportError as exc:
+                effect = steps.throw(exc)
+            except Exception as exc:
+                if not isinstance(effect, Call):
+                    raise
                 effect = steps.throw(exc)
             else:
                 effect = steps.send(result)
@@ -650,9 +689,15 @@ async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
                 if isinstance(effect, Sleep):
                     await client._asleep(effect.seconds)
                     result = None
+                elif isinstance(effect, Call):
+                    result = await asyncio.to_thread(_call, effect.function)
                 else:
                     result = await transport.asend(client._outgoing(effect.request))
             except TransportError as exc:
+                effect = steps.throw(exc)
+            except Exception as exc:
+                if not isinstance(effect, Call):
+                    raise
                 effect = steps.throw(exc)
             else:
                 effect = steps.send(result)
@@ -660,6 +705,18 @@ async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
         return stop.value
     finally:
         steps.close()
+
+
+def _call(function: Callable[[], R]) -> R:
+    """Run a :class:`Call`'s function, raising RuntimeError where it raises StopIteration.
+
+    A StopIteration cannot be raised into a generator, and on Python 3.11 one
+    raised in a worker thread leaves the task waiting for it waiting forever.
+    """
+    try:
+        return function()
+    except StopIteration as exc:
+        raise RuntimeError("a Call's function raised StopIteration") from exc
 
 
 #: The version of the progress file's format. Files of another version are refused.
@@ -1114,7 +1171,10 @@ class Query(Generic[T]):
         Skipped errors are logged as warnings.
 
         Errors that affect every parent alike are never skipped: bad
-        credentials, throttling and quotas, and network failures.
+        credentials, throttling and quotas, network failures, a service
+        that refuses the client (:class:`~socialreaper.BlockedError`) and
+        responses that lack what the client depends on
+        (:class:`~socialreaper.SchemaError`).
         """
         chosen = errors or (NotFoundError, ForbiddenError)
 
