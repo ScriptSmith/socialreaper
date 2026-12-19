@@ -53,7 +53,8 @@ class Parameter:
     required: bool = False
     description: str = ""
     enum: tuple[str, ...] = ()
-    #: Whether a list value repeats the parameter (true) or is joined with commas.
+    #: Whether a list value in the query repeats the parameter (true) or is joined
+    #: with commas. A list in a path or header is always joined with commas.
     explode: bool = True
     #: Whether a path value may contain ``/``.
     multi_segment: bool = False
@@ -111,8 +112,9 @@ class Operation:
     def request(self, server: str = "", /, **arguments: Any) -> Request:
         """Build the request for this operation from keyword arguments.
 
-        ``None`` values are left out. List values repeat the parameter or are
-        joined with commas, as the description says.
+        ``None`` values are left out. List values in the query repeat the
+        parameter or are joined with commas, as the description says. In a
+        path or header they are joined with commas.
 
         :raises ConfigurationError: For an argument the operation does not
             have, or a required parameter that is missing.
@@ -134,13 +136,16 @@ class Operation:
             if value is None:
                 continue
             given.add(parameter.name)
-            if isinstance(value, (list, tuple, set, frozenset)) and not parameter.explode:
-                value = ",".join(str(item) for item in value)
+            many = isinstance(value, (list, tuple, set, frozenset))
+            items = value if many else (value,)
             if parameter.location == "path":
                 safe = "/" if parameter.multi_segment else ""
-                path = path.replace("{" + parameter.name + "}", quote(str(value), safe=safe))
+                text = ",".join(quote(str(item), safe=safe) for item in items)
+                path = path.replace("{" + parameter.name + "}", text)
             elif parameter.location == "header":
-                headers[parameter.name] = str(value)
+                headers[parameter.name] = ",".join(str(item) for item in items)
+            elif many and not parameter.explode:
+                params[parameter.name] = ",".join(str(item) for item in items)
             else:
                 params[parameter.name] = value
         missing = [p.name for p in self.parameters if p.required and p.name not in given]

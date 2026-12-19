@@ -124,6 +124,30 @@ def test_path_parameters_are_quoted():
     assert files.url == "/files/docs/read%20me.md"
 
 
+@pytest.mark.parametrize("explode", [None, True, False])
+def test_lists_in_a_path_or_header_are_joined_with_commas(explode):
+    style = {} if explode is None else {"explode": explode}
+    spec = OpenAPI.from_document(
+        {
+            "openapi": "3.1.0",
+            "paths": {
+                "/things/{ids}": {
+                    "get": {
+                        "operationId": "things",
+                        "parameters": [
+                            {"name": "ids", "in": "path", "required": True, **style},
+                            {"name": "X-Tags", "in": "header", **style},
+                        ],
+                    }
+                }
+            },
+        }
+    )
+    request = spec.operation("things").request(ids=["a", "b/c,d"], x_tags=["x", "y"])
+    assert request.url == "/things/a,b%2Fc%2Cd"
+    assert request.headers == {"X-Tags": "x,y"}
+
+
 def test_unknown_and_missing_arguments_are_reported():
     spec = OpenAPI.from_document(DOCUMENT)
     with pytest.raises(ConfigurationError, match="did you mean max_results"):
