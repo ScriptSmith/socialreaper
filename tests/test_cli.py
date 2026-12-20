@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import inspect
 import io
 import json
 import os
@@ -483,6 +484,24 @@ def test_help_at_every_level():
     assert "can be followed by: comments" in out
     _, out, _ = run("toy", "posts", "comments", "--help")
     assert "usage: ... comments [options]" in out
+
+
+def test_step_help_wraps_prose_again_once_markup_is_gone():
+    prose = """Posts that match a search. Without credentials the query stops with an
+    :class:`~socialreaper.exceptions.AuthenticationError`. With credentials the
+    client logs in at that point and carries on, like this::
+
+        toy.search("cats")
+          .comments()
+    """
+    assert cli._prose(inspect.cleandoc(prose)) == [
+        "Posts that match a search. Without credentials the query stops with an",
+        "AuthenticationError. With credentials the client logs in at that point and",
+        "carries on, like this:",
+        "",
+        '    toy.search("cats")',
+        "      .comments()",
+    ]
 
 
 def test_usage_errors_exit_with_2():

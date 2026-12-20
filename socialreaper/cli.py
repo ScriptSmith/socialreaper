@@ -287,6 +287,24 @@ def _plain(text: str) -> str:
     return text.replace("``", "")
 
 
+def _prose(text: str, width: int = 79) -> list[str]:
+    """Docstring prose as lines for a terminal.
+
+    Paragraphs are wrapped again, as removing markup shortens their lines,
+    and indented blocks such as examples are kept as they are.
+    """
+    lines: list[str] = []
+    for block in re.split(r"\n\s*\n", _plain(text).strip()):
+        if lines:
+            lines.append("")
+        if any(line.startswith(" ") for line in block.splitlines()):
+            lines += block.splitlines()
+            continue
+        paragraph = re.sub(r"::$", ":", " ".join(block.split()))
+        lines += textwrap.wrap(paragraph, width, break_long_words=False, break_on_hyphens=False)
+    return lines
+
+
 def _summary(obj: object) -> str:
     text = inspect.getdoc(obj) or ""
     return _plain(text.split("\n\n", 1)[0].replace("\n", " ").strip())
@@ -601,7 +619,10 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     text = inspect.getdoc(method) or ""
     fields = re.search(r"^\s*:(param|raises|returns?|rtype|type)\b", text, re.MULTILINE)
     prose = text[: fields.start()] if fields else text
-    lines = [f"usage: ... {' '.join(usage)} [options]", "", _plain(prose.strip())]
+    lines = [f"usage: ... {' '.join(usage)} [options]"]
+    about = _prose(prose)
+    if about:
+        lines += ["", *about]
     if options:
         lines += ["", "options:", *_table(options)]
     lines += ["", "global options (anywhere on the line):", *_global_options()]
