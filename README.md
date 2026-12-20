@@ -11,12 +11,40 @@ Pinterest, Stack Exchange, Threads, Tumblr, Twitch, X, and YouTube.
 ![On the command line, socialreaper writes the comments on every video of a YouTube channel to a CSV file while a progress line counts them. It saves an X account's posts to a JSON Lines file with a checkpoint: it waits out the rate limit and stops at Ctrl-C, saving its progress, and the same command run again continues to the end. Then, in Python's asyncio REPL, it prints a Bluesky account's three newest posts, collects pins from Pinterest, livestreams on Kick, posts on a Mastodon hashtag and the top 30 Hacker News stories at the same time with asyncio.gather, and prints the top three stories](https://raw.githubusercontent.com/ScriptSmith/socialreaper/main/docs/demo.svg)
 
 ```python
-from socialreaper import YouTube
+from socialreaper import Bluesky, Facebook, Pinterest, Twitch, X, YouTube
+from socialreaper.tools import write_csv, write_jsonl
 
 youtube = YouTube.from_env()
-for thread in youtube.channel("@BBCNews").videos(limit=10).comments(limit=100):
-    comment = thread["snippet"]["topLevelComment"]["snippet"]
-    print(comment["authorDisplayName"], comment["textOriginal"])
+x = X.from_env()
+bluesky = Bluesky()
+facebook = Facebook.from_env()
+twitch = Twitch.from_env()
+pinterest = Pinterest.from_env()
+
+queries = {
+    "youtube": youtube.search("chess", limit=10).comments(limit=100),
+    "x": x.search("#chess", limit=100),
+    "bluesky": bluesky.search("#chess", limit=100),
+    "facebook": facebook.page("chess").posts(limit=10).comments(limit=100),
+    "twitch": twitch.game("Chess").clips(limit=100),
+    "pinterest": pinterest.trending_keywords(include_keywords="chess"),
+}
+for platform, query in queries.items():
+    write_jsonl(query, f"{platform}.jsonl")
+
+videos = twitch.game("Chess").videos(limit=500)
+popular = videos.where(lambda video: video["view_count"] > 1_000)
+write_csv(popular.select("title", "view_count", "url"), "popular.csv")
+```
+
+From the command line:
+
+```sh
+socialreaper youtube search chess --limit 10 comments --limit 100 -o youtube.jsonl
+socialreaper x search "#chess" --limit 100 -o x.jsonl
+socialreaper bluesky search "#chess" --limit 100 -o bluesky.jsonl
+socialreaper kick categories chess livestreams --limit 50 -o kick.jsonl
+socialreaper twitch game Chess clips --limit 100 --select title,view_count,url -o clips.csv
 ```
 
 - Start from an account, a post or a search, and chain to what is connected
