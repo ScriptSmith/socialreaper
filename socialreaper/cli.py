@@ -465,11 +465,16 @@ def _table(rows: Sequence[tuple[str, str]], indent: str = "  ") -> list[str]:
     return [f"{indent}{left.ljust(width)}  {right}".rstrip() for left, right in rows]
 
 
+def _global_options() -> list[str]:
+    return _table(
+        [
+            (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
+            for names, placeholder, text in OPTIONS
+        ]
+    )
+
+
 def _general_help(platforms: Mapping[str, type[Client]]) -> list[str]:
-    options = [
-        (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
-        for names, placeholder, text in OPTIONS
-    ]
     return [
         USAGE,
         "",
@@ -481,7 +486,7 @@ def _general_help(platforms: Mapping[str, type[Client]]) -> list[str]:
         *_table([(name, cls.title) for name, cls in platforms.items()]),
         "",
         "options (anywhere on the line):",
-        *_table(options),
+        *_global_options(),
         "",
         "Run 'socialreaper PLATFORM --help' for a platform's steps and credentials,",
         "and add --help after any step for its options and what can follow it.",
@@ -521,6 +526,7 @@ def _platform_help(cls: type[Client]) -> list[str]:
             ("call OPERATION [name=value ...]", "Call one of them by its id."),
         ]
     lines += ["", "any endpoint:", *_table(generic)]
+    lines += ["", "global options (anywhere on the line):", *_global_options()]
     lines += ["", "Add --help after any step to see its options and what can follow it."]
     return lines
 
@@ -553,7 +559,14 @@ _ENDPOINT_HELP = {
 
 def _endpoint_help(cls: type[Client], command: str) -> list[str]:
     usage, text = _ENDPOINT_HELP[command]
-    return [f"usage: socialreaper [options] {cls.name} {usage}", "", *textwrap.wrap(text, 79)]
+    return [
+        f"usage: socialreaper [options] {cls.name} {usage}",
+        "",
+        *textwrap.wrap(text, 79),
+        "",
+        "global options (anywhere on the line):",
+        *_global_options(),
+    ]
 
 
 def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
@@ -591,6 +604,7 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     lines = [f"usage: ... {' '.join(usage)} [options]", "", _plain(prose.strip())]
     if options:
         lines += ["", "options:", *_table(options)]
+    lines += ["", "global options (anywhere on the line):", *_global_options()]
     following = _next_steps(method)
     if following:
         lines += ["", "can be followed by: " + ", ".join(following)]

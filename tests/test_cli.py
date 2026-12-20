@@ -458,6 +458,7 @@ def test_help_at_every_level():
     assert "user-posts" in out
     assert "refresh" not in out
     assert "call OPERATION" in out
+    assert "--checkpoint FILE" in out
     assert run("toy")[1] == out
 
     _, out, _ = run("toy", "search", "--help")
@@ -471,6 +472,9 @@ def test_help_at_every_level():
     assert "-P name=value" in out
     assert "can be followed by: comments" in out
     assert ":param" not in out
+    assert "global options (anywhere on the line):" in out
+    assert out.index("global options") < out.index("can be followed by")
+    assert "-o, --output FILE" in out
     _, out, _ = run("toy", "user-posts", "--help")
     assert "usage: ... user-posts USER_ID [options]" in out
     assert "inspect._empty" not in out
@@ -552,6 +556,7 @@ def test_help_on_any_endpoint_command_sends_nothing(command, monkeypatch):
     status, out, _ = run("toy", command, "--help")
     assert status == 0
     assert out.startswith(f"usage: socialreaper [options] toy {command}")
+    assert "-o, --output FILE" in out
 
 
 def test_call_sends_api_parameters_named_like_its_own_arguments(monkeypatch):
