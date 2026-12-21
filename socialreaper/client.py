@@ -708,15 +708,14 @@ class Client:
                 if error.retry_after is None or (throttles > 1 and error.retry_after <= 1.0):
                     error.retry_after = min(300.0, 5.0 * 2 ** (throttles - 1))
                 pause = self.retry(error, throttles)
-                if pause is None:
-                    raise error
-                pause = max(pause, error.retry_after)
+                hold = error.retry_after if pause is None else max(pause, error.retry_after)
                 # Blocking the limiter first means later requests wait, or fail
-                # fast, instead of being sent into the same throttle.
-                self._limiter.block(pause, self._clock(), bucket)
-                if self.max_wait is not None and pause > self.max_wait:
+                # fast, instead of being sent into the same throttle, also when
+                # this one is not retried.
+                self._limiter.block(hold, self._clock(), bucket)
+                if pause is None or (self.max_wait is not None and hold > self.max_wait):
                     raise error
-                log.info("%s: throttled; waiting %.0fs", self.name, pause)
+                log.info("%s: throttled; waiting %.0fs", self.name, hold)
                 continue
             failures += 1
             pause = self.retry(error, failures)

@@ -94,8 +94,10 @@ refill them.
 Any function that takes the error and the number of times this request has
 failed (1 the first time) can be the policy instead. It is asked about
 throttling too, with a {class}`~socialreaper.RateLimitError`, and a `None`
-for that raises the error at once instead of waiting. So hand the errors the
-function does not decide itself to a `Retry`:
+for that raises the error at once instead of waiting. The client's later
+requests still wait for the throttle to pass, or raise at once if it lasts
+longer than `max_wait`. So hand the errors the function does not decide
+itself to a `Retry`:
 
 ```python
 from socialreaper import NetworkError, Retry, ServerError

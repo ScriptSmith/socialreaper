@@ -431,6 +431,25 @@ def test_a_wait_longer_than_max_wait_raises():
     assert len(server.paths) == 1
 
 
+def test_a_throttle_that_is_not_retried_still_holds_back_the_next_request():
+    client, server, clock = toy(retry=Retry(throttles=0), max_wait=0)
+    server.failures.append((429, {"Retry-After": "30"}))
+    with pytest.raises(RateLimitError):
+        client.fetch("posts")
+    with pytest.raises(RateLimitError) as caught:
+        client.fetch("posts")
+    assert caught.value.retry_after == 30
+    assert len(server.paths) == 1
+
+    client, server, clock = toy(retry=Retry(throttles=0))
+    server.failures.append((429, {"Retry-After": "30"}))
+    with pytest.raises(RateLimitError):
+        client.fetch("posts")
+    assert client.fetch("posts")["items"]
+    assert clock.sleeps == [30.0]
+    assert len(server.paths) == 2
+
+
 def test_max_wait_none_waits_as_long_as_it_takes():
     client, server, clock = toy(max_wait=None)
     server.failures.append((429, {"Retry-After": "86400"}))
