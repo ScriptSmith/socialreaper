@@ -672,7 +672,10 @@ class Bluesky(Client):
         if not arrays or ("cursor" not in body and beside > 3):
             return Page([body])
         objects = [a for a in arrays if all(isinstance(entry, dict) for entry in a)]
-        return Page((objects or arrays)[0], _next(response, body))
+        # An empty array, such as detectedQueryLanguages, holds objects only
+        # vacuously, so one with objects in it comes first.
+        filled = [a for a in objects if a]
+        return Page((filled or objects or arrays)[0], _next(response, body))
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
         remaining = response.headers.get("ratelimit-remaining")

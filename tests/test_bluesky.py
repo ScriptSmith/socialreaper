@@ -1138,6 +1138,9 @@ def test_any_list_can_be_paginated():
         json_response({"cids": ["bafy1", "bafy2"]}),
         json_response(PROFILE),
         json_response({"thread": {"post": {"uri": POST}}}),
+        json_response({"detectedQueryLanguages": [], "posts": [{"uri": "at://a/x/2"}]}),
+        json_response({"posts": [{"uri": "at://a/x/3"}], "detectedQueryLanguages": []}),
+        json_response({"posts": [], "detectedQueryLanguages": ["ja"]}),
     )
     followers = client.paginate("app.bsky.graph.getFollowers", params={"actor": "a.example"})
     assert followers.collect() == [{"did": "1"}, {"did": "2"}]
@@ -1151,6 +1154,10 @@ def test_any_list_can_be_paginated():
     assert one.collect() == [PROFILE]
     thread = client.paginate("app.bsky.feed.getPostThread", params={"uri": POST})
     assert thread.collect() == [{"thread": {"post": {"uri": POST}}}]
+    # The items are the array with objects in it, wherever an empty one stands.
+    for uri in ("at://a/x/2", "at://a/x/3"):
+        assert client.paginate("app.bsky.feed.searchPostsV2").collect() == [{"uri": uri}]
+    assert client.paginate("app.bsky.feed.searchPostsV2").collect() == []
 
 
 def test_call_sends_each_operation_to_the_host_that_answers_it():
