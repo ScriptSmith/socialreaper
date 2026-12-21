@@ -644,11 +644,17 @@ class Client:
                     request=request,
                     retry_after=blocked,
                 )
-            wait = self._limiter.acquire(self._clock(), bucket)
+            asked = self._clock()
+            wait = self._limiter.acquire(asked, bucket)
             if wait > 0:
                 if wait >= 5:
                     log.info("%s: waiting %.0fs for the rate limit", self.name, wait)
                 yield from self._pause(wait, "rate limit")
+                # Another request may have closed the window meanwhile. The
+                # check is at the start that was reserved, since a timer can
+                # wake a little early.
+                if self._limiter.blocked(asked + wait, bucket) > 0:
+                    continue
             log.debug("%s: %s", self.name, request.describe())
             error: ApiError | None
             applied: list[int] = []

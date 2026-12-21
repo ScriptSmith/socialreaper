@@ -508,6 +508,40 @@ def test_max_wait_zero_still_refuses_a_window_the_api_closed():
     assert clock.sleeps == []
 
 
+def test_a_request_waiting_its_turn_heeds_a_window_closed_meanwhile():
+    class Slow(MockTransport):
+        async def asend(self, request):
+            # The other request starts waiting for its turn before this answer comes.
+            await asyncio.sleep(0)
+            return await super().asend(request)
+
+    async def scenario(max_wait):
+        def answer(request):
+            first = len(transport.requests) == 1
+            headers = {"X-Remaining": "0", "X-Reset": str(clock.now + 60)} if first else {}
+            return json_response({"items": []}, headers=headers)
+
+        transport = Slow(answer)
+        client = Toy(transport=transport, min_interval=0.05, max_wait=max_wait)
+        clock = instant(client)
+        results = await asyncio.gather(
+            client.afetch("posts"), client.afetch("posts"), return_exceptions=True
+        )
+        return results, len(transport.requests), clock.sleeps
+
+    results, sent, sleeps = asyncio.run(scenario(max_wait=0))
+    assert results[0] == {"items": []}
+    assert isinstance(results[1], RateLimitError)
+    assert results[1].retry_after == pytest.approx(60.0)
+    assert sent == 1
+    assert sleeps == pytest.approx([0.05])
+
+    results, sent, sleeps = asyncio.run(scenario(max_wait=None))
+    assert results == [{"items": []}, {"items": []}]
+    assert sent == 2
+    assert sleeps == pytest.approx([0.05, 60.0])
+
+
 def test_a_bucket_can_have_its_own_interval_that_concurrent_requests_share():
     limiter = RateLimiter()
     limiter.space("search", 0.5)
