@@ -82,7 +82,8 @@ class Stats:
     Every query made from the client adds to the same counts.
 
     :ivar requests: Requests sent, retries included.
-    :ivar retries: Requests sent again after a failure.
+    :ivar retries: Requests sent again after a failure or a throttle. Sending
+        a request again with renewed credentials does not count.
     :ivar waited: Seconds spent waiting, for rate limits and before retries.
     :ivar waiting: What the client is waiting for right now, ``"rate limit"``
         or ``"retry"``, or ``None``.
@@ -716,6 +717,7 @@ class Client:
                 if pause is None or (self.max_wait is not None and hold > self.max_wait):
                     raise error
                 log.info("%s: throttled; waiting %.0fs", self.name, hold)
+                self.stats.retries += 1
                 continue
             failures += 1
             pause = self.retry(error, failures)

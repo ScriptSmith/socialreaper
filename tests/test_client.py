@@ -379,11 +379,11 @@ def test_stats_count_requests_retries_and_waits():
         return 30.0
 
     client, server, _ = toy(retry=patient)
-    server.failures.extend([TransportError("reset"), 500])
+    server.failures.extend([TransportError("reset"), 500, (429, {"Retry-After": "2"})])
     client.fetch("posts")
-    assert seen == [(1, None), (2, None)]
-    assert (client.stats.requests, client.stats.retries) == (3, 2)
-    assert client.stats.waited == 60.0
+    assert seen == [(1, None), (2, None), (3, None)]
+    assert (client.stats.requests, client.stats.retries) == (4, 3)
+    assert client.stats.waited == 90.0
     assert client.stats.waiting is None
 
 
