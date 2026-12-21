@@ -569,6 +569,10 @@ def test_usage_errors_exit_with_2():
         (("toy", "posts", "--limit", "1", "--limit", "2"), "--limit takes one value"),
         (("toy", "search", "x", "--sort", "new", "--sort", "top"), "--sort takes one value"),
         (("toy", "posts", "-o"), "-o needs a value"),
+        (("toy", "posts", "-o", "--total", "3"), "-o needs a value; write -o=VALUE for one"),
+        (("toy", "paginate", "posts", "-o", "--limit", "2"), "-o needs a value"),
+        (("toy", "search", "x", "--sort", "--limit", "1"), "--sort needs a value"),
+        (("toy", "--region", "--sandbox", "posts"), "--region needs a value"),
         (("toy", "posts", "--append=maybe"), "--append is true or false, not 'maybe'"),
         (("toy", "posts", "--verbose=0"), "--verbose takes no value"),
         (("--version=x", "toy", "posts"), "--version takes no value"),
@@ -1143,6 +1147,39 @@ def test_a_value_that_starts_with_a_dash_goes_after_a_double_dash(monkeypatch):
     assert len(lines(out)) == 1
     saved = json.loads(Path("state.json").read_text())
     assert saved["query"] == ["toy", "search", "--", "-o", "--limit", "1"]
+
+
+def test_an_option_missing_its_value_does_not_take_the_next_option(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    for argv in (
+        ("toy", "search", "cats", "--sort", "--limit", "1"),
+        ("toy", "search", "cats", "--sort", "-o", "x.jsonl"),
+        ("toy", "search", "cats", "--sort", "--no-exact"),
+        ("toy", "search", "cats", "--sort", "-P", "a=b"),
+        ("toy", "search", "cats", "--sort", "--", "x"),
+    ):
+        status, out, err = run(*argv)
+        assert (status, out) == (2, ""), argv
+        assert "--sort needs a value; write --sort=VALUE for one that starts with -" in err
+        assert clients[-1].server.paths == [], argv
+    assert not Path("x.jsonl").exists()
+    # A value that starts with a dash but names no option is still a value.
+    for argv, sort in (
+        (("--sort=--limit", "--limit", "1"), "--limit"),
+        (("--sort", "-top", "--limit", "1"), "-top"),
+    ):
+        status, out, err = run("toy", "search", "cats", *argv)
+        assert status == 0, (argv, err)
+        assert clients[-1].searched["sort"] == sort
+        assert len(lines(out)) == 1
+    # Help for the step, rather than a value for the option.
+    status, out, _ = run("toy", "search", "cats", "--sort", "--help")
+    assert status == 0
+    assert out.startswith("usage: ... search QUERY")
+    status, out, _ = run("toy", "posts", "-o", "--help")
+    assert status == 0
+    assert out.startswith("usage: ... posts")
 
 
 def test_a_total_that_was_reached_can_be_raised(tmp_path, monkeypatch):

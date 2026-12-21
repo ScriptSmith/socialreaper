@@ -170,8 +170,9 @@ output stopped early, as `head` does. That last stop is silent, and with
   question, and `socialreaper youtube search comments` gives the comments on
   every video a search with no words finds. To search for "comments", put
   `--` before it: `socialreaper youtube search -- comments`.
-- Its options are `--name value` or `--name=value`. Yes-or-no options are
-  `--name` and `--no-name`.
+- Its options are `--name value` or `--name=value`. A value that would
+  read as another option, such as `--limit`, needs the second form. Yes-or-no
+  options are `--name` and `--no-name`.
 - An option that takes several values, such as the languages of Twitch's
   `streams`, can be given more than once: `--language en --language de`. One
   that takes a single value, such as `--limit`, can be given only once.

@@ -30,7 +30,7 @@ import threading
 import time
 import types
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -187,13 +187,31 @@ class _Words:
     def remaining(self) -> list[str]:
         return list(self._words)
 
-    def value(self, option: str) -> str:
+    def value(self, option: str, options: Collection[str] | None = None) -> str:
+        """Consume the value that follows ``option``.
+
+        With ``options``, a word that names one of them, a run-wide option
+        or ``--`` is refused: the value is missing, and the word is meant as
+        what it names.
+        """
         if not self._words:
             raise UsageError(f"{option} needs a value")
+        word = self._words[0]
+        name = word.partition("=")[0]
+        if options is not None and (
+            name in self._names or name in options or re.fullmatch(r"--|-v{2,}", word)
+        ):
+            raise UsageError(
+                f"{option} needs a value; write {option}=VALUE for one that starts with -"
+            )
         return self._words.pop(0)
 
-    def take_global(self) -> bool:
-        """Consume the next word if it is a run-wide option other than help."""
+    def take_global(self, options: Collection[str] = ()) -> bool:
+        """Consume the next word if it is a run-wide option other than help.
+
+        ``options`` names the other options that could come next, which
+        cannot be the value of a run-wide option.
+        """
         word = self.peek()
         if word is None:
             return False
@@ -223,7 +241,10 @@ class _Words:
                 current + 1 if isinstance(current, int) and not isinstance(current, bool) else True,
             )
             return True
-        text = inline if separator else self.value(name)
+        if not separator and self.peek() in ("-h", "--help"):
+            # Help for this part of the line comes before the missing value.
+            return True
+        text = inline if separator else self.value(name, options)
         if field == "load":
             self.settings.load = (*self.settings.load, text)
             return True
@@ -452,6 +473,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
     by_option = {_command(p.name): p for p in parameters if p.kind != p.VAR_KEYWORD}
     takes_extra = any(p.kind == p.VAR_KEYWORD for p in parameters)
+    known = {"-P", "--param", *_option_names(by_option)}
     following = _next_steps(method)
     module = sys.modules.get(getattr(method, "__module__", "") or "")
     args: list[Any] = []
@@ -489,7 +511,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
                 by_option.get(option[3:] if negated else option) if word.startswith("--") else None
             )
             if parameter is None or (negated and not _is_flag(parameter)):
-                if words.take_global():
+                if words.take_global(known):
                     continue
                 if parameter is not None:
                     raise UsageError(
@@ -511,7 +533,9 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
                 _collect(kwargs, parameter.name, True)
             else:
-                _collect(kwargs, parameter.name, _convert(words.value(word), parameter))
+                if words.peek() in ("-h", "--help"):
+                    raise _Help(method, name)
+                _collect(kwargs, parameter.name, _convert(words.value(word, known), parameter))
             continue
         filled = len(args)
         required_left = any(
@@ -532,6 +556,13 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     if dry:
         return object.__new__(_query_class(method) or Query)
     return method(*args, **kwargs)
+
+
+def _option_names(parameters: Mapping[str, inspect.Parameter]) -> set[str]:
+    """How these options are written on the command line, ``--no-`` forms included."""
+    return {f"--{name}" for name in parameters} | {
+        f"--no-{name}" for name, parameter in parameters.items() if _is_flag(parameter)
+    }
 
 
 def _looks_negative(word: str) -> bool:
@@ -859,6 +890,7 @@ def _make_client(
     stands in for the real one, which needs no credentials.
     """
     settings = {_command(p.name): p for p in _settings_of(cls)}
+    known = _option_names(settings)
     arguments: dict[str, Any] = {}
     while words:
         word = words.peek() or ""
@@ -872,7 +904,7 @@ def _make_client(
             settings.get(option[3:] if negated else option) if word.startswith("--") else None
         )
         if parameter is None or (negated and not _is_flag(parameter)):
-            if words.take_global():
+            if words.take_global(known):
                 continue
             raise UsageError(f"{cls.name} has no setting {word.partition('=')[0]}")
         words.take()
@@ -885,7 +917,9 @@ def _make_client(
         elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
             arguments[parameter.name] = True
         else:
-            arguments[parameter.name] = _convert(words.value(word), parameter)
+            if words.peek() in ("-h", "--help"):
+                raise _Help(cls)
+            arguments[parameter.name] = _convert(words.value(word, known), parameter)
     if not words:
         raise _Help(cls)
     if dry:
@@ -896,7 +930,7 @@ def _make_client(
 def _pairs(words: _Words, cls: type[Client], command: str) -> dict[str, Any]:
     params: dict[str, Any] = {}
     while words:
-        if words.take_global():
+        if words.take_global({"--limit"}):
             continue
         word = words.take()
         if word in ("-h", "--help"):
