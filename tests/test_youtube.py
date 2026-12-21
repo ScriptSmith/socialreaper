@@ -13,6 +13,8 @@ from the real API.
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from socialreaper import (
@@ -748,6 +750,53 @@ def test_a_channel_without_uploads_has_no_videos():
     client, _ = offline(json_response({"items": []}))
     with pytest.raises(NotFoundError, match="no such channel"):
         client.channel(BBC_NEWS).videos().collect()
+
+
+def uploads(videos: list[str]):
+    """Answers for a channel whose uploads playlist holds ``videos``, and for their lookups."""
+    channel = {"id": "UCx", "contentDetails": {"relatedPlaylists": {"uploads": "UUx"}}}
+
+    def answer(request: Request):
+        if request.url.endswith("/channels"):
+            return json_response({"items": [channel]})
+        if request.url.endswith("/playlistItems"):
+            start = int(request.params.get("pageToken") or 0)
+            end = start + int(request.params["maxResults"])
+            items = [
+                {"id": f"item-{video}", "contentDetails": {"videoId": video}}
+                for video in videos[start:end]
+            ]
+            more = {"nextPageToken": str(end)} if end < len(videos) else {}
+            return json_response({"items": items, **more})
+        return json_response(listing(*request.params["id"].split(",")))
+
+    return answer
+
+
+@pytest.mark.parametrize("source", ["channel", "playlist"])
+def test_videos_resume_when_the_batch_they_stopped_in_has_changed(tmp_path, source):
+    videos = ["a", "b", "c", "d"]
+    client = YouTube("the-api-key", transport=MockTransport(uploads(videos)))
+    progress = tmp_path / "progress.json"
+
+    def run(limit: int, take: int | None = None) -> list[str]:
+        start = client.channel("@x") if source == "channel" else client.playlist("UUx")
+        iterator = iter(start.videos(limit=limit).resumable(progress))
+        taken = [video["id"] for video in itertools.islice(iterator, take)]
+        iterator.save_progress()
+        return taken
+
+    # A higher limit puts more videos in the batch the first run stopped in.
+    # The batch starts again, so the video it was on comes again and none is
+    # skipped.
+    assert run(2, take=1) == ["a"]
+    assert run(4) == ["a", "b", "c", "d"]
+
+    # So does a new upload, which moves every video along the playlist.
+    progress.unlink()
+    assert run(2, take=1) == ["a"]
+    videos.insert(0, "new")
+    assert run(2) == ["new", "a"]
 
 
 def thread(found: str, total: int, inside: int) -> dict:

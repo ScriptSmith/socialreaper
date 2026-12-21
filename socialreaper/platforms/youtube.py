@@ -181,6 +181,7 @@ class Channels(_Query):
                 listing._node,
                 lambda items: client._videos([_video_of(item) for item in items], parts, params),
                 batch=BATCH,
+                key=listing._key,
             ),
         )
 
@@ -451,6 +452,7 @@ class Playlists(_Query):
                 listing._node,
                 lambda items: client._videos([_video_of(item) for item in items], parts, params),
                 batch=BATCH,
+                key=listing._key,
             ),
         )
 
