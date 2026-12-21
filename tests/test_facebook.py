@@ -859,6 +859,18 @@ def test_the_cursor_limit_ends_a_list_without_failing(caplog):
     assert "pages no further" in caplog.text
     assert len(transport.requests) == 4
 
+    # Any list read with paginate() ends there too.
+    caplog.clear()
+    client, transport = offline(
+        json_response({"data": [{"id": "1_1_1"}], "paging": more}),
+        json_response(TOO_DEEP, 400),
+    )
+    with caplog.at_level(logging.WARNING, logger="socialreaper"):
+        comments = client.paginate("1_1/comments").collect()
+    assert [comment["id"] for comment in comments] == ["1_1_1"]
+    assert "pages no further" in caplog.text
+    assert transport.requests[1].params["after"] == "abc"
+
     # Asked for directly, the same answer is an ordinary error.
     client, _ = offline(json_response(TOO_DEEP, 400))
     with pytest.raises(BadRequestError, match="After Cursor"):

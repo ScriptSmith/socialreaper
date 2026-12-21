@@ -642,6 +642,9 @@ class Facebook(Client):
         # A single object, not a list.
         return Page([without_tokens(body)])
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        return _Listing(request, self._page, limit)
+
     @staticmethod
     def _next(request: Request, paging: Any) -> Request | None:
         """The request for the next page. A list ends where ``paging.next`` is absent.
