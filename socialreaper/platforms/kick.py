@@ -193,7 +193,7 @@ def _categories_of(query: _Query, params: dict[str, Any]) -> Categories:
 
     # The category is inside the item, so a stand-in that only holds an id
     # (see Kick.channel) cannot take the item's place here.
-    return Categories(client, Nested(query._node, child, batch=CATEGORY_BATCH))
+    return Categories(client, Nested(query._node, child, batch=CATEGORY_BATCH, key=query._key))
 
 
 def _capped(node: Node[Item], limit: int | None) -> Node[Item]:

@@ -537,6 +537,34 @@ def test_edges_look_up_a_batch_in_one_request():
     assert transport.requests[2].params == {"user_id": ["11", "22"]}
 
 
+def test_categories_resume_when_the_batch_they_stopped_in_has_changed():
+    # Channel n streams in category 100 + n.
+    gone: set[int] = set()
+
+    def answer(request) -> Response:
+        if request.url.startswith("https://id.kick.com/"):
+            return TOKEN
+        if path(request) == "v1/channels":
+            numbers = [int(slug.removeprefix("c")) for slug in request.params["slug"]]
+            found = [number for number in numbers if number not in gone]
+            return ok([{"broadcaster_user_id": n, "category": {"id": 100 + n}} for n in found])
+        return ok([{"id": int(found)} for found in request.params["id"]])
+
+    client = Kick("the-client-id", "the-client-secret", transport=MockTransport(answer))
+    instant(client)
+    query = client.channels([f"c{n}" for n in range(1, 31)]).categories()
+    iterator = iter(query)
+    assert [next(iterator)["id"] for _ in range(2)] == [101, 102]
+    checkpoint = iterator.checkpoint
+    iterator.close()
+
+    # Without channel 3, channel 26 moves into the first batch of 25. That
+    # batch starts again: its categories are asked for anew and none is skipped.
+    gone.add(3)
+    resumed = [category["id"] for category in query.resume(checkpoint)]
+    assert resumed == [101, 102, *range(104, 131)]
+
+
 def test_a_channel_that_is_off_air_has_no_category():
     off_air = {"broadcaster_user_id": 11, "category": {"id": 0, "name": "", "thumbnail": ""}}
     client, transport = offline(TOKEN, ok([off_air]))
