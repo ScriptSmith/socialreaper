@@ -11,6 +11,7 @@ recorded on demand, with error bodies copied from the API.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from datetime import UTC, date, datetime
 
@@ -583,6 +584,32 @@ def test_the_page_size_follows_the_client():
     assert sizes == ["30", "10", "30", "30", "20", "100", "100"]
     counts = [len(path.split("/")[1].split(";")) for path in paths(transport)[3:5]]
     assert counts == [30, 20]
+
+
+@pytest.mark.parametrize(("before", "after"), [(1, 2), (2, 1), (3, 2), (None, 2), (2, None)])
+@pytest.mark.parametrize("taken", [1, 3])
+def test_a_lookup_by_ids_resumes_under_another_page_size(tmp_path, before, after, taken):
+    def answer(request):
+        ids = request.url.removeprefix(API).split("/")[1].split(";")
+        return page(*[{"question_id": int(found)} for found in ids])
+
+    def run(page_size: int | None, take: int | None = None) -> list[int]:
+        transport = MockTransport(answer)
+        client = StackExchange(None, transport=transport, min_interval=0, page_size=page_size)
+        iterator = iter(client.questions([1, 2, 3, 4]).resumable(tmp_path / "progress.json"))
+        found = [question["question_id"] for question in itertools.islice(iterator, take)]
+        iterator.save_progress()
+        requests.append(paths(transport))
+        return found
+
+    requests: list[list[str]] = []
+    first = run(before, taken)
+    assert first == [1, 2, 3, 4][:taken]
+    assert first + run(after) == [1, 2, 3, 4]
+    if (before, after, taken) == (2, 1, 1):
+        # The request the first run stopped in is finished, then the rest are
+        # split by the new page size.
+        assert requests[1] == ["questions/1;2", "questions/3", "questions/4"]
 
 
 def test_lookups_are_split_into_requests_of_100():
