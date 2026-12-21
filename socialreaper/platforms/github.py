@@ -128,7 +128,11 @@ class _Query(Query[Item]):
 
     def _path(self, item: Item, suffix: str) -> str | None:
         key = self._key(item)
-        return f"{self._prefix}/{quote(str(key), safe='/')}/{suffix}" if key else None
+        return f"{self._prefix}/{self._segments(key)}/{suffix}" if key else None
+
+    def _segments(self, key: Any) -> str:
+        """The key as it goes into a path, so that what is typed cannot change the path."""
+        return quote(str(key), safe="")
 
     def _edge(
         self,
@@ -274,6 +278,10 @@ class Repos(_Query):
     def _key(self, item: Item) -> Any:
         # Starred repositories asked for with timestamps arrive as {"starred_at", "repo"}.
         return item.get("full_name") or (item.get("repo") or {}).get("full_name")
+
+    def _segments(self, key: Any) -> str:
+        # The owner and the name, each one segment.
+        return "/".join(quote(part, safe="") for part in str(key).split("/", 1))
 
     def issues(
         self,

@@ -810,6 +810,25 @@ def test_a_limit_on_a_lookup_by_ids():
     assert paths(transport) == ["questions/1;2;3", "questions/1/answers"]
 
 
+def test_ids_stay_one_segment_of_the_path_on_their_edges_too():
+    client, transport = offline(*[page({"question_id": 1}) for _ in range(6)])
+    client.question("123/answers").collect()
+    client.question("123/answers").answers().collect()
+    client.questions(["1", "../users/2"]).collect()
+    client.answer("5?x").comments().collect()
+    client.user("../questions").collect()
+    # Semicolons separate ids, and a string of several still asks for each.
+    client.user("7;8").badges().collect()
+    assert paths(transport) == [
+        "questions/123%2Fanswers",
+        "questions/123%2Fanswers/answers",
+        "questions/1;..%2Fusers%2F2",
+        "answers/5%3Fx/comments",
+        "users/..%2Fquestions",
+        "users/7;8/badges",
+    ]
+
+
 def test_a_lookup_by_ids_that_narrows_them_is_asked_before_its_edges():
     client, transport = offline(page({"question_id": 1}), page({"answer_id": 10}))
     answers = client.questions([1, 2, 3], sort="votes", min=10).answers().collect()

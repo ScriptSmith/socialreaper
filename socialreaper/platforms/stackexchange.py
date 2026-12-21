@@ -21,6 +21,7 @@ import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Self, TypeVar, Unpack
+from urllib.parse import quote
 
 from ..auth import QueryAuth
 from ..client import Client, ClientOptions
@@ -356,7 +357,7 @@ def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dic
         ids = [value for value in ids if value is not None]
         if not ids:
             return Fixed([])
-        return client._list(path.format(ids=_vector(ids)), limit, site, params)
+        return client._list(path.format(ids=_segment(ids)), limit, site, params)
 
     # One request for many parents returns a single list sorted across all of
     # them, which cannot be cut to so many per parent.
@@ -429,6 +430,14 @@ def _vector(values: Any) -> str | None:
     """Several values as the API takes them: joined with semicolons."""
     items = listify(values)
     return ";".join(str(item) for item in items) if items else None
+
+
+def _segment(ids: Any) -> str | None:
+    """Ids as one segment of a path, so that what is typed cannot change the path.
+
+    Semicolons stay as they are: they separate ids, as in ``"1;2;3"``.
+    """
+    return _vector([quote(str(id), safe=";") for id in listify(ids)])
 
 
 class StackExchange(Client):
@@ -596,7 +605,7 @@ class StackExchange(Client):
         """
         nodes = [
             self._list(
-                path.format(ids=_vector(part)), None, site, {"pagesize": len(part), **params}
+                path.format(ids=_segment(part)), None, site, {"pagesize": len(part), **params}
             )
             for part in chunks(ids, self._page_size(None, BATCH))
         ]
@@ -709,7 +718,7 @@ class StackExchange(Client):
         :raises NotFoundError: When iterated, if there is no such question.
         """
         site = site or self.site
-        node = self._one(f"questions/{id}", "question", site, params)
+        node = self._one(f"questions/{_segment(id)}", "question", site, params)
         return self._start(Questions, node, site, "question_id", [id])
 
     def featured(
@@ -818,7 +827,7 @@ class StackExchange(Client):
         :raises NotFoundError: When iterated, if there is no such answer.
         """
         site = site or self.site
-        node = self._one(f"answers/{id}", "answer", site, params)
+        node = self._one(f"answers/{_segment(id)}", "answer", site, params)
         return self._start(Answers, node, site, "answer_id", [id])
 
     def users(
@@ -866,7 +875,7 @@ class StackExchange(Client):
         :raises NotFoundError: When iterated, if there is no such user.
         """
         site = site or self.site
-        node = self._one(f"users/{id}", "user", site, params)
+        node = self._one(f"users/{_segment(id)}", "user", site, params)
         return self._start(Users, node, site, "user_id", [id])
 
     def tags(

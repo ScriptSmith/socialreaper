@@ -919,6 +919,16 @@ def test_a_user_given_by_id_is_not_looked_up():
     assert [r.url for r in transport.requests] == ["https://api.x.com/2/users/5/tweets"]
 
 
+def test_an_id_stays_one_segment_of_the_path_on_its_edges_too():
+    client, transport = offline(json_response({"data": {"id": "7"}}), json_response(page("1")))
+    client.user(id="5/../7").collect()
+    client.user(id="5/../7").posts(limit=5).collect()
+    assert [r.url for r in transport.requests] == [
+        "https://api.x.com/2/users/5%2F..%2F7",
+        "https://api.x.com/2/users/5%2F..%2F7/tweets",
+    ]
+
+
 def test_call_uses_the_names_in_the_openapi_description():
     client, transport = offline(
         json_response(page("1", "2", next_token="t1")), json_response(page("3")), spec=SPEC

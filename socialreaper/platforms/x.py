@@ -162,10 +162,12 @@ class Users(_Query):
             },
             params,
         )
-        return self._each(
-            lambda user: client._list(f"users/{self._key(user)}/tweets", limit, 5, BATCH, options),
-            Posts,
-        )
+
+        def child(user: Item) -> Node[Item]:
+            path = f"users/{quote(str(self._key(user)), safe='')}/tweets"
+            return client._list(path, limit, 5, BATCH, options)
+
+        return self._each(child, Posts)
 
 
 class Posts(_Query):

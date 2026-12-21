@@ -868,6 +868,24 @@ def test_account_names_are_escaped_and_accounts_without_one_are_skipped():
     assert len(transport.requests) == 1
 
 
+def test_names_stay_one_segment_of_the_path_on_their_edges_too():
+    client, transport = offline(*[json_response({"login": "x"}) for _ in range(5)])
+    typed = "../orgs/acme"
+    client.user(typed).collect()
+    client.user(typed).repos().collect()
+    client.org(typed).collect()
+    client.org(typed).members().collect()
+    client.repo("o/r#x").forks().collect()
+    paths = [request.url.removeprefix(f"{API}/") for request in transport.requests]
+    assert paths == [
+        "users/..%2Forgs%2Facme",
+        "users/..%2Forgs%2Facme/repos",
+        "orgs/..%2Forgs%2Facme",
+        "orgs/..%2Forgs%2Facme/public_members",
+        "repos/o/r%23x/forks",
+    ]
+
+
 def test_edges_of_timestamped_stars_use_the_item_inside():
     star = {"starred_at": "2011-01-27T19:30:43Z", "repo": {"full_name": "octocat/Spoon-Knife"}}
     client, transport = offline(json_response([star]), json_response([]))
