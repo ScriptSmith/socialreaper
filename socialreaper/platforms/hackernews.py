@@ -192,8 +192,8 @@ class _Walk(Node[Item]):
         if state and state.get("done"):
             return None
         if self.limit is not None and self.limit <= 0:
-            return state
-        if state:
+            return state or {"stack": None, "count": 0}
+        if state and state["stack"] is not None:
             stack = list(state["stack"])
             count = int(state.get("count", 0))
         else:

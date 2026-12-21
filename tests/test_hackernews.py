@@ -532,6 +532,39 @@ def test_resuming_comments_repeats_only_the_parent():
     assert paths(transport)[before:] == ["item/1.json", "item/4.json", "item/3.json"]
 
 
+def test_comments_with_a_limit_of_zero_continue_when_the_limit_is_raised(tmp_path):
+    answers = {
+        "item/1.json": json_response({"id": 1, "type": "story", "time": 1, "kids": [2, 3]}),
+        "item/2.json": comment(2, kids=[4]),
+        "item/3.json": comment(3),
+        "item/4.json": comment(4),
+    }
+    client, transport = routed(answers)
+    progress = tmp_path / "item.json"
+
+    def run(limit: int) -> list[int]:
+        return [c["id"] for c in client.item(1).comments(limit=limit).resumable(progress)]
+
+    assert run(0) == []
+    assert paths(transport) == ["item/1.json"]
+    assert run(2) == [2, 4]
+    assert run(4) == [3]
+
+    # A search result has to be asked for its replies, which a limit of zero
+    # does not need.
+    hit = {"objectID": "1", "created_at_i": 1}
+    client, transport = routed(answers)
+    progress = tmp_path / "hit.json"
+
+    def walk(limit: int) -> list[int]:
+        return [c["id"] for c in Query(client, _Walk(hit, limit)).resumable(progress)]
+
+    assert walk(0) == []
+    assert transport.requests == []
+    assert walk(2) == [2, 4]
+    assert paths(transport) == ["item/1.json", "item/2.json", "item/4.json"]
+
+
 def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_path):
     # comments() follows an item step, and an item already finished is not
     # visited again, so the comments step runs here on its own.
