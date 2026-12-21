@@ -194,5 +194,7 @@ socialreaper github operations stargazers
 socialreaper github call issues/list-for-repo owner=python repo=cpython state=closed --total 200
 ```
 
-`fetch` prints one response. `paginate` and `call` follow pages and take the
-output options above. See [](any-endpoint.md).
+`fetch` prints one response, or writes it to the file `-o` names, and takes
+`--pretty` and `--color` but none of the other output options. `paginate` and
+`call` follow pages and take all of them. `operations` takes none. See
+[](any-endpoint.md).

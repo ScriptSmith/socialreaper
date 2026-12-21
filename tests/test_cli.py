@@ -375,6 +375,45 @@ def test_generic_commands():
     assert "List the comments on a post" in out
 
 
+def test_fetch_writes_to_a_file_and_follows_pretty(tmp_path):
+    status, out, err = run("toy", "fetch", "posts", "-o", "out/r.json")
+    assert (status, out, err) == (0, "", "")
+    text = (tmp_path / "out" / "r.json").read_text()
+    assert [p["id"] for p in json.loads(text)["items"]] == ["p0", "p1"]
+    assert text.count("\n") == 1
+    assert run("toy", "fetch", "posts", "-o", "r.json", "--pretty", "always")[0] == 0
+    assert (tmp_path / "r.json").read_text().startswith('{\n  "items": [\n    {\n')
+    _, out, _ = run("toy", "fetch", "posts", "--pretty", "never")
+    assert out.count("\n") == 1
+    assert run_on_terminal("toy", "fetch", "posts", "--color", "never").startswith('{\n  "items"')
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (("fetch", "posts", "--checkpoint", "s.json"), "fetch writes one response, so it has no --checkpoint"),
+        (("fetch", "posts", "--total", "2"), "fetch writes one response, so it has no --total"),
+        (("--select", "id", "fetch", "posts"), "so it has no --select"),
+        (("fetch", "posts", "-o", "r.jsonl", "--append"), "so it has no --append"),
+        (("fetch", "posts", "--page-size=5"), "so it has no --page-size"),
+        (("fetch", "posts", "-o", "r.csv"), "fetch writes one response as JSON, so it cannot write CSV"),
+        (("operations", "comments", "extra"), "operations has no place for 'extra'"),
+        (("operations", "comments", "-o", "ops.txt"), "operations lists operations, so it has no --output"),
+        (("operations", "--pretty", "always"), "so it has no --pretty"),
+    ],
+)  # fmt: skip
+def test_fetch_and_operations_refuse_options_they_have_no_use_for(
+    tmp_path, monkeypatch, argv, message
+):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, out, err = run("toy", *argv)
+    assert (status, out) == (2, "")
+    assert message in err
+    assert list(tmp_path.iterdir()) == []
+    assert all(not client._transport.requests for client in clients)
+
+
 def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
     def fail_on_the_fifth_request(client: CliToy) -> None:
         client.retry = Retry(attempts=0)
@@ -717,7 +756,10 @@ def test_help_on_any_endpoint_command_sends_nothing(command, monkeypatch):
     status, out, _ = run("toy", command, "--help")
     assert status == 0
     assert out.startswith(f"usage: socialreaper [options] toy {command}")
-    assert "-o, --output FILE" in out
+    assert "--env-file FILE" in out
+    # Each lists only the options it has a use for.
+    assert ("-o, --output FILE" in out) == (command != "operations")
+    assert ("--checkpoint FILE" in out) == (command in ("paginate", "call"))
 
 
 def test_call_sends_api_parameters_named_like_its_own_arguments(monkeypatch):

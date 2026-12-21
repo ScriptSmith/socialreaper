@@ -577,11 +577,13 @@ def _table(rows: Sequence[tuple[str, str]], indent: str = "  ") -> list[str]:
     return [f"{indent}{left.ljust(width)}  {right}".rstrip() for left, right in rows]
 
 
-def _global_options() -> list[str]:
+def _global_options(only: Collection[str] | None = None) -> list[str]:
+    """The table of run-wide options, or of those whose long names are in ``only``."""
     return _table(
         [
             (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
             for names, placeholder, text in OPTIONS
+            if only is None or names[-1] in only
         ]
     )
 
@@ -669,16 +671,41 @@ _ENDPOINT_HELP = {
 }
 
 
+#: The run-wide options that fetch and operations, which run no query, have a
+#: use for, by their long names.
+_RUN_ONCE = {
+    "fetch": ("--output", "--format", "--pretty", "--color"),
+    "operations": (),
+}
+_ANY_COMMAND = ("--env-file", "--load", "--max-wait", "--verbose", "--version", "--help")
+
+
 def _endpoint_help(cls: type[Client], command: str) -> list[str]:
     usage, text = _ENDPOINT_HELP[command]
+    used = (*_RUN_ONCE[command], *_ANY_COMMAND) if command in _RUN_ONCE else None
     return [
         f"usage: socialreaper [options] {cls.name} {usage}",
         "",
         *textwrap.wrap(text, 79),
         "",
         "global options (anywhere on the line):",
-        *_global_options(),
+        *_global_options(used),
     ]
+
+
+def _refuse_unused(command: str, settings: _Settings) -> None:
+    """Refuse the run-wide options on the line that fetch or operations has no use for."""
+    default = _Settings()
+    for names, _, _ in OPTIONS:
+        name = names[-1]
+        if name in _RUN_ONCE[command] or name in _ANY_COMMAND:
+            continue
+        field = name.lstrip("-").replace("-", "_")
+        if getattr(settings, field) != getattr(default, field):
+            doing = "writes one response" if command == "fetch" else "lists operations"
+            raise UsageError(f"{command} {doing}, so it has no {name}")
+    if command == "fetch" and _format(settings) == "csv":
+        raise UsageError("fetch writes one response as JSON, so it cannot write CSV")
 
 
 def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
@@ -972,6 +999,11 @@ def _build(
             words.skip_globals()
             if dry or words.peek() in ("-h", "--help"):
                 raise _Help((type(client), first))
+            if words:
+                raise UsageError(
+                    f"operations has no place for {words.peek()!r}; it takes one SEARCH"
+                )
+            _refuse_unused(first, words.settings)
 
             def list_operations() -> None:
                 found = client.operations(search)
@@ -986,11 +1018,23 @@ def _build(
         if dry:
             raise _Help((type(client), first))
         if first == "fetch":
+            settings = words.settings
+            _refuse_unused(first, settings)
 
             def fetch() -> None:
-                _, color = _style(words.settings, stdout)
                 result = client.fetch(target, params=params)
-                stdout.write(_render(result, indent=2, color=color) + "\n")
+                stream = stdout
+                if settings.output is not None:
+                    Path(settings.output).parent.mkdir(parents=True, exist_ok=True)
+                    stream = Path(settings.output).open("w", encoding="utf-8")  # noqa: SIM115 - closed below
+                indent, color = _style(settings, stream)
+                shown = _Stream(
+                    stream, array=False, close=stream is not stdout, indent=indent, color=color
+                )
+                try:
+                    shown.write(result)
+                finally:
+                    shown.close()
 
             return fetch
         if first == "paginate":
