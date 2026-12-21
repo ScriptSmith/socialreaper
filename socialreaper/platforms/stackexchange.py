@@ -416,7 +416,7 @@ def _epoch(value: When) -> int | str | None:
 
 def _bound(value: Bound, sort: str | None) -> Any:
     """A ``min`` or ``max``: a time under a date sort or when given as one, otherwise as it is."""
-    if isinstance(value, date) or (isinstance(value, str) and sort in _DATE_SORTS):
+    if isinstance(value, date) or sort in _DATE_SORTS:
         return _epoch(value)
     return value
 

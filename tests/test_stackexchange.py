@@ -717,7 +717,7 @@ def test_raw_calls_get_the_site_only_where_the_method_takes_one():
 
 
 def test_times_become_seconds_since_1970():
-    client, transport = offline(page(), page())
+    client, transport = offline(page(), page(), page())
     client.questions(
         sort="creation",
         fromdate=datetime(2026, 1, 1, tzinfo=UTC),
@@ -736,6 +736,11 @@ def test_times_become_seconds_since_1970():
         "1767312000",
         "10",
     )
+
+    # As time.time() and datetime.timestamp() give them.
+    client.questions(sort="activity", min=1767225600.9, max=1767312000.5).collect()
+    params = transport.requests[2].params
+    assert (params["min"], params["max"]) == ("1767225600", "1767312000")
 
 
 def test_search_parameters():
