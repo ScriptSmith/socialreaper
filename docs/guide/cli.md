@@ -70,7 +70,7 @@ socialreaper twitch top-games --limit 10 | jq -r .name
 On a terminal each item is indented and coloured instead, which is easier to
 read but is no longer one item per line. `--pretty` and `--color` change that
 (`auto`, `always` or `never`), and setting the `NO_COLOR` environment variable
-turns colour off.
+turns colour off. `always` applies to a file that `-o` names as well.
 
 When the items go to a file or a pipe, a progress line on the terminal shows
 how many have come and how fast, the requests sent, how many requests the rate

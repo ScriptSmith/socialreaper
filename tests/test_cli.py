@@ -228,6 +228,23 @@ def test_a_pretty_json_array_still_parses():
     assert '\n  {\n    "id": "p0",' in out
 
 
+def test_pretty_and_color_always_reach_a_file(tmp_path):
+    run("toy", "posts", "--limit", "2", "-o", "plain.json")
+    assert (tmp_path / "plain.json").read_text() == (
+        '[\n  {"id": "p0", "title": "Post 0"},\n  {"id": "p1", "title": "Post 1"}\n]\n'
+    )
+    run("toy", "posts", "--limit", "2", "-o", "pretty.json", "--pretty", "always")
+    text = (tmp_path / "pretty.json").read_text()
+    assert [p["id"] for p in json.loads(text)] == ["p0", "p1"]
+    assert '\n  {\n    "id": "p0",' in text
+    run("toy", "posts", "--limit", "1", "-o", "p.jsonl", "--pretty", "always")
+    assert (tmp_path / "p.jsonl").read_text() == '{\n  "id": "p0",\n  "title": "Post 0"\n}\n'
+    run("toy", "posts", "--limit", "1", "-o", "p.jsonl", "--append", "--color", "always")
+    text = (tmp_path / "p.jsonl").read_text()
+    assert text.startswith('{\n  "id": "p0",\n  "title": "Post 0"\n}\n{\x1b[1;34m"id"\x1b[0m: ')
+    assert text.endswith('\x1b[1;34m"title"\x1b[0m: \x1b[32m"Post 0"\x1b[0m}\n')
+
+
 def test_json_array_on_standard_output_and_append():
     _, out, _ = run("-f", "json", "toy", "posts", "--limit", "2")
     assert [p["id"] for p in json.loads(out)] == ["p0", "p1"]

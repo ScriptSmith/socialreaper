@@ -869,13 +869,15 @@ def _writer(
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
         return CsvWriter(output, append=append, fields=fields)
-    if fmt == "json":
-        if append:
-            raise UsageError("a JSON array cannot be added to; use jsonl or csv")
-        Path(output).parent.mkdir(parents=True, exist_ok=True)
-        stream = Path(output).open("w", encoding="utf-8")  # noqa: SIM115 - closed by the writer
-        return _Stream(stream, array=True, close=True)
-    return JsonlWriter(output, append=append)
+    if fmt == "json" and append:
+        raise UsageError("a JSON array cannot be added to; use jsonl or csv")
+    if fmt == "jsonl" and settings.pretty != "always" and settings.color != "always":
+        return JsonlWriter(output, append=append)
+    Path(output).parent.mkdir(parents=True, exist_ok=True)
+    mode = "a" if append else "w"
+    stream = Path(output).open(mode, encoding="utf-8")  # noqa: SIM115 - closed by the writer
+    indent, color = _style(settings, stream)
+    return _Stream(stream, array=fmt == "json", close=True, indent=indent, color=color)
 
 
 # -- running ------------------------------------------------------------------------
