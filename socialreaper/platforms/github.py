@@ -58,6 +58,8 @@ HISTORY_PAGE = 30
 _STAR = {"Accept": "application/vnd.github.star+json"}
 # "Abuse detection" is what GitHub called secondary limits until 2021.
 _SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
+# GraphQL error types and codes that mean a rate limit.
+_RATE_LIMITED = frozenset({"RATE_LIMITED", "RATE_LIMIT", "graphql_rate_limit"})
 
 _DISCUSSIONS = """\
 query($owner: String!, $name: String!, $first: Int!, $cursor: String, $answered: Boolean) {
@@ -768,19 +770,17 @@ class GitHub(Client):
             return None
         message = "; ".join(str(error["message"]) for error in errors if error.get("message"))
         types = [str(error["type"]) for error in errors if error.get("type")]
-        if "RATE_LIMITED" in types:
+        # A used-up allowance comes back as RATE_LIMITED, or as RATE_LIMIT with the
+        # code graphql_rate_limit. Any limit is waited out by GitHub's rule for
+        # secondary limits, which also covers the primary one.
+        kinds = types + [str(error["code"]) for error in errors if error.get("code")]
+        limited = next((kind for kind in kinds if kind in _RATE_LIMITED), None)
+        if limited or _SECONDARY.search(message):
             return self._fail(
                 response,
                 RateLimitError,
                 message=message,
-                code="RATE_LIMITED",
-                retry_after=self._reset_wait(response),
-            )
-        if _SECONDARY.search(message):
-            return self._fail(
-                response,
-                RateLimitError,
-                message=message,
+                code=limited,
                 retry_after=self._secondary_wait(response),
             )
         if "NOT_FOUND" in types:

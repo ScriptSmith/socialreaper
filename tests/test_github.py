@@ -990,6 +990,53 @@ def test_a_graphql_rate_limit_arrives_as_200_and_is_waited_out():
     assert sleeps(client) == [41.0]
 
 
+def test_the_other_shape_of_a_graphql_rate_limit_is_waited_out():
+    # The shape other clients have met: a type of RATE_LIMIT and a code.
+    client, transport = offline()
+    limited = {
+        "errors": [
+            {
+                "type": "RATE_LIMIT",
+                "code": "graphql_rate_limit",
+                "message": "API rate limit already exceeded for installation ID 1.",
+            }
+        ]
+    }
+    transport._queue.extend(
+        [
+            json_response(limited, headers=limit_headers(client, 0, 40, "graphql")),
+            json_response({"data": {"viewer": {"login": "octocat"}}}),
+        ]
+    )
+    assert client.graphql("query { viewer { login } }").collect() == [
+        {"viewer": {"login": "octocat"}}
+    ]
+    assert sleeps(client) == [41.0]
+
+
+def test_a_graphql_rate_limit_with_points_left_waits_a_minute():
+    client, transport = offline()
+    limited = {
+        "errors": [
+            {
+                "type": "RATE_LIMITED",
+                "message": "You have exceeded a secondary rate limit. Please wait a few minutes "
+                "before you try again.",
+            }
+        ]
+    }
+    transport._queue.extend(
+        [
+            json_response(limited, headers=limit_headers(client, 4000, 3000, "graphql")),
+            json_response({"data": {"viewer": {"login": "octocat"}}}),
+        ]
+    )
+    assert client.graphql("query { viewer { login } }").collect() == [
+        {"viewer": {"login": "octocat"}}
+    ]
+    assert sleeps(client) == [60.0]
+
+
 def test_graphql_errors_are_classified_by_type():
     missing = {
         "data": {"repository": None},
