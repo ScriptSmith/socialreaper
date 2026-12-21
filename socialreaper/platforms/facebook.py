@@ -661,8 +661,11 @@ class Facebook(Client):
         after = cursors.get("after") if isinstance(cursors, dict) else None
         if after:
             return request.with_params(after=after)
-        # Time-based paging has no cursor. Its URL repeats the access token.
-        return Request.from_url(str(paging["next"]), drop=SECRETS)
+        # Time-based paging has no cursor. Only the link's parameters are
+        # taken, without the access token it repeats, so that the request
+        # keeps its own base URL and headers.
+        link = Request.from_url(str(paging["next"]), drop=SECRETS)
+        return request.with_params(**link.params)
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
         hold = self._hold(response)

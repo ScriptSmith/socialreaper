@@ -776,6 +776,24 @@ def test_time_based_pages_follow_the_link_without_its_token():
     assert following.headers["Authorization"] == "Bearer the-token"
 
 
+def test_time_based_pages_keep_the_base_url_and_the_headers():
+    # The link names the production host, not the one the client was given.
+    link = f"{GRAPH}/1/feed?access_token=a-token-in-the-link&limit=2&until=1619389766"
+    link += "&__paging_token=enc_AdAamX"
+    client, transport = offline(
+        json_response({"data": [{"id": "1_1"}], "paging": {"next": link}}),
+        json_response({"data": [{"id": "1_2"}]}),
+        base_url="http://localhost:8080",
+    )
+    query = client.paginate("1/feed", params={"limit": 2}, headers={"Accept-Language": "en_GB"})
+    assert query.collect() == [{"id": "1_1"}, {"id": "1_2"}]
+    first, following = transport.requests
+    assert first.url == following.url == "http://localhost:8080/v27.0/1/feed"
+    assert following.params == {"limit": "2", "until": "1619389766", "__paging_token": "enc_AdAamX"}
+    assert following.headers["Accept-Language"] == "en_GB"
+    assert following.headers["Authorization"] == "Bearer the-token"
+
+
 def nested_comments(post_id: str, token: str, proof: str) -> dict[str, Any]:
     """What ``comments.summary(true)`` adds to a post: a list of its own, with a link."""
     link = (
