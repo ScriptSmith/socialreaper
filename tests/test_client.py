@@ -1243,6 +1243,63 @@ def test_how_redirects_are_followed():
     assert client.stats.retries == 0
 
 
+CALLERS_HEADERS = {
+    "Authorization": "Bearer user-secret",
+    "Cookie": "session=user-session",
+    "X-Api-Key": "user-key",
+    "X-Foo-Api-Key": "user-foo-key",
+    "Accept": "application/json",
+}
+
+
+def redirecting(location: str) -> MockTransport:
+    """A transport that redirects ``/start`` to ``location`` and answers anything else."""
+
+    def handle(request: Request):
+        if request.url.endswith("/start"):
+            return json_response(None, 302, {"Location": location})
+        return json_response({"ok": True})
+
+    return MockTransport(handle)
+
+
+@pytest.mark.parametrize(
+    ("start", "location"),
+    [
+        ("https://api.test/start", "https://evil.test/next"),
+        ("https://api.test/start", "http://api.test/plain"),
+        ("https://elsewhere.test/start", "https://evil.test/next"),
+    ],
+)
+def test_a_redirect_to_another_origin_drops_the_callers_credential_headers(start, location):
+    transport = redirecting(location)
+    client = Client(HeaderAuth("X-Auth-Key", "k"), base_url="https://api.test", transport=transport)
+    client.fetch(start, headers=CALLERS_HEADERS)
+    first, then = transport.requests
+    assert first.headers.items() >= CALLERS_HEADERS.items()
+    assert then.url == location
+    assert {name for name in then.headers if name != "User-Agent"} == {"Accept"}
+
+
+@pytest.mark.parametrize(
+    ("start", "location"),
+    [
+        ("https://api.test/start", "/next"),
+        ("https://elsewhere.test/start", "https://elsewhere.test/next"),
+        ("https://api.test/start", "https://mirror.api.test/next"),
+    ],
+)
+def test_a_redirect_keeps_the_callers_headers_where_credentials_may_go(start, location):
+    class TwoHosts(Client):
+        def _credential_hosts(self):
+            return {"api.test", "mirror.api.test"}
+
+    transport = redirecting(location)
+    client = TwoHosts(base_url="https://api.test", transport=transport)
+    client.fetch(start, headers=CALLERS_HEADERS)
+    assert transport.requests[1].headers.items() >= CALLERS_HEADERS.items()
+
+
 def test_a_client_can_be_used_in_one_event_loop_after_another():
     with serve(Answer) as (address, _):
         client = Toy(base_url=address, retry=Retry(attempts=0))

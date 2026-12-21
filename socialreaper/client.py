@@ -37,7 +37,7 @@ from .exceptions import (
     ResponseError,
     ServerError,
 )
-from .http import Effect, Request, Response, Send, Sleep
+from .http import Effect, Request, Response, Send, Sleep, credential_header
 from .openapi import OpenAPI, Operation
 from .query import Flow, Item, Node, Page, Paged, Query, State, run_async, run_sync
 from .ratelimit import RateLimit, RateLimiter
@@ -748,6 +748,9 @@ class Client:
         each response to a step that had them. Without ``credentials`` none
         are added, and nothing is counted in :attr:`stats`. As in browsers, a
         303, and a 301 or 302 after a POST, continue as a GET without a body.
+        Headers that hold credentials, such as an ``Authorization`` the caller
+        set, are dropped at a redirect to another origin that may not receive
+        credentials.
 
         The response returned holds the request of the last step without
         credentials, and no ``Set-Cookie`` headers.
@@ -787,6 +790,11 @@ class Client:
                     response.content,
                     request,
                 )
+            moved = _origin(urlsplit(following.url)) != _origin(urlsplit(outgoing.url))
+            if moved and not self._credentials_for(following):
+                headers = following.headers.items()
+                kept = {name: value for name, value in headers if not credential_header(name)}
+                following = following.replace(headers=kept)
             request = following
         raise TransportError(f"more than {MAX_REDIRECTS} redirects", retryable=False)
 
@@ -966,9 +974,9 @@ def _origin(url: SplitResult) -> tuple[str, str | None, int | None]:
 def _redirect(request: Request, response: Response, sent_to: str) -> Request | None:
     """The request that a redirect asks for next, or ``None`` if ``response`` is not one.
 
-    Headers carry over, without credentials, since ``request`` has none. A
-    relative location is resolved against ``sent_to``, the URL the request
-    went to, which the auth may have changed.
+    Headers carry over as they are, without the credentials the auth added,
+    since ``request`` has none. A relative location is resolved against
+    ``sent_to``, the URL the request went to, which the auth may have changed.
     """
     location = response.headers.get("location", "").strip()
     if response.status not in _REDIRECTS or not location:
