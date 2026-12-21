@@ -37,13 +37,14 @@ from __future__ import annotations
 import logging
 import re
 import ssl
-from collections.abc import Mapping
+import threading
+from collections.abc import Iterable, Mapping
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
-from .http import CREDENTIAL_PARAMS, Headers, Request, Response
+from .http import CREDENTIAL_PARAMS, Headers, Request, Response, without_userinfo
 
 __all__ = [
     "AsyncHttpxTransport",
@@ -55,9 +56,29 @@ __all__ = [
 ]
 
 
-_URL_CREDENTIAL = re.compile(
-    rf"(?i)\b({'|'.join(map(re.escape, sorted(CREDENTIAL_PARAMS)))})=([^&\s\"']+)"
-)
+def _credential_pattern(names: Iterable[str]) -> re.Pattern[str]:
+    return re.compile(rf"(?i)\b({'|'.join(map(re.escape, sorted(names)))})=([^&\s\"']+)")
+
+
+# The query parameters whose values the log filter hides, in lower case.
+_hidden_params = set(CREDENTIAL_PARAMS)
+_URL_CREDENTIAL = _credential_pattern(_hidden_params)
+_hiding = threading.Lock()
+
+
+def hide_param(name: str) -> None:
+    """Hide the value of the query parameter called ``name`` in the URLs httpx logs.
+
+    The names in :data:`~socialreaper.http.CREDENTIAL_PARAMS` are hidden
+    already. :class:`~socialreaper.auth.QueryAuth` calls this for the name
+    it adds, and so can an auth of your own that adds a parameter under
+    another name.
+    """
+    global _URL_CREDENTIAL
+    with _hiding:
+        if name.lower() not in _hidden_params:
+            _hidden_params.add(name.lower())
+            _URL_CREDENTIAL = _credential_pattern(_hidden_params)
 
 
 class _HideCredentials(logging.Filter):
@@ -65,12 +86,13 @@ class _HideCredentials(logging.Filter):
 
     Some APIs take their key as a query parameter, and httpx logs every
     request's full URL at INFO, so ``logging.basicConfig(level=logging.INFO)``
-    would otherwise print keys.
+    would otherwise print keys. A user name and password in a URL are hidden
+    too.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        hidden = _URL_CREDENTIAL.sub(r"\1=REDACTED", message)
+        hidden = without_userinfo(_URL_CREDENTIAL.sub(r"\1=REDACTED", message))
         if hidden != message:
             record.msg, record.args = hidden, ()
         return True

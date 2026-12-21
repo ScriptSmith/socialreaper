@@ -27,6 +27,7 @@ from .exceptions import (
     ServerError,
 )
 from .http import Effect, Request, Response, Send
+from .transport import hide_param
 
 if TYPE_CHECKING:
     from .client import Client
@@ -140,11 +141,16 @@ class NoAuth(Auth):
 
 
 class QueryAuth(Auth):
-    """Adds a fixed query parameter, such as an API key."""
+    """Adds a fixed query parameter, such as an API key.
+
+    Its value is hidden in the URLs that httpx logs, whatever the parameter
+    is called.
+    """
 
     def __init__(self, name: str, value: str) -> None:
         self.name = name
         self.value = clean_credential(value, f"{name} parameter")
+        hide_param(name)
 
     def apply(self, request: Request) -> Request:
         return request.with_params(**{self.name: self.value})

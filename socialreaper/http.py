@@ -14,6 +14,7 @@ cassette.
 from __future__ import annotations
 
 import json as jsonlib
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias, cast
@@ -83,6 +84,17 @@ def credential_header(name: str) -> bool:
     """Whether the value of the request header called ``name`` is a credential."""
     name = name.lower()
     return name in CREDENTIAL_HEADERS or name.endswith(CREDENTIAL_HEADER_ENDINGS)
+
+
+_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#\"']+@")
+
+
+def without_userinfo(text: str) -> str:
+    """``text`` with the user name and password of each URL in it hidden.
+
+    ``https://user:password@host/`` becomes ``https://REDACTED@host/``.
+    """
+    return _USERINFO.sub(r"\1REDACTED@", text)
 
 
 def _scalar(value: Any) -> str:
@@ -209,13 +221,13 @@ class Request:
         return self.replace(headers={**self.headers, **headers})
 
     def describe(self) -> str:
-        """``METHOD url?query`` for messages and logs, with credentials in the query hidden."""
+        """``METHOD url?query`` for messages and logs, with credentials in the URL hidden."""
         shown = {
             name: "REDACTED" if name.lower() in CREDENTIAL_PARAMS else value
             for name, value in self.params.items()
         }
         query = urlencode(shown, doseq=True)
-        return f"{self.method} {self.url}{'?' + query if query else ''}"
+        return f"{self.method} {without_userinfo(self.url)}{'?' + query if query else ''}"
 
     def to_dict(self) -> dict[str, Any]:
         """A JSON-serialisable form, as used in checkpoints and cassettes."""

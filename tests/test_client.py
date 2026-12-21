@@ -271,6 +271,34 @@ def test_a_credential_inside_a_url_is_hidden_from_errors_and_logs(caplog):
     assert "s3cret-token" not in caplog.text
 
 
+def test_a_password_in_a_url_is_hidden_from_errors_and_logs(caplog):
+    caplog.set_level(logging.INFO, logger="httpx")
+    caplog.set_level(logging.DEBUG, logger="socialreaper")
+
+    class Refuse(Answer):
+        def do_GET(self):
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    client = Client(retry=Retry(attempts=0))
+    with serve(Refuse) as (address, _), client, pytest.raises(BadRequestError) as caught:
+        client.fetch(address.replace("http://", "http://user:pa55word@") + "/x?q=1")
+    shown = address.replace("http://", "http://REDACTED@")
+    assert str(caught.value).endswith(f"[GET {shown}/x?q=1]")
+    loggers = {record.name for record in caplog.records if shown in record.getMessage()}
+    assert loggers == {"socialreaper", "httpx"}
+    assert "pa55word" not in caplog.text
+
+
+def test_only_the_part_of_a_url_before_the_host_is_hidden_as_a_password():
+    for url, shown in [
+        ("https://user:p@ss@social.test/@user", "https://REDACTED@social.test/@user"),
+        ("https://social.test/@user/1?by=a@b.test", "https://social.test/@user/1?by=a%40b.test"),
+    ]:
+        assert Request.get(url).describe() == f"GET {shown}"
+
+
 # -- retries ---------------------------------------------------------------
 
 
@@ -1531,6 +1559,17 @@ def test_credentials_in_urls_are_hidden_from_httpx_logs(caplog):
     )
     assert "s3cret-value" not in caplog.text
     assert "api_key=REDACTED&q=1" in caplog.text
+
+
+def test_a_query_auths_parameter_is_hidden_from_httpx_logs_whatever_its_name(caplog):
+    caplog.set_level(logging.INFO, logger="httpx")
+    with serve(Answer) as (address, server):
+        client = Client(QueryAuth("App_Key", "abc+/=s3cret"), base_url=address)
+        with client:
+            client.fetch("x", params={"q": 1})
+    assert server.seen[0][0] == "/x?q=1&App_Key=abc%2B%2F%3Ds3cret"
+    assert "s3cret" not in caplog.text
+    assert "x?q=1&App_Key=REDACTED " in caplog.text
 
 
 def test_a_token_given_as_a_parameter_is_hidden_from_logs_and_errors(caplog):
