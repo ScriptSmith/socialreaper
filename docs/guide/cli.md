@@ -141,8 +141,9 @@ nothing.
   counts is the platform, the steps and their arguments. Settings after the
   platform name, credentials among them, are not stored in the file and can
   change between runs, and so can options such as `-o`, `--total` and `-v`.
-  The value of a parameter with a credential's name, such as
-  `access_token=...` after `paginate`, is not stored either.
+  The value of a parameter or option with a credential's name, such as
+  `access_token=...` after `paginate` or `--api-key ...` on a step of a
+  platform of your own, is not stored either.
 - A `--total` counts the items of every run together. A run that stopped at
   its `--total` can be continued with a higher one, or with none.
 - A checkpoint file made by another version of socialreaper may be refused;

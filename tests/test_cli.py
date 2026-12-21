@@ -1300,6 +1300,7 @@ def test_a_checkpoint_keeps_no_credential_parameters(tmp_path, monkeypatch):
             "paginate",
             path,
             "Key=SECRET-2",
+            "refresh_token=SECRET-3",
             "-o",
             "p.jsonl",
             "--checkpoint",
@@ -1322,4 +1323,51 @@ def test_a_checkpoint_keeps_no_credential_parameters(tmp_path, monkeypatch):
         requests = clients[-1]._transport.requests
         assert requests
         assert all(request.params["Key"] == "RENEWED-2" for request in requests)
+        assert all(request.params["refresh_token"] == "RENEWED-3" for request in requests)
         assert "SECRET" not in (tmp_path / "state.json").read_text()
+
+
+class Keyed(CliToy):
+    """Toy API client with a step that takes a key of its own."""
+
+    def keyed_posts(self, *, api_key: str = "", limit: int | None = None) -> Posts:
+        """Posts that need a key."""
+        return Posts(self, Paged(Request.get("posts", api_key=api_key), self._page, limit))
+
+
+@pytest.mark.parametrize("given", [("--api-key", "SECRET"), ("--api-key=SECRET",)])
+def test_a_checkpoint_keeps_no_credential_options(tmp_path, monkeypatch, given):
+    clients: list[CliToy] = []
+    keyed: dict[str, type[CliToy]] = {"toy": Keyed}
+    argv = ["toy", "keyed-posts", *given, "-o", "p.jsonl", "--checkpoint", "state.json"]
+
+    def failing(client: CliToy) -> None:
+        fail_on_request(2)(client)
+        clients.append(client)
+
+    monkeypatch.setattr(CliToy, "on_create", failing)
+    assert run(*argv, platforms=keyed)[0] == 1
+    assert "SECRET" not in (tmp_path / "state.json").read_text()
+
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, _, err = run(*[word.replace("SECRET", "RENEWED") for word in argv], platforms=keyed)
+    assert status == 0, err
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+    requests = clients[-1]._transport.requests
+    assert requests
+    assert all(request.params["api_key"] == "RENEWED" for request in requests)
+
+
+def test_the_words_a_checkpoint_keeps_hide_credential_values():
+    words = ["s", "--token", "a", "--api-key=b", "--", "--token", "c", "refresh_token=d", "--key"]
+    assert cli._without_credentials(words) == [
+        "s",
+        "--token",
+        "REDACTED",
+        "--api-key=REDACTED",
+        "--",
+        "--token",
+        "c",
+        "refresh_token=REDACTED",
+        "--key",
+    ]

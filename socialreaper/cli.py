@@ -1126,13 +1126,28 @@ def _save_checkpoint(
 def _without_credentials(words: Sequence[str]) -> list[str]:
     """The words with the values of credential parameters hidden, as a checkpoint keeps them.
 
-    A credential can be given as ``name=value`` or inside the query string of
-    a path. Hiding its value also lets it change between runs.
+    A credential can be given as ``name=value``, inside the query string of
+    a path, or to a step's option, as in ``--api-key KEY``. Hiding its value
+    also lets it change between runs.
     """
     hidden: list[str] = []
-    for word in words:
+    rest = iter(words)
+    for word in rest:
         name, separator, _ = word.partition("=")
-        if separator and name.lower() in CREDENTIAL_PARAMS:
+        if word == "--":
+            # What follows -- is a value, whatever it looks like.
+            hidden.append(word)
+            value = next(rest, None)
+            if value is not None:
+                hidden.append(value)
+            continue
+        if word.startswith("--") and name[2:].replace("-", "_").lower() in CREDENTIAL_PARAMS:
+            if separator:
+                word = f"{name}=REDACTED"
+            elif next(rest, None) is not None:
+                hidden += [word, "REDACTED"]
+                continue
+        elif separator and name.lower() in CREDENTIAL_PARAMS:
             word = f"{name}=REDACTED"
         elif "?" in word:
             path, _, query = word.partition("?")
