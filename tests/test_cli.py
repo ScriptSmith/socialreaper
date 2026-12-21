@@ -6,6 +6,7 @@ import csv
 import inspect
 import io
 import json
+import logging
 import os
 import re
 import subprocess
@@ -608,6 +609,18 @@ def test_max_wait_and_verbose():
     assert "toy: GET posts" in err
     status, _, err = run("-v", "toy", "posts", "--limit", "1")
     assert (status, err) == (0, "")
+
+
+def test_verbose_leaves_the_logger_as_it_was():
+    log = logging.getLogger("socialreaper")
+    level, handlers = log.level, list(log.handlers)
+    log.setLevel(logging.WARNING)
+    try:
+        assert run("toy", "posts", "--limit", "1", "-vv")[0] == 0
+        assert log.level == logging.WARNING
+        assert log.handlers == handlers
+    finally:
+        log.setLevel(level)
 
 
 def test_page_size_reaches_the_client_before_any_step_is_called(monkeypatch):

@@ -1650,6 +1650,7 @@ def _main(
     client: Client | None = None
     handler: logging.StreamHandler[Any] | None = None
     log = logging.getLogger("socialreaper")
+    level = log.level
     try:
         early, wants_help = _prescan(command)
         if early.version:
@@ -1730,6 +1731,7 @@ def _main(
         restore_signal()
         if handler is not None:
             log.removeHandler(handler)
+            log.setLevel(level)
         if client is not None:
             client.close()
 
