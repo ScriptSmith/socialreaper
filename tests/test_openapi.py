@@ -209,6 +209,34 @@ def test_load_from_a_file_and_yaml(tmp_path):
         OpenAPI.parse("[1, 2]")
 
 
+def test_descriptions_that_cannot_be_read_are_configuration_errors(tmp_path):
+    with pytest.raises(ConfigurationError, match=r"cannot read .*missing\.json"):
+        Toy(spec=tmp_path / "missing.json").operations()
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("openapi: 3.0.0\npaths: [/a, /b\n")
+    with pytest.raises(ConfigurationError, match="neither JSON nor valid YAML: while parsing"):
+        Toy(spec=broken).operations()
+    with pytest.raises(ConfigurationError, match="not an OpenAPI description"):
+        OpenAPI.parse('{"title": "Sign in"}')
+    with pytest.raises(ConfigurationError, match="paths of the OpenAPI description"):
+        OpenAPI.from_document({"openapi": "3.0.0", "paths": ["/a"]})
+
+
+def test_misshapen_lists_in_a_description_are_left_out():
+    spec = OpenAPI.from_document(
+        {
+            "openapi": "3.0.0",
+            "info": "Toy",
+            "paths": {
+                "/a": {"parameters": None, "get": {"operationId": "a", "parameters": None}},
+                "/b": {"get": {"operationId": "b", "parameters": {"q": 1}, "tags": "posts"}},
+            },
+        }
+    )
+    assert [(op.id, op.parameters, op.tags) for op in spec] == [("a", (), ()), ("b", (), ())]
+    assert spec.title == ""
+
+
 # -- through a client --------------------------------------------------------
 
 
@@ -361,6 +389,23 @@ def test_download_failures_are_api_errors():
     client = Described(transport=MockTransport([TransportError("offline")]))
     with pytest.raises(NetworkError):
         client.operations()
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html>\n<head><style>body { color: red; }</style></head>\n</html>\n",
+        '<html><body style="color: red">Sign in</body></html>',
+    ],
+    ids=["not YAML", "YAML"],
+)
+def test_a_page_downloaded_in_place_of_the_description_is_a_response_error(page):
+    client = Described(transport=MockTransport([json_response(text=page)]))
+    with pytest.raises(ResponseError, match="could not read the OpenAPI description") as caught:
+        client.operations()
+    assert caught.value.status == 200
+    assert caught.value.request.url == Described.openapi_url
+    assert read_cache(Described.openapi_url) is None
 
 
 # -- GraphQL -----------------------------------------------------------------

@@ -34,6 +34,7 @@ from .exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    ResponseError,
     ServerError,
 )
 from .http import Effect, Request, Response, Send, Sleep
@@ -859,7 +860,11 @@ class Client:
             response = Response(response.status, response.headers, response.content, request)
             if not response.ok:
                 raise self._fail(response, message="could not download the OpenAPI description")
-            spec = OpenAPI.parse(response.content)
+            try:
+                spec = OpenAPI.parse(response.content)
+            except ConfigurationError as exc:
+                message = f"could not read the OpenAPI description: {exc}"
+                raise self._fail(response, ResponseError, message=message) from exc
             openapi.write_cache(url, spec)
         self._spec = spec
         return spec
