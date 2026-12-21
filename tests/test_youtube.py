@@ -888,6 +888,14 @@ def test_replies_in_another_format_are_fetched():
     client.video("v1").comments(text_format="plainText").replies(text_format="plainText").collect()
     assert len(transport.requests) == 1
     assert transport.requests[0].params["textFormat"] == "plainText"
+    # So will the API's default, html, whether it is named or not.
+    for query in (
+        lambda video: video.comments().replies(text_format="html"),
+        lambda video: video.comments(text_format="html").replies(),
+    ):
+        client, transport = offline(json_response(threads))
+        assert len(query(client.video("v1")).collect()) == 2
+        assert len(transport.requests) == 1
 
     # A thread named by id is asked for its replies directly.
     client, transport = offline(json_response(listing("t9.r0")))

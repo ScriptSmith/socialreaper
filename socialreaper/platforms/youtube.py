@@ -394,8 +394,9 @@ class CommentThreads(_Query):
         """
         client = self._client
         wanted = text_format or self._text_format
-        # Replies that came inside a thread are formatted as the thread was.
-        reusable = not params and wanted == self._text_format
+        # Replies that came inside a thread are formatted as the thread was,
+        # which is html unless it asked for something else.
+        reusable = not params and (wanted or "html") == (self._text_format or "html")
 
         def child(thread: Item) -> Node[Item]:
             total = (thread.get("snippet") or {}).get("totalReplyCount")
