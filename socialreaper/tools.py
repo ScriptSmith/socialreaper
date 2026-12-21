@@ -25,7 +25,8 @@ from typing import IO, TYPE_CHECKING, Any
 
 import httpx
 
-from .exceptions import ConfigurationError
+from .exceptions import ConfigurationError, NetworkError
+from .http import Request
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
 
@@ -470,19 +471,37 @@ def _hold(
 def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
     """Download a file, such as an image or video an item links to.
 
+    The file is written to a temporary file beside ``path``, which takes its
+    place once the whole file has arrived. A download that fails part way
+    leaves no partial file, and a file already at ``path`` stays as it was.
+
+    No client sends the request, so there are no retries, rate limits or
+    client proxy settings. httpx still reads proxy environment variables
+    such as ``HTTPS_PROXY``.
+
     :param url: The address of the file.
     :param path: Where to save it. Missing directories are created.
     :param timeout: Seconds to wait for the server.
     :return: The path written, or ``None`` if the server did not answer 200.
+    :raises NetworkError: If the file did not arrive whole.
     """
     target = Path(path)
-    with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as response:
-        if response.status_code != 200:
-            return None
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open("wb") as file:
-            for chunk in response.iter_bytes():
-                file.write(chunk)
+    temporary = target.with_name(f".{target.name}.part")
+    try:
+        with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as response:
+            if response.status_code != 200:
+                return None
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with temporary.open("wb") as file:
+                for chunk in response.iter_bytes():
+                    file.write(chunk)
+        temporary.replace(target)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        temporary.unlink(missing_ok=True)
+        raise NetworkError(f"{type(exc).__name__}: {exc}", request=Request.from_url(url)) from exc
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return target
 
 

@@ -5,8 +5,10 @@ A transport turns a :class:`~socialreaper.http.Request` into a
 protocols use different method names (``send`` and ``asend``) so that one
 object can implement both, as the test transports do.
 
-This is the only module that imports the HTTP library. A platform that
-sends requests some other way, such as with another HTTP library, overrides
+Clients reach the HTTP library only through this module.
+:func:`~socialreaper.tools.download`, which uses no client, calls it
+directly. A platform that sends requests some other way, such as with
+another HTTP library, overrides
 :meth:`Client._new_transport <socialreaper.Client._new_transport>` and
 :meth:`Client._new_async_transport <socialreaper.Client._new_async_transport>`.
 Whatever it uses, a transport:

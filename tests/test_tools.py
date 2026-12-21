@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from socialreaper import ConfigurationError, NotFoundError, Retry
+from socialreaper import ConfigurationError, NetworkError, NotFoundError, Retry
 from socialreaper.tools import (
     CsvWriter,
     JsonlWriter,
@@ -339,6 +339,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", "/image.png")
             self.end_headers()
+        elif self.path == "/cut":
+            # Announces more than it sends, as when the connection drops.
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            self.wfile.write(b"x" * 1000)
         else:
             self.send_response(404)
             self.end_headers()
@@ -367,6 +373,24 @@ def test_download_follows_redirects_and_skips_missing_files(tmp_path, file_serve
     assert download(f"{file_server}/moved", tmp_path / "b.png").exists()
     assert download(f"{file_server}/missing", tmp_path / "c.png") is None
     assert not (tmp_path / "c.png").exists()
+
+
+def test_a_download_that_fails_keeps_the_file_that_was_there(tmp_path, file_server):
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"the earlier download")
+    with pytest.raises(NetworkError, match="RemoteProtocolError") as caught:
+        download(f"{file_server}/cut", path)
+    assert caught.value.request is not None
+    assert caught.value.request.url == f"{file_server}/cut"
+    assert download(f"{file_server}/missing", path) is None
+    assert path.read_bytes() == b"the earlier download"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_download_with_no_answer_is_a_network_error(tmp_path):
+    with pytest.raises(NetworkError, match="ConnectError"):
+        download("http://127.0.0.1:1/image.png", tmp_path / "a.png")
+    assert list(tmp_path.iterdir()) == []
 
 
 # -- resumable queries -----------------------------------------------------

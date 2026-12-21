@@ -139,3 +139,9 @@ from socialreaper.tools import download
 
 download(video["thumbnail_url"], "thumbnails/video.jpg")
 ```
+
+It returns `None` if the server answers with anything but 200. The file
+appears at the path only once all of it has arrived. A download that fails
+part way raises {class}`~socialreaper.NetworkError` and leaves a file already
+at the path as it was. No client sends the request, so a failed download is
+not retried.
