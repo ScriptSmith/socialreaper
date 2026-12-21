@@ -151,6 +151,8 @@ class _Settings:
     format: str | None = None
     append: bool = False
     total: int | None = None
+    #: The --limit of paginate and call, another name for --total.
+    limit: int | None = None
     checkpoint: str | None = None
     skip_errors: bool = False
     flatten: bool = False
@@ -970,7 +972,7 @@ def _pairs(words: _Words, cls: type[Client], command: str) -> dict[str, Any]:
                 raise UsageError("fetch makes one request, so it has no --limit")
             text = inline if separator else words.value(option)
             try:
-                words.settings.total = int(text)
+                words.settings.limit = int(text)
             except ValueError:
                 raise UsageError(f"--limit needs a number, not {text!r}") from None
             continue
@@ -1094,6 +1096,9 @@ def _prescan(command: Sequence[str]) -> tuple[_Settings, bool]:
 def _query_words(command: Sequence[str]) -> list[str]:
     """The words of a command that say what to collect, without the run-wide options."""
     takes_value = {name: value is not None for names, value, _ in OPTIONS for name in names}
+    if command and command[0] in ("paginate", "call"):
+        # Their --limit is another name for --total.
+        takes_value["--limit"] = True
     words: list[str] = []
     rest = iter(command)
     for word in rest:
@@ -1271,6 +1276,14 @@ def _same_file(one: Path, other: Path) -> bool:
     return one.resolve() == other.resolve()
 
 
+def _total(settings: _Settings) -> tuple[int | None, str]:
+    """The most items the run may collect, and the option that says so."""
+    limit, total = settings.limit, settings.total
+    if limit is not None and (total is None or limit < total):
+        return limit, "--limit"
+    return total, "--total"
+
+
 def _reaches(checkpoint: State | None, total: int | None) -> bool:
     """Whether the checkpoint of a whole run counts as many items as ``--total`` allows."""
     count = checkpoint.get("count") if isinstance(checkpoint, dict) else None
@@ -1306,7 +1319,8 @@ def _run(
         columns = list(chosen)
     # A limit node with or without --total, so that a checkpoint has the same
     # shape either way and --total can change between runs.
-    query = query._copy(Limited(query._node, settings.total))
+    total, total_option = _total(settings)
+    query = query._copy(Limited(query._node, total))
     checkpoint_path = Path(settings.checkpoint) if settings.checkpoint else None
     if checkpoint_path and settings.output and _format(settings) == "json":
         raise UsageError("--checkpoint needs jsonl or csv output: a JSON array cannot be added to")
@@ -1324,10 +1338,10 @@ def _run(
                 "delete it to run the command again\n"
             )
             return 0
-        if _reaches(resumed, settings.total):
+        if _reaches(resumed, total):
             stderr.write(
                 f"{checkpoint_path} records {_plural(resumed['count'], 'item', 'items')}, which "
-                f"reaches --total {settings.total:,}; give a higher --total to collect more\n"
+                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more\n"
             )
             return 0
         query = query.resume(resumed)
@@ -1352,9 +1366,7 @@ def _run(
     if settings.output:
         label += f" \u2192 {settings.output}"
     display = (
-        _ProgressLine(stderr, client, label, settings.total, before, log_handler)
-        if show_progress
-        else None
+        _ProgressLine(stderr, client, label, total, before, log_handler) if show_progress else None
     )
     status = 0
     message = ""
@@ -1396,7 +1408,7 @@ def _run(
     written = pending.written
     if finished and stopped is None:
         written = iterator.checkpoint
-        if not _reaches(written, settings.total):
+        if not _reaches(written, total):
             # Only a step's own limit stopped it, and another limit makes another command.
             written = dict(DONE)
     if checkpoint_path:

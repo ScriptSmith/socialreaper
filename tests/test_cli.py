@@ -784,6 +784,11 @@ def test_any_endpoint_commands_take_a_limit():
     assert len(lines(out)) == 2
     _, out, _ = run("toy", "call", "posts/list-comments", "post_id=p2", "--limit=1")
     assert len(lines(out)) == 1
+    # Either limit applies, whichever comes first.
+    for both in (("--total", "1", "--limit", "4"), ("--limit", "4", "--total", "1")):
+        assert len(lines(run("toy", "paginate", "posts", *both)[1])) == 1, both
+    _, out, _ = run("toy", "call", "posts/list-comments", "post_id=p2", "--total", "1", "--limit=3")
+    assert len(lines(out)) == 1
     status, _, err = run("toy", "fetch", "posts", "--limit", "2")
     assert status == 2
     assert "no --limit" in err
@@ -1342,6 +1347,22 @@ def test_a_total_that_was_reached_can_be_raised(tmp_path, monkeypatch):
     assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
     status, _, err = run(*argv, "--total", "100")
     assert "records a finished run of this command" in err
+
+
+def test_a_limit_on_paginate_that_was_reached_can_be_raised(tmp_path):
+    argv = ["toy", "paginate", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    assert run(*argv, "--limit", "2")[0] == 0
+    status, _, err = run(*argv, "--limit", "2")
+    assert status == 0
+    assert "state.json records 2 items, which reaches --limit 2; give a higher --limit" in err
+    status, _, err = run(*argv, "--limit=3", "--total", "4")
+    assert status == 0, err
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2"]
+    status, _, err = run(*argv, "--total", "4")
+    assert status == 0, err
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3"]
+    assert run(*argv)[0] == 0
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
 
 
 def test_param_refuses_a_name_that_the_step_has_an_option_for():
