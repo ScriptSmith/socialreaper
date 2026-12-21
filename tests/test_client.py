@@ -1147,6 +1147,8 @@ def test_error_text_mentions_what_matters():
     assert "HTTP 429" in text
     assert "retry after 5000s" in text
     assert "GET posts?q=x" in text
+    # A short wait keeps a decimal, so that half a second is not shown as none.
+    assert "retry after 0.5s" in str(RateLimitError("slow", retry_after=0.5))
 
 
 def test_credentials_only_go_to_the_api_host():

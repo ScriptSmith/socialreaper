@@ -132,7 +132,7 @@ Everything socialreaper raises derives from
 | --- | --- | --- |
 | {class}`~socialreaper.NetworkError` | No response: connection failure or timeout, after retries. | Yes |
 | {class}`~socialreaper.ServerError` | The API failed (5xx), after retries, or asked for a wait longer than `max_wait`. | Yes |
-| {class}`~socialreaper.RateLimitError` | Throttled, and the wait is longer than `max_wait`. `retry_after` says how long. | Yes, after `retry_after` |
+| {class}`~socialreaper.RateLimitError` | Throttled, and the client has waited as long as its settings allow: the next wait is longer than `max_wait`, or the request was throttled more often than the retry policy waits out (`throttles` in `Retry`). `retry_after` says how long to wait. | Yes, after `retry_after` |
 | {class}`~socialreaper.QuotaExceededError` | A daily or monthly quota or a spending cap is used up. A kind of `RateLimitError`. | When the quota resets |
 | {class}`~socialreaper.AuthenticationError` | Credentials are missing, wrong or expired. | No |
 | {class}`~socialreaper.ForbiddenError` | Credentials are fine but may not do this. | No |

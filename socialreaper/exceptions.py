@@ -59,6 +59,7 @@ class ApiError(SocialReaperError):
     :ivar status: HTTP status code, or ``None`` if there was no response.
     :ivar code: The platform's own error code or reason, if it gave one.
     :ivar retry_after: Seconds until the API says to try again, if known.
+        When the API throttles without saying, the client's own backoff.
     :ivar checkpoint: Where the query had got to, when raised during iteration.
     """
 
@@ -92,7 +93,8 @@ class ApiError(SocialReaperError):
         if self.code is not None:
             details.append(f"code {self.code}")
         if self.retry_after is not None:
-            details.append(f"retry after {self.retry_after:.0f}s")
+            wait = f"{self.retry_after:.1f}" if self.retry_after < 10 else f"{self.retry_after:.0f}"
+            details.append(f"retry after {wait}s")
         if details:
             text += f" ({', '.join(details)})"
         if self.request is not None:
@@ -122,7 +124,12 @@ class SchemaError(ResponseError):
 
 
 class RateLimitError(ApiError):
-    """The API is throttling requests and the wait is longer than ``max_wait``."""
+    """The API is throttling requests, and the client has waited as long as its settings allow.
+
+    Either the next wait would be longer than ``max_wait``, or the request has
+    been throttled more often than the retry policy waits out: ``throttles``
+    in the default :class:`~socialreaper.Retry`.
+    """
 
 
 class QuotaExceededError(RateLimitError):
