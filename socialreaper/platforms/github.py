@@ -982,7 +982,8 @@ class GitHub(Client):
         the only item. With ``path`` the connection found there is followed
         page by page and its nodes are the items. For that the query must
         declare ``$cursor: String``, pass it as the connection's ``after``,
-        and select ``pageInfo { hasNextPage endCursor }``::
+        and select ``pageInfo { hasNextPage endCursor }``. A ``cursor`` in
+        ``variables`` starts the connection after that cursor::
 
             query = '''
               query($owner: String!, $name: String!, $cursor: String) {

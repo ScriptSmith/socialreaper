@@ -60,6 +60,7 @@ class GraphQL(Node[Item]):
         and the whole ``data`` object is the only item.
     :param limit: Stop after this many nodes.
     :param cursor_variable: Name of the query variable that takes the cursor.
+        A value for it in ``variables`` starts the connection after that cursor.
     :param edges: Yield the connection's edges instead of their nodes, for
         fields that live on the edge (such as when a star was given).
     """
@@ -136,6 +137,8 @@ class GraphQL(Node[Item]):
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         paged = Paged(
-            self._request(None), lambda response: self._parse(client, response), self.limit
+            self._request(self.variables.get(self.cursor_variable)),
+            lambda response: self._parse(client, response),
+            self.limit,
         )
         return paged.flow(client, state)

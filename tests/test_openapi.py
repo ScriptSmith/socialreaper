@@ -403,6 +403,16 @@ def test_graphql_follows_a_connection(collect):
     assert transport.requests[0].headers["Authorization"] == "Bearer good-token"
 
 
+def test_graphql_starts_after_a_cursor_in_the_variables():
+    client, transport = graphql_client([connection([3, 4], "c2"), connection([5], None)])
+    node = GraphQL("https://toy.test/graphql", QUERY, {"cursor": "c1"}, path="repo.issues")
+    assert Query(client, node).collect() == [{"n": n} for n in range(3, 6)]
+    assert [request.json["variables"] for request in transport.requests] == [
+        {"cursor": "c1"},
+        {"cursor": "c2"},
+    ]
+
+
 def test_graphql_limit_and_edges():
     edges = {
         "data": {

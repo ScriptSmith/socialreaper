@@ -1153,6 +1153,22 @@ def test_a_connection_that_failed_part_way_is_an_error_not_the_end():
     assert client.repo("cli/cli").discussions().collect() == []
 
 
+def test_graphql_starts_from_a_cursor_given_in_the_variables():
+    def page(numbers, cursor):
+        connection = {
+            "nodes": [{"number": n} for n in numbers],
+            "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor},
+        }
+        return json_response({"data": {"repository": {"discussions": connection}}})
+
+    client, transport = offline(page([3, 4], "c2"), page([5], None))
+    variables = {"owner": "cli", "name": "cli", "cursor": "abc"}
+    query = client.graphql("query", variables, path="repository.discussions")
+    assert [discussion["number"] for discussion in query.collect()] == [3, 4, 5]
+    cursors = [request.json["variables"]["cursor"] for request in transport.requests]
+    assert cursors == ["abc", "c2"]
+
+
 def test_a_missing_repository_has_no_discussions_to_page_through():
     body = {
         "data": {"repository": None},
