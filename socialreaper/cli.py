@@ -445,15 +445,21 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             parameter = (
                 by_option.get(option[3:] if negated else option) if word.startswith("--") else None
             )
-            if parameter is None:
+            if parameter is None or (negated and not _is_flag(parameter)):
                 if words.take_global():
                     continue
+                if parameter is not None:
+                    raise UsageError(
+                        f"{name} has no option --{option}: --{option[3:]} is not a yes-or-no option"
+                    )
                 hint = " (use -P name=value for raw API parameters)" if takes_extra else ""
                 if positional and not word.startswith("--"):
                     hint += "; put -- before a value that starts with -"
                 raise UsageError(f"{name} has no option {word.partition('=')[0]}{hint}")
             words.take()
             if negated:
+                if separator:
+                    raise UsageError(f"--{option} takes no value")
                 _collect(kwargs, parameter.name, False)
             elif separator:
                 _collect(kwargs, parameter.name, _convert(inline, parameter))
@@ -826,6 +832,8 @@ def _make_client(
             raise UsageError(f"{cls.name} has no setting {word.partition('=')[0]}")
         words.take()
         if negated:
+            if separator:
+                raise UsageError(f"--{option} takes no value")
             arguments[parameter.name] = False
         elif separator:
             arguments[parameter.name] = _convert(inline, parameter)

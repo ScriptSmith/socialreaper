@@ -513,6 +513,9 @@ def test_usage_errors_exit_with_2():
             "posts has no place for 'likes'; a step would be one of: comments",
         ),
         (("toy", "posts", "--colour", "red"), "posts has no option --colour"),
+        (("toy", "posts", "--no-limit"), "--no-limit: --limit is not a yes-or-no option"),
+        (("toy", "search", "x", "--no-sort"), "search has no option --no-sort"),
+        (("toy", "search", "x", "--no-exact=true"), "--no-exact takes no value"),
         (("toy", "search"), "search: missing a required argument: 'query'"),
         (("toy", "search", "x", "--zzz", "1"), "use -P name=value for raw API parameters"),
         (("toy", "posts", "-o"), "-o needs a value"),
@@ -1021,6 +1024,9 @@ def test_a_yes_or_no_setting_is_a_flag(monkeypatch):
     for argv in (("--sandbox", "false"), ("--no-sandbox",), ("--sandbox=no",)):
         assert run("toy", *argv, "posts", "--limit", "1")[0] == 0, argv
         assert clients[-1].sandbox is False, argv
+    status, _, err = run("toy", "--no-sandbox=true", "posts")
+    assert status == 2
+    assert "--no-sandbox takes no value" in err
     status, _, err = run("toy", "--sandbox=maybe", "posts")
     assert status == 2
     assert "--sandbox is true or false, not 'maybe'" in err
