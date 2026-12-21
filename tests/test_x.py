@@ -778,6 +778,15 @@ def test_friendly_keywords_become_api_parameters():
     assert transport.requests[1].params == {"query": "python", "max_results": "10"}
 
 
+@pytest.mark.parametrize(
+    "exclude", ["reposts,replies", "reposts, replies", ["reposts", "replies"], ["reposts,replies"]]
+)
+def test_reposts_are_excluded_as_retweets_however_the_list_is_written(exclude):
+    client, transport = offline(json_response(page("1")))
+    client.user(id=5).posts(limit=5, exclude=exclude).collect()
+    assert transport.requests[0].params["exclude"] == "retweets,replies"
+
+
 def test_asking_in_the_post_vocabulary_drops_the_default_fields():
     client, transport = offline(json_response(page("1")))
     client.search("python", limit=10, post_fields=["created_at"]).collect()

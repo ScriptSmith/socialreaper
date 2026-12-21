@@ -131,12 +131,13 @@ class Users(_Query):
             every post it returns: give a number, or ``None`` for all of them.
             A page holds at least 5 posts, and all of them are billed even
             when ``limit`` is smaller.
-        :param exclude: ``replies``, ``reposts`` or both, to leave them out.
-            Quote posts stay. X removes these after it has chosen a page, so
-            with a small ``limit`` it can return fewer posts than it has and
-            no further page: asked for 5 of @XDevelopers' it gave 4 and
-            stopped, asked for 10 it gave 10 and went on (December 2026). If
-            that happens, pass a larger ``max_results``, up to 100.
+        :param exclude: ``replies``, ``reposts`` or both, as a list or a
+            comma-separated string, to leave them out. Quote posts stay. X
+            removes these after it has chosen a page, so with a small
+            ``limit`` it can return fewer posts than it has and no further
+            page: asked for 5 of @XDevelopers' it gave 4 and stopped, asked
+            for 10 it gave 10 and went on (December 2026). If that happens,
+            pass a larger ``max_results``, up to 100.
         :param start_time: Only posts made at or after this time.
         :param end_time: Only posts made before this time.
         :param since_id: Only posts newer than the post with this id.
@@ -153,7 +154,7 @@ class Users(_Query):
         options = _options(
             {
                 # The API has kept the old word for reposts here.
-                "exclude": ["retweets" if kind == "reposts" else kind for kind in listify(exclude)],
+                "exclude": ["retweets" if kind == "reposts" else kind for kind in _split(exclude)],
                 "start_time": rfc3339(start_time),
                 "end_time": rfc3339(end_time),
                 "since_id": since_id,
@@ -286,6 +287,13 @@ def _csv(value: Any) -> Any:
     if isinstance(value, (list, tuple, set, frozenset)):
         return ",".join(str(part) for part in value) or None
     return value
+
+
+def _split(value: Many) -> list[str]:
+    """The values in a list or in a comma-separated string."""
+    return [
+        part.strip() for text in listify(value) for part in str(text).split(",") if part.strip()
+    ]
 
 
 def _fields(value: Many, default: Iterable[str] = ()) -> list[str]:
