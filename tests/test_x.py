@@ -522,6 +522,23 @@ def test_rate_limits_are_kept_per_endpoint():
     assert client._bucket(Request.get("https://api.x.com/2/tweets/search/all")) == (
         "tweets/search/all"
     )
+    # A gateway can put its own path before the version.
+    client = X("token", base_url="https://gateway.example/x/2")
+    assert client._bucket(Request.get("https://gateway.example/x/2/tweets/search/all")) == (
+        "tweets/search/all"
+    )
+    assert client._bucket(Request.get("users/5/tweets")) == "users/:id/tweets"
+
+
+def test_archive_search_by_full_url_is_spaced_under_a_base_with_a_path():
+    client, transport = offline(
+        *[json_response(page(str(n))) for n in range(3)], base_url="https://gateway.example/x/2"
+    )
+    url = "https://gateway.example/x/2/tweets/search/all"
+    for _ in range(3):
+        client.paginate(url, params={"query": "python"}).collect()
+    assert [r.url for r in transport.requests] == [url] * 3
+    assert client._sleep.__self__.sleeps == [1.0, 1.0]
 
 
 @pytest.mark.parametrize("body", [CREDITS_DEPLETED, USAGE_CAPPED])
