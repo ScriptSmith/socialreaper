@@ -307,14 +307,27 @@ class Cassette:
         )
 
     def save(self) -> None:
+        """Write the file, through a temporary file so that a failure keeps the old one."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         data: dict[str, Any] = {"version": self.VERSION, "interactions": self.interactions}
         if self.note:
             data["note"] = self.note
         if self.anonymised:
             data["anonymised"] = True
-        text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True)
-        self.path.write_text(text + "\n", encoding="utf-8")
+        try:
+            content = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True).encode()
+        except UnicodeEncodeError:
+            # Half of a surrogate pair, as an API sends when it cuts text off
+            # in the middle of an emoji, has no UTF-8 form. JSON escapes keep
+            # it exactly.
+            content = json.dumps(data, indent=2, sort_keys=True).encode()
+        temporary = self.path.with_name(f".{self.path.name}.tmp")
+        try:
+            temporary.write_bytes(content + b"\n")
+            temporary.replace(self.path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
 
 
 # -- anonymising ---------------------------------------------------------------
@@ -501,7 +514,7 @@ def _normal(value: Any) -> str:
 
 
 def _digest(value: str, kind: str) -> str:
-    return hashlib.sha256(f"socialreaper:{kind}:{value}".encode()).hexdigest()
+    return hashlib.sha256(f"socialreaper:{kind}:{value}".encode(errors="surrogatepass")).hexdigest()
 
 
 def _fake_id(value: str) -> str:

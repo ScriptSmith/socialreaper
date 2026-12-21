@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
 import re
+from pathlib import Path
 
 import pytest
 
@@ -269,6 +271,39 @@ def test_cassette_files_are_stable_and_readable(tmp_path):
     assert json.loads(text)["version"] == 1
 
 
+# Half of an emoji, as an API sends it when it cuts text off in the middle of one.
+CUT = "cut off \ud83d"
+
+
+def test_cassettes_keep_text_cut_off_in_the_middle_of_an_emoji(tmp_path):
+    body = {"text": CUT, "more": "é"}
+    request = Request.get("https://api.test/posts")
+    record(tmp_path, [(request, json_response({"text": "an earlier recording"}))])
+    path = record(tmp_path, [(request, json_response(body))])
+    assert "\\ud83d" in path.read_text(encoding="utf-8")
+    cassette = Cassette.load(path)
+    assert cassette.interactions[0]["response"]["json"] == body
+    assert ReplayTransport(cassette).send(request).json() == body
+
+
+def test_a_cassette_that_cannot_be_written_keeps_the_old_file(tmp_path, monkeypatch):
+    path = record(tmp_path, [(Request.get("https://api.test/a"), json_response({"a": 1}))])
+    before = path.read_bytes()
+
+    def disk_full(self, data):
+        with self.open("wb") as file:
+            file.write(data[:10])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    cassette = Cassette.load(path)
+    cassette.interactions *= 2
+    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    with pytest.raises(OSError, match="No space"):
+        cassette.save()
+    assert path.read_bytes() == before
+    assert list(path.parent.iterdir()) == [path]
+
+
 def test_empty_values_under_sensitive_names_are_kept():
     assert Scrubber().value({"stream": {"key": "", "token": None, "secret": "x1"}}) == {
         "stream": {"key": "", "token": None, "secret": REDACTED}
@@ -340,6 +375,14 @@ def test_anonymiser_replaces_people_the_test_did_not_ask_for():
     # The id is swapped wherever it appears, so a follow-up request still matches.
     assert second["response"]["json"]["next"] == fake["id"]
     assert fake["id"] in second["response"]["headers"]["link"]
+
+
+def test_anonymiser_takes_text_cut_off_in_the_middle_of_an_emoji():
+    stranger = person("7735920001", "alice.example.social", name=f"Alice {CUT}", bio=CUT)
+    [interaction] = anonymised(exchange("https://api.example/followers", body=stranger))
+    fake = interaction["response"]["json"]
+    assert fake["name"].startswith("Person ")
+    assert "\ud83d" not in fake["name"] + fake["bio"]
 
 
 def test_anonymiser_swaps_ids_in_later_requests_and_keeps_their_form():
