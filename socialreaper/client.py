@@ -682,7 +682,13 @@ class Client:
                     raise
                 error = exc
             else:
-                response = Response(raw.status, raw.headers, raw.content, request)
+                response = Response(
+                    raw.status,
+                    raw.headers,
+                    raw.content,
+                    request,
+                    credentials_sent=raw.credentials_sent,
+                )
                 now = self._clock()
                 limit = self._rate_limit(response)
                 if limit is not None and limit.remaining is not None:
@@ -700,8 +706,8 @@ class Client:
                     # Concurrent requests refused the same credentials renew
                     # them once: credentials a neighbour forgot or fetched
                     # since this request went out are not the ones the API
-                    # refused.
-                    if not applied or applied[-1] == self._renewals:
+                    # refused. A request sent without them refused nothing.
+                    if response.credentials_sent and applied[-1] == self._renewals:
                         self._renewals += 1
                         self._auth.invalidate()
                     continue
@@ -761,7 +767,8 @@ class Client:
         credentials.
 
         The response returned holds the request of the last step without
-        credentials, and no ``Set-Cookie`` headers.
+        credentials, and no ``Set-Cookie`` headers. Its ``credentials_sent``
+        says whether that step had them.
 
         :param ensure: Fetch credentials first if the auth is not ready.
             ``False`` sends the credentials held so far, which is how an
@@ -797,6 +804,7 @@ class Client:
                     response.headers.without("set-cookie"),
                     response.content,
                     request,
+                    credentials_sent=trusted,
                 )
             moved = _origin(urlsplit(following.url)) != _origin(urlsplit(outgoing.url))
             if moved and not self._credentials_for(following):

@@ -315,13 +315,16 @@ class Response:
     """One HTTP response.
 
     ``request`` is the request as the platform code made it, without the
-    credentials that were added for sending.
+    credentials that were added for sending. ``credentials_sent`` is true
+    when the client added its credentials to the request that got this
+    response.
     """
 
     status: int
     headers: Headers
     content: bytes
     request: Request
+    credentials_sent: bool = field(default=False, kw_only=True)
     _json: Any = field(default=_UNSET, repr=False, compare=False)
 
     def __post_init__(self) -> None:

@@ -125,7 +125,11 @@ class Auth:
         """
 
     def invalidate(self) -> None:
-        """Forget fetched credentials, after the API rejected them."""
+        """Forget fetched credentials, after the API rejected them.
+
+        Called for an authentication error in answer to a request that
+        carried them, and not for one sent without them.
+        """
 
     def secrets(self) -> tuple[str, ...]:
         """Secret values this object holds or has held, to hide in logs, errors and recordings.

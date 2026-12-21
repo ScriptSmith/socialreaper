@@ -153,6 +153,15 @@ def test_the_response_and_errors_hold_the_request_without_credentials():
     assert caught.value.status == 400
 
 
+def test_a_response_says_whether_credentials_went_with_its_request():
+    transport = MockTransport(lambda request: json_response({"error": {"message": "nope"}}, 400))
+    client = Client(QueryAuth("key", "k"), base_url="https://api.test", transport=transport)
+    for url, sent in [("things", True), ("https://other.test/things", False)]:
+        with pytest.raises(BadRequestError) as caught:
+            client.fetch(url)
+        assert caught.value.response.credentials_sent is sent
+
+
 @pytest.mark.parametrize(
     ("status", "error"),
     [
@@ -808,6 +817,29 @@ def test_a_replaced_token_is_still_a_secret():
     client = credentialed(handle)
     client.fetch("a")
     assert client._auth.secrets() == ("the-id", "the-secret", "token-2", "token-1")
+
+
+@pytest.mark.parametrize("url", ["https://other.test/secret", "public", "moved"])
+def test_a_refusal_of_a_request_sent_without_credentials_keeps_them(url):
+    handle, state = token_server()
+
+    class SomeRequests(ClientCredentialsAuth):
+        def needs(self, request):
+            return not request.url.endswith("/public")
+
+    def answer(request: Request):
+        if request.url == "https://api.test/moved":
+            return json_response(None, 302, {"Location": "https://other.test/landed"})
+        return handle(request)
+
+    auth = SomeRequests("https://id.test/token", "the-id", "the-secret")
+    client = Client(auth, base_url="https://api.test", transport=MockTransport(answer))
+    instant(client)
+    client.fetch("a")
+    with pytest.raises(AuthenticationError):
+        client.fetch(url)
+    assert client.fetch("b")["token"] == "Bearer token-1"
+    assert state["issued"] == 1
 
 
 def test_fixed_credentials_are_not_retried_when_rejected():
