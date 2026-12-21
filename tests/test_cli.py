@@ -242,6 +242,22 @@ def test_flatten():
     assert lines(out) == [{"id": "p0c0", "post": "p0"}]
 
 
+def test_a_global_flag_can_be_given_as_true_or_false(monkeypatch):
+    monkeypatch.setattr(
+        CliToy, "on_create", lambda client: client.server.posts[0].update(by={"n": 1})
+    )
+    _, out, _ = run("toy", "posts", "--limit", "1", "--flatten=yes")
+    assert lines(out) == [{"id": "p0", "title": "Post 0", "by.n": 1}]
+    _, out, _ = run("toy", "posts", "--limit", "1", "--flatten=no")
+    assert lines(out) == [{"id": "p0", "title": "Post 0", "by": {"n": 1}}]
+
+    run("toy", "posts", "--limit", "2", "-o", "posts.jsonl")
+    run("toy", "posts", "--limit", "1", "-o", "posts.jsonl", "--append=false")
+    assert file_ids(Path("posts.jsonl")) == ["p0"]
+    run("toy", "posts", "--limit", "1", "-o", "posts.jsonl", "--append=1")
+    assert file_ids(Path("posts.jsonl")) == ["p0", "p0"]
+
+
 def test_arguments_and_options_reach_the_method():
     status, _, _ = run(
         "toy", "search", "cats and dogs", "pets", "cute", "--exact", "--sort", "top", "-P", "lang=en",
@@ -519,6 +535,9 @@ def test_usage_errors_exit_with_2():
         (("toy", "search"), "search: missing a required argument: 'query'"),
         (("toy", "search", "x", "--zzz", "1"), "use -P name=value for raw API parameters"),
         (("toy", "posts", "-o"), "-o needs a value"),
+        (("toy", "posts", "--append=maybe"), "--append is true or false, not 'maybe'"),
+        (("toy", "posts", "--verbose=0"), "--verbose takes no value"),
+        (("--version=x", "toy", "posts"), "--version takes no value"),
         (("toy", "posts", "--total", "many"), "--total needs a number"),
         (("toy", "posts", "--page-size", "many"), "--page-size needs a number"),
         (("toy", "posts", "--page-size=0"), "--page-size needs a number of 1 or more, not '0'"),

@@ -206,6 +206,13 @@ class _Words:
         names, placeholder = known
         self.take()
         field = names[-1].lstrip("-").replace("-", "_")
+        if placeholder is None and separator:
+            if field in ("verbose", "version"):
+                raise UsageError(f"{name} takes no value")
+            if inline.lower() not in _TRUE + _FALSE:
+                raise UsageError(f"{name} is true or false, not {inline!r}")
+            setattr(self.settings, field, inline.lower() in _TRUE)
+            return True
         if placeholder is None:
             current = getattr(self.settings, field)
             setattr(
