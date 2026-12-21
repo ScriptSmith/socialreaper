@@ -7,7 +7,15 @@ from typing import Any
 
 import pytest
 
-from socialreaper import ApiError, ConfigurationError, NetworkError, Query, Request, ResponseError
+from socialreaper import (
+    ApiError,
+    ConfigurationError,
+    NetworkError,
+    Query,
+    Request,
+    ResponseError,
+    SchemaError,
+)
 from socialreaper.graphql import GraphQL, graphql_errors
 from socialreaper.openapi import OpenAPI, read_cache
 from socialreaper.query import Fixed, Item, Node
@@ -449,6 +457,31 @@ def test_graphql_a_missing_object_is_empty_and_bad_queries_are_explained():
     client, _ = graphql_client([{"data": {"repo": {"issues": {"nodes": [{"n": 1}]}}}}])
     with pytest.raises(ConfigurationError, match="pageInfo"):
         Query(client, GraphQL("https://toy.test/graphql", "q", path="repo.issues")).collect()
+
+
+@pytest.mark.parametrize(
+    "info", [{"hasNextPage": True}, {"endCursor": "c1"}], ids=["no endCursor", "no hasNextPage"]
+)
+def test_graphql_page_info_needs_both_fields(info):
+    page = {"data": {"repo": {"issues": {"nodes": [{"n": 1}, {"n": 2}], "pageInfo": info}}}}
+    client, transport = graphql_client([page, page])
+    with pytest.raises(ConfigurationError, match="must select pageInfo"):
+        Query(client, GraphQL("https://toy.test/graphql", QUERY, path="repo.issues")).collect()
+    # One page is enough when the limit is reached on it.
+    node = GraphQL("https://toy.test/graphql", QUERY, path="repo.issues", limit=2)
+    assert Query(client, node).collect() == [{"n": 1}, {"n": 2}]
+    assert len(transport.requests) == 2
+
+
+@pytest.mark.parametrize("cursor", [None, ""])
+def test_graphql_another_page_without_a_cursor_is_a_schema_error(cursor):
+    page = connection([1, 2], "c1")
+    page["data"]["repo"]["issues"]["pageInfo"]["endCursor"] = cursor
+    client, _ = graphql_client([page])
+    query = Query(client, GraphQL("https://toy.test/graphql", QUERY, path="repo.issues"))
+    with pytest.raises(SchemaError, match="has another page but no endCursor") as caught:
+        query.collect()
+    assert caught.value.response is not None
 
 
 def test_graphql_can_yield_edges():

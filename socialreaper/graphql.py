@@ -29,7 +29,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .exceptions import ConfigurationError, ResponseError
+from .exceptions import ConfigurationError, ResponseError, SchemaError
 from .http import Request, Response
 from .query import Flow, Item, Node, Page, Paged, State
 
@@ -117,17 +117,22 @@ class GraphQL(Node[Item]):
                 f"the connection at {self.path!r} needs 'nodes' or 'edges {{ node }}' in the query"
             )
         info = connection.get("pageInfo")
-        if not isinstance(info, dict):
+        if not (isinstance(info, dict) and "hasNextPage" in info and "endCursor" in info):
             if self.limit is not None and len(nodes) >= self.limit:
                 return Page(nodes)
             raise ConfigurationError(
                 f"to page through {self.path!r} the query must select "
                 "pageInfo { hasNextPage endCursor }"
             )
-        following = None
-        if info.get("hasNextPage") and info.get("endCursor"):
-            following = self._request(str(info["endCursor"]))
-        return Page(nodes, following)
+        if not info["hasNextPage"]:
+            return Page(nodes)
+        if not info["endCursor"]:
+            raise client._fail(
+                response,
+                SchemaError,
+                message=f"the connection at {self.path!r} has another page but no endCursor",
+            )
+        return Page(nodes, self._request(str(info["endCursor"])))
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         paged = Paged(
