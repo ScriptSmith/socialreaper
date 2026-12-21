@@ -1652,6 +1652,9 @@ def _main(
     log = logging.getLogger("socialreaper")
     try:
         early, wants_help = _prescan(command)
+        if early.version:
+            out.write(f"socialreaper {__version__}\n")
+            return 0
         if platforms is None:
             from .platforms import all_platforms
 
@@ -1660,9 +1663,6 @@ def _main(
         if variable or early.load:
             platforms = {**platforms, **_loaded(variable, early.load)}
         words.skip_globals()
-        if words.settings.version:
-            out.write(f"socialreaper {__version__}\n")
-            return 0
         if not words or words.peek() in ("-h", "--help"):
             raise _Help()
         name = words.take()

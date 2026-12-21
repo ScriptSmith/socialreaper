@@ -595,6 +595,10 @@ def test_version_and_platform_list():
     status, out, _ = run("--version")
     assert status == 0
     assert out.startswith("socialreaper ")
+    # Anywhere on the line, before anything else is read or any client is made.
+    for argv in (("toy", "posts", "--version"), ("toy", "fetch", "posts", "--help", "--version")):
+        assert run(*argv) == (0, out, ""), argv
+    assert SERVERS == []
     assert run("platforms")[1].split() == ["toy", "Toy"]
 
 
