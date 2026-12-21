@@ -182,9 +182,8 @@ class _Session(Auth):
         return request.with_headers(Authorization=f"Bearer {self._access}")
 
     def invalidate(self) -> None:
-        # The client calls this for every authentication error, also one from
-        # a public host that the session had no part in. Bluesky._error knows
-        # which request failed and calls expire() instead.
+        # Bluesky._error has already called expire() for the response that
+        # turned the token down.
         pass
 
     def expire(self) -> None:
@@ -719,13 +718,9 @@ class Bluesky(Client):
         if status == 501:
             # An unknown method. Not a server failure worth retrying.
             return self._fail(response, BadRequestError, message=message or name, code=code)
-        if status in (401, 403) and not self._signed(response.request):
+        if status in (401, 403) and not response.credentials_sent:
             return self._refused(response, message, code)
         return self._expired(response, self._fail(response, message=message or name, code=code))
-
-    def _signed(self, request: Request) -> bool:
-        """Whether a request goes out with the session's token."""
-        return self._session is not None and self._session.needs(self._prepare(request))
 
     def _expired(self, response: Response, error: ApiError) -> ApiError:
         """``error``, after forgetting the access token if it was the one turned down.
@@ -736,7 +731,7 @@ class Bluesky(Client):
         if (
             isinstance(error, AuthenticationError)
             and self._session is not None
-            and self._signed(response.request)
+            and response.credentials_sent
         ):
             self._session.expire()
         return error
@@ -759,10 +754,12 @@ class Bluesky(Client):
             # on this method goes through the session. That retry is the
             # client's one chance to renew the access token, which may be a
             # saved one that has run out, so it is replaced first, by renewing
-            # it or by logging in. Without either it is tried as it is.
-            self._session_only.add(method)
-            if self._session.replaceable:
+            # it or by logging in. Without either it is tried as it is. A
+            # refusal that was already on its way when another moved the
+            # method leaves the token to that one.
+            if method not in self._session_only and self._session.replaceable:
                 self._session.expire()
+            self._session_only.add(method)
         text = message or f"{method} was refused without a session"
         return self._fail(response, AuthenticationError, message=text, code=code)
 

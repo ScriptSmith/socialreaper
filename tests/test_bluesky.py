@@ -649,6 +649,56 @@ def test_concurrent_queries_renew_an_expired_token():
     ]
 
 
+@pytest.mark.parametrize(
+    ("credentials", "start"),
+    [
+        ({"identifier": "me.example", "app_password": "the-app-password"}, "createSession"),
+        ({"session": {"accessJwt": "access-0", "refreshJwt": "refresh-0"}}, "refreshSession"),
+    ],
+)
+def test_concurrent_searches_all_carry_on_through_the_session(credentials, start):
+    class Slow(MockTransport):
+        """Refuses the second pages of two searches late, once the first search has a session."""
+
+        async def asend(self, request: Request) -> Any:
+            late = request.params.get("cursor") and request.params.get("q") != "cats"
+            await asyncio.sleep(0.05 if late and request.url.startswith(SEARCH) else 0.01)
+            return self._answer(request)
+
+    def answer(request: Request) -> Any:
+        if request.url.endswith(("createSession", "refreshSession")):
+            return session(1)
+        cursor = request.params.get("cursor")
+        if request.url.startswith(SEARCH) and cursor:
+            return json_response(text="", status=403)
+        if (
+            request.url.startswith(SERVICE)
+            and request.headers.get("Authorization") != "Bearer access-1"
+        ):
+            return EXPIRED
+        query = request.params["q"]
+        if cursor:
+            return json_response({"posts": [{"uri": f"at://a/{query}/2"}]})
+        return json_response({"posts": [{"uri": f"at://a/{query}/1"}], "cursor": "abc"})
+
+    transport = Slow(answer)
+    client = Bluesky(**credentials, transport=transport)
+    instant(client)
+    queries = ("cats", "dogs", "birds")
+
+    async def together() -> list[list[Any]]:
+        return await asyncio.gather(*(client.search(query).acollect() for query in queries))
+
+    found = asyncio.run(together())
+    assert [[post["uri"] for post in posts] for posts in found] == [
+        [f"at://a/{query}/1", f"at://a/{query}/2"] for query in queries
+    ]
+    sent = [request.url.removeprefix(SERVICE) for request in transport.requests]
+    assert sent.count(f"com.atproto.server.{start}") == 1
+    assert sent.count("app.bsky.feed.searchPosts") == 3
+    assert len(sent) == 10
+
+
 def test_a_wrong_password_is_an_authentication_error():
     client, transport = signed_in(
         json_response(
