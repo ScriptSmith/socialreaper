@@ -30,7 +30,7 @@ and OAuth tokens 30 days. This client does not renew them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Generator, Iterable, Mapping
 from typing import Any, ClassVar, Unpack
 from urllib.parse import quote
 
@@ -45,7 +45,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Fixed, Item, Mapped, Node, Page, Paged, Query
+from ..query import Custom, Fixed, Item, Mapped, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import compact, listify
 
@@ -390,4 +390,13 @@ class Pinterest(Client):
         """
         options = {} if limit is None else {"limit": max(1, min(limit, TRENDS_LIMIT))}
         path = f"trends/keywords/{_segment(region)}/top/{_segment(trend_type)}"
-        return Query(self, Paged(Request("GET", path, {**options, **params}), self._page, limit))
+        request = Request("GET", path, {**options, **params})
+
+        def keywords() -> Generator[Any, Any, None]:
+            # The list has no pages, and asking for fewer keywords does not
+            # make it end there. A run with a higher limit asks again, and
+            # Custom passes over the keywords that earlier runs gave.
+            response = yield from self._exchange(request)
+            yield from self._page(response).items
+
+        return Query(self, Custom(keywords, limit))

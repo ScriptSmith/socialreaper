@@ -604,6 +604,32 @@ def test_trending_keywords_parameters():
     assert transport.requests[1].params == {"limit": "50", "interests": ["food_and_drinks"]}
 
 
+def test_trending_keywords_stopped_by_their_limit_continue_when_it_is_raised(tmp_path):
+    keywords = [{"keyword": f"keyword {number}"} for number in range(1, 7)]
+
+    def answer(request):
+        return json_response({"trends": keywords[: int(request.params["limit"])]})
+
+    transport = MockTransport(answer)
+    client = Pinterest("the-access-token", transport=transport)
+    progress = tmp_path / "progress.json"
+
+    def run(limit: int) -> list[str]:
+        query = client.trending_keywords(limit=limit).resumable(progress)
+        return [trend["keyword"] for trend in query]
+
+    assert run(2) == ["keyword 1", "keyword 2"]
+    # The list has no pages: it is asked for again, and the keywords that came
+    # before are passed over.
+    assert run(4) == ["keyword 3", "keyword 4"]
+    assert [request.params["limit"] for request in transport.requests] == ["2", "4"]
+    transport.requests.clear()
+    assert run(4) == []
+    assert transport.requests == []
+    assert run(10) == ["keyword 5", "keyword 6"]
+    assert run(20) == []
+
+
 def test_an_empty_page_with_a_bookmark_is_not_the_end():
     # Documented for the sandbox, which filters each page after fetching it.
     client, transport = offline(
