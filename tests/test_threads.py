@@ -594,6 +594,12 @@ def test_paging_links_lose_the_token():
             == f"{API}/me/threads?limit=2&after=QVFI"
         )
 
+    # An endpoint that answers with a bare list of items.
+    client, _ = offline(json_response([{"id": "1", "children": nested}]))
+    (item,) = client.paginate("me/whatever").collect()
+    assert "the-token" not in json.dumps(item)
+    assert item["children"]["paging"]["next"] == f"{API}/me/threads?limit=2&after=QVFI"
+
 
 def test_a_list_without_paging_ends():
     client, transport = offline(json_response({"data": [{"id": "1"}, {"id": "2"}]}))

@@ -491,7 +491,7 @@ class Threads(Client):
     def _page(self, response: Response) -> Page[Item]:
         body = response.json()
         if not isinstance(body, dict):
-            return Page(list(body) if isinstance(body, list) else [])
+            return Page(without_tokens(body) if isinstance(body, list) else [])
         # Trending topics are the one list that is not under "data".
         data = body.get("data", body.get("trends"))
         if isinstance(data, list):
