@@ -946,12 +946,14 @@ class _Cursor(Generic[T]):
         """Stop early and release the flow.
 
         A :meth:`Query.resumable` query also writes its progress, up to the
-        last item the loop finished with.
+        last item the loop finished with, unless something else has written
+        the progress file since this iterator last read or wrote it, such as
+        a later iteration of the same query.
         """
         if self._flow is not None:
             self._flow.close()
             self._flow = None
-        if self._autosave and self._unsaved:
+        if self._autosave and self._unsaved and not self._progress_changed():
             self._save()
 
     def __del__(self) -> None:

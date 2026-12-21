@@ -1039,16 +1039,31 @@ def test_an_empty_step_accepts_any_checkpoint(tmp_path):
     assert rest[-3:] == ["p1c0", "p1c1", "p1c2"]
 
 
-def test_an_iterator_dropped_late_leaves_newer_progress_alone(tmp_path):
+@pytest.mark.parametrize("ending", ["dropped", "closed", "closed asynchronously"])
+def test_an_iterator_ended_late_leaves_newer_progress_alone(tmp_path, ending):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=10, page_size=5))
     query = client.posts().resumable(progress, every=3600)
-    old = iter(query)
-    assert ids([next(old) for _ in range(4)]) == ["p0", "p1", "p2", "p3"]
+    if ending == "closed asynchronously":
+        old_async = aiter(query)
+
+        async def take() -> list[Any]:
+            return [await anext(old_async) for _ in range(4)]
+
+        taken = asyncio.run(take())
+    else:
+        old = iter(query)
+        taken = [next(old) for _ in range(4)]
+    assert ids(taken) == ["p0", "p1", "p2", "p3"]
     # The same query runs to its end while the first iterator is still about.
     assert len(query.collect()) == 10
-    del old
-    gc.collect()
+    if ending == "dropped":
+        del old
+        gc.collect()
+    elif ending == "closed":
+        old.close()
+    else:
+        asyncio.run(old_async.aclose())
     assert json.loads(progress.read_text())["checkpoint"] == DONE
     assert query.collect() == []
 
