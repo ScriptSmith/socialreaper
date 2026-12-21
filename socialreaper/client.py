@@ -479,9 +479,17 @@ class Client:
 
         By default only the host of the base URL, so that a full URL to
         somewhere else (a link found in an item, say) cannot leak a token.
+        A base URL with a port other than the usual one names the host with
+        that port, so that the usual port gets no credentials.
         """
-        host = urlsplit(self._base_url).hostname
-        return {host} if host else set()
+        url = urlsplit(self._base_url)
+        host = url.hostname
+        if not host:
+            return set()
+        scheme, _, port = _origin(url)
+        if port == _DEFAULT_PORTS.get(scheme):
+            return {host}
+        return {f"[{host}]:{port}" if ":" in host else f"{host}:{port}"}
 
     def _credentials_for(self, request: Request) -> bool:
         """Whether credentials may go with a request.

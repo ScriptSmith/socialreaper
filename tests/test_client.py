@@ -1185,10 +1185,63 @@ def test_credentials_go_over_https_or_to_the_base_urls_own_address():
 
     transport = MockTransport(lambda request: json_response({}))
     local = Toy(base_url="http://localhost:8080/api", transport=transport)
-    local.fetch("posts")
-    local.fetch("http://localhost:8080/api/posts")
-    local.fetch("http://localhost:9090/api/posts")
-    assert ["Authorization" in r.headers for r in transport.requests] == [True, True, False]
+    for url in (
+        "posts",
+        "http://localhost:8080/api/posts",
+        "http://localhost:9090/api/posts",
+        "http://localhost/api/posts",
+        "http://localhost:80/api/posts",
+        "https://localhost/api/posts",
+    ):
+        local.fetch(url)
+    assert ["Authorization" in r.headers for r in transport.requests] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+
+    transport = MockTransport(lambda request: json_response({}))
+    ported = Toy(base_url="https://toy.test:8443/api", transport=transport)
+    for url in (
+        "posts",
+        "https://TOY.test:8443/api/posts",
+        "https://toy.test/api/posts",
+        "https://toy.test:443/api/posts",
+        "http://toy.test:8443/api/posts",
+    ):
+        ported.fetch(url)
+    assert ["Authorization" in r.headers for r in transport.requests] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("base_url", "location"),
+    [
+        ("https://toy.test:8443/api", "https://toy.test/landed"),
+        ("http://localhost:8080/api", "http://localhost/landed"),
+        ("https://toy.test/api", "https://toy.test:8443/landed"),
+    ],
+)
+def test_a_redirect_between_ports_leaves_the_credentials_behind(base_url, location):
+    def handle(request: Request):
+        if request.url.endswith("/hop"):
+            return json_response(None, 302, {"Location": location})
+        return json_response({})
+
+    transport = MockTransport(handle)
+    Toy(base_url=base_url, transport=transport).fetch("hop")
+    hop, landed = transport.requests
+    assert hop.headers["Authorization"] == "Bearer good-token"
+    assert landed.url == location
+    assert "Authorization" not in landed.headers
 
 
 def test_redirects_are_followed_with_credentials_only_where_they_may_go(mode):
