@@ -172,7 +172,9 @@ output stopped early, as `head` does. That last stop is silent, and with
   `--` before it: `socialreaper youtube search -- comments`.
 - Its options are `--name value` or `--name=value`. Yes-or-no options are
   `--name` and `--no-name`.
-- An option given more than once becomes a list: `--language en --language de`.
+- An option that takes several values, such as the languages of Twitch's
+  `streams`, can be given more than once: `--language en --language de`. One
+  that takes a single value, such as `--limit`, can be given only once.
 - `-P name=value` passes any other parameter straight to the API:
   `-P first=50`. A name the step has an option for, such as `limit`, is
   refused: use the option.

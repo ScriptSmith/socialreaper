@@ -28,11 +28,13 @@ import sys
 import textwrap
 import threading
 import time
+import types
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, Union, get_args, get_origin
 from urllib.parse import parse_qsl, urlencode
 
 from . import credentials
@@ -349,6 +351,39 @@ def _only_bool(parameter: inspect.Parameter) -> bool:
     return str(annotation) in ("bool", "bool | None", "<class 'bool'>")
 
 
+#: The types a parameter that takes a single value can be annotated with.
+_SINGLE: dict[str, type] = {
+    "int": int,
+    "float": float,
+    "bool": bool,
+    "str": str,
+    "None": type(None),
+    "datetime": datetime,
+    "date": date,
+}
+
+
+def _takes_one(parameter: inspect.Parameter, module: object) -> bool:
+    """Whether a parameter takes a single value, so that giving it twice is a mistake.
+
+    Annotations are text, so a type alias such as a platform's ``When`` is
+    looked up in ``module``, where the method was written. A parameter not
+    known to take a single value may take several.
+    """
+    annotation = parameter.annotation
+    if annotation is inspect.Parameter.empty:
+        return False
+    if isinstance(annotation, str):
+        names = [name.strip() for name in annotation.split("|")]
+        kinds = [_SINGLE.get(name) or getattr(module, name, None) for name in names]
+    else:
+        kinds = [annotation]
+    members: list[object] = []
+    for kind in kinds:
+        members += get_args(kind) if get_origin(kind) in (Union, types.UnionType) else [kind]
+    return all(member in _SINGLE.values() for member in members)
+
+
 def _convert(text: str, parameter: inspect.Parameter | None) -> Any:
     """Turn a command-line word into the type a parameter expects."""
     annotation = str(parameter.annotation) if parameter is not None else ""
@@ -418,6 +453,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     by_option = {_command(p.name): p for p in parameters if p.kind != p.VAR_KEYWORD}
     takes_extra = any(p.kind == p.VAR_KEYWORD for p in parameters)
     following = _next_steps(method)
+    module = sys.modules.get(getattr(method, "__module__", "") or "")
     args: list[Any] = []
     kwargs: dict[str, Any] = {}
 
@@ -464,6 +500,8 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
                     hint += "; put -- before a value that starts with -"
                 raise UsageError(f"{name} has no option {word.partition('=')[0]}{hint}")
             words.take()
+            if parameter.name in kwargs and _takes_one(parameter, module):
+                raise UsageError(f"--{_command(parameter.name)} takes one value")
             if negated:
                 if separator:
                     raise UsageError(f"--{option} takes no value")

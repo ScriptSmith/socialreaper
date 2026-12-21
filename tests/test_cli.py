@@ -11,7 +11,8 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Unpack
 
@@ -290,6 +291,37 @@ def test_values_are_converted_to_the_parameter_type(monkeypatch):
     assert seen["kwargs"] == {"limit": 2, "exact": False, "n": "5"}
 
 
+Many = str | Iterable[str] | None
+When = datetime | date | str | None
+
+
+class Tagging(CliToy):
+    """Toy API client whose search takes any number of tags and one date."""
+
+    def search(
+        self, query: str, *, tag: Many = None, since: When = None, limit: int | None = None
+    ) -> Posts:
+        """Posts that match a search."""
+        self.searched = {"query": query, "tag": tag, "since": since}
+        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+
+
+def test_only_an_option_that_takes_several_values_can_be_repeated(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    tagging: dict[str, type[CliToy]] = {"toy": Tagging}
+    argv = ["toy", "search", "x", "--tag", "a", "--tag", "b", "--limit", "1"]
+    status, _, err = run(*argv, platforms=tagging)
+    assert status == 0, err
+    assert clients[-1].searched["tag"] == ["a", "b"]
+    # A type alias that names only types of one value is one value.
+    argv = ["toy", "search", "x", "--since", "2026-01-01", "--since", "2026-02-01"]
+    status, out, err = run(*argv, platforms=tagging)
+    assert (status, out) == (2, "")
+    assert "--since takes one value" in err
+    assert clients[-1].server.paths == []
+
+
 def test_a_positional_that_looks_like_a_step_is_an_argument_when_one_is_required():
     status, out, _ = run("toy", "search", "comments", "--limit", "1")
     assert status == 0
@@ -534,6 +566,8 @@ def test_usage_errors_exit_with_2():
         (("toy", "search", "x", "--no-exact=true"), "--no-exact takes no value"),
         (("toy", "search"), "search: missing a required argument: 'query'"),
         (("toy", "search", "x", "--zzz", "1"), "use -P name=value for raw API parameters"),
+        (("toy", "posts", "--limit", "1", "--limit", "2"), "--limit takes one value"),
+        (("toy", "search", "x", "--sort", "new", "--sort", "top"), "--sort takes one value"),
         (("toy", "posts", "-o"), "-o needs a value"),
         (("toy", "posts", "--append=maybe"), "--append is true or false, not 'maybe'"),
         (("toy", "posts", "--verbose=0"), "--verbose takes no value"),
