@@ -322,6 +322,13 @@ def test_a_server_error_honours_retry_after():
     assert clock.sleeps == [7.0]
 
 
+def test_a_retry_function_does_not_cut_a_servers_retry_after_short():
+    client, server, clock = toy(retry=lambda error, attempt: 1.0 if attempt <= 3 else None)
+    server.failures.append((503, {"Retry-After": "7"}))
+    client.fetch("posts")
+    assert clock.sleeps == [7.0]
+
+
 def test_a_server_error_asking_for_a_wait_longer_than_max_wait_raises():
     client, server, clock = toy(max_wait=60)
     server.failures.append((503, {"Retry-After": "86400"}))

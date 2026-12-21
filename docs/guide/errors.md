@@ -114,8 +114,8 @@ def patient(error, attempt):
 youtube = YouTube.from_env(retry=patient)
 ```
 
-Whatever the policy returns for a throttle, the client waits at least as long
-as the API asked.
+Whatever the policy returns, for throttling or any other failure, the client
+waits at least as long as the API asked.
 
 What happens when a retried request still fails is a separate choice, made
 on the query: by default the error stops it with a checkpoint to continue

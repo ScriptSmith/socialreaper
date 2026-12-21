@@ -723,6 +723,8 @@ class Client:
             pause = self.retry(error, failures)
             if pause is None:
                 raise error
+            # A wait the server asked for is not cut short, whatever the policy says.
+            pause = max(pause, error.retry_after or 0.0)
             # A server that asks for a longer wait than max_wait is not waited for either.
             if self.max_wait is not None and (error.retry_after or 0.0) > self.max_wait:
                 raise error
