@@ -826,6 +826,26 @@ def test_select_gives_csv_one_column_for_each_value_in_order(tmp_path):
     assert (tmp_path / "p.csv").read_text() == "title,id,gone\nPost 0,p0,\nPost 1,p1,\n"
 
 
+def test_flatten_keeps_a_csv_selection_to_one_column_for_each_value(tmp_path, monkeypatch):
+    def nested(client: CliToy) -> None:
+        for post in client.server.posts:
+            post.update(details={"name": "Joe"}, tags=["a", "b"])
+
+    monkeypatch.setattr(CliToy, "on_create", nested)
+    argv = ["toy", "posts", "--limit", "1", "--flatten", "-o", "p.csv"]
+    status, _, err = run(*argv, "--select", "id,details,tags")
+    assert status == 0, err
+    assert (tmp_path / "p.csv").read_text() == (
+        'id,details,tags\np0,"{""name"": ""Joe""}","[""a"", ""b""]"\n'
+    )
+    status, _, err = run(*argv, "--select", "id,details.name,tag=tags.1")
+    assert status == 0, err
+    assert (tmp_path / "p.csv").read_text() == "id,details.name,tag\np0,Joe,b\n"
+    # Other output is flattened as asked.
+    status, out, _ = run(*argv[:-2], "--select", "id,details,tags")
+    assert lines(out) == [{"id": "p0", "details.name": "Joe", "tags.0": "a", "tags.1": "b"}]
+
+
 @pytest.mark.parametrize("text", ["", "id,", "=title", "name=", " , ", "id,id", "a=id,a=title"])
 def test_select_refuses_what_it_cannot_read(text):
     status, out, err = run("toy", "posts", "--select", text)

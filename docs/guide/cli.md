@@ -109,8 +109,9 @@ socialreaper youtube channel @BBCNews videos --limit 10 comments \
 
 A path that an item does not have gives `null`, or an empty cell in CSV.
 In CSV each value has one column, in the order given, and a list or an
-object goes into its cell as JSON. With `--with-parent`, the key it adds is
-kept as well. [](queries.md) has more on paths.
+object goes into its cell as JSON, even with `--flatten`. With
+`--with-parent`, the key it adds is kept as well. [](queries.md) has more
+on paths.
 
 ## Long collections
 

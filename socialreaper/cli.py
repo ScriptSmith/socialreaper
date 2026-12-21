@@ -1287,6 +1287,9 @@ def _run(
         query = query.resume(resumed)
         stderr.write(f"continuing from {checkpoint_path}\n")
     writer = _writer(settings, settings.append or resumed is not None, stdout, columns)
+    # A CSV file with a selection has one column for each value, which
+    # flattening would split into columns of its own.
+    flat = settings.flatten and not (columns is not None and isinstance(writer, CsvWriter))
     iterator = iter(query)
     # CSV rows reach the file only when the writer closes, so saving progress
     # before then could get ahead of the file.
@@ -1314,7 +1317,7 @@ def _run(
     try:
         for item in iterator:
             pending.add(
-                flatten(item) if settings.flatten and isinstance(item, Mapping) else item,
+                flatten(item) if flat and isinstance(item, Mapping) else item,
                 iterator.checkpoint,
             )
             if display is not None:
