@@ -1152,8 +1152,8 @@ class _Pending:
 
     With ``hold``, they are written when the query is about to send a
     request or wait, and progress is recorded right after, so that the
-    output never holds an item that the checkpoint does not cover, even
-    after a run that was killed. Without it, each item is written at once.
+    output holds no item that the checkpoint does not cover unless the run
+    is killed while it writes them. Without it, each item is written at once.
     """
 
     def __init__(self, writer: Any, checkpoint: State | None, *, hold: bool) -> None:

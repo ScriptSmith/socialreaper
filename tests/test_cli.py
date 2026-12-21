@@ -442,14 +442,26 @@ def flatten(item):
     return item
 
 
+write_line = cli.JsonlWriter.write
+written = []
+
+
+def write(self, item):
+    write_line(self, item)
+    written.append(item)
+    if when == "write" and len(written) == number:
+        os._exit(9)
+
+
 CliToy.on_create = on_create
 cli.flatten = flatten
+cli.JsonlWriter.write = write
 cli.main(sys.argv[3:], platforms={"toy": CliToy})
 """
 
 
 def run_until_killed(tmp_path: Path, when: str, number: int, *argv: str) -> None:
-    """Run the command in another process and kill it outright at request or item ``number``."""
+    """Run the command in another process and kill it outright at request, item or write ``number``."""
     result = subprocess.run(  # noqa: S603 - runs this interpreter
         [sys.executable, "-c", KILL_SCRIPT, when, str(number), *argv],
         cwd=tmp_path,
@@ -471,6 +483,22 @@ def test_a_killed_run_leaves_nothing_its_checkpoint_does_not_cover(tmp_path, whe
     status, _, err = run(*argv)
     assert status == 0, err
     assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
+
+
+@pytest.mark.parametrize("number", [3, 5])
+def test_a_run_killed_while_it_writes_a_page_writes_that_page_again(tmp_path, number):
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    run_until_killed(tmp_path, "write", number, *argv)
+    recorded = json.loads((tmp_path / "state.json").read_text())["items"]
+    written = file_ids(tmp_path / "c.jsonl")
+    assert written == ALL_COMMENTS[:number]
+    # The toy API's pages hold two items.
+    assert 0 < number - recorded <= 2
+    status, _, err = run(*argv)
+    assert status == 0, err
+    ids = file_ids(tmp_path / "c.jsonl")
+    assert ids == written + ALL_COMMENTS[recorded:]
+    assert list(dict.fromkeys(ids)) == ALL_COMMENTS
 
 
 def test_a_checkpoint_needs_output_that_can_be_added_to():

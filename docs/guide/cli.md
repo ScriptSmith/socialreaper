@@ -127,10 +127,13 @@ nothing.
 
 - JSON Lines output, to a file or to standard output, gets the items a page
   at a time, just before the next request, and progress is recorded right
-  after. So even a run that is killed outright leaves no item in the output
-  that its checkpoint does not cover, and nothing is ever cut from the file.
-  Several commands can add to one file with `--append`, each with its own
-  checkpoint.
+  after. A run that is stopped while it writes a page, which in practice
+  takes `kill -9`, running out of memory, a crash or a power cut, can leave
+  part of that page in the output without recording it, and the run that
+  continues writes those items again. Drop such repeats by each item's id
+  if they matter, for example with `jq -c -s 'unique_by(.id)[]'`, which also
+  sorts the items. Nothing is ever cut from the file. Several commands can
+  add to one file with `--append`, each with its own checkpoint.
 - CSV is written when the run ends, so a run that crashes outright starts
   again from the last run that ended.
 - JSON output cannot be added to, so it does not work with `--checkpoint`.
