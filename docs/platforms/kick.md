@@ -149,6 +149,11 @@ through it use Kick's default page size.
 - Livestreams are listed longest-running first, and there is no other order.
   Streams that end while the list is being read drop out and new ones are
   added at the end. Viewer counts are as of the request that returned them.
+- One request filters livestreams by at most 25 categories. Given more,
+  `livestreams(category_id=...)` asks for them 25 at a time, and each group's
+  livestreams come after the group before's, so the list as a whole is not
+  longest-running first. With a `limit`, the later groups may never be asked
+  for.
 - `categories(name)` matches the start of a name, ignoring case: `"chess"`
   finds "Chess Arena" but `"chatting"` does not find "Just Chatting". Kick also
   has a `tag` filter, which can be passed as `categories(tag="...")`. What it

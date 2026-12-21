@@ -432,7 +432,12 @@ class Kick(Client):
         once. Viewer counts are as of the request that returned them.
 
         :param limit: Most livestreams to return.
-        :param category_id: Only livestreams in this category or these.
+        :param category_id: Only livestreams in this category or these. One
+            request filters by at most 25, and more are asked for 25 at a
+            time. Each group's livestreams then come after the group
+            before's, so the list as a whole is not longest-running first,
+            and a ``limit`` can be reached before the later groups are asked
+            for.
         :param language: Only livestreams in this language or these, as codes such as ``en``.
         :param broadcaster_user_id: Only the livestreams of these users. Cannot
             be combined with ``category_id`` or ``language``.

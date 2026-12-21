@@ -509,6 +509,12 @@ def test_more_categories_than_one_request_filters_by():
     assert [stream["id"] for stream in streams] == ["a", "b", "c"]
     assert [len(request.params["category_id"]) for request in transport.requests[1:]] == [25, 5]
 
+    # A limit that the first group reaches leaves the later groups unasked.
+    client, transport = offline(TOKEN, ok([{"id": "a"}, {"id": "b"}], cursor="next"))
+    streams = client.livestreams(category_id=range(1, 31), limit=2).collect()
+    assert [stream["id"] for stream in streams] == ["a", "b"]
+    assert len(transport.requests) == 2
+
 
 STREAMS = [
     {"id": "s1", "broadcaster_user": {"id": 11}, "channel": {"slug": "a"}, "category": {"id": 15}},
