@@ -168,7 +168,12 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   only an empty page ends them, which costs one request at the end. A shorter
   page is not taken as the last: a server can allow fewer results than asked
   for, and Mastodon's status search leaves out, after cutting a page, the
-  statuses of accounts the token's user blocks or mutes.
+  statuses of accounts the token's user blocks or mutes. For that reason a
+  status search moves on by the number of statuses it asked for, up to 40,
+  rather than the number that came back, which relies on the server allowing
+  that many, as Mastodon does. A page whose statuses were all left out ends
+  the search early, since nothing else in the answer tells it apart from the
+  end.
 - A revoked token makes every request fail, including the ones that work
   without a token. A token the instance has never seen is ignored on public
   endpoints, so a mistyped one only shows where a token is needed.

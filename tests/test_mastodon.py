@@ -730,6 +730,25 @@ def test_search_is_one_page_without_a_token_and_paged_with_one():
     ]
 
 
+def test_status_search_moves_on_by_the_page_it_asked_for():
+    # Mastodon cuts a page of statuses to the limit, then leaves out those of
+    # accounts the user mutes. Moving on by what came back would ask for some
+    # of the same statuses again.
+    statuses = [{"id": str(n), "muted": n % 7 == 0} for n in range(100)]
+
+    def answer(request):
+        start = int(request.params.get("offset", 0))
+        cut = statuses[start : start + int(request.params["limit"])]
+        shown = [status for status in cut if not status["muted"]]
+        return json_response({"accounts": [], "statuses": shown, "hashtags": []})
+
+    client, transport = answering(answer, access_token="user-token")
+    found = [status["id"] for status in client.search_statuses("x")]
+    assert found == [status["id"] for status in statuses if not status["muted"]]
+    offsets = [request.params.get("offset") for request in transport.requests]
+    assert offsets == [None, "40", "80", "120"]
+
+
 def test_page_sizes_follow_the_limit_and_the_endpoint():
     def answer(request):
         return json_response({"id": "1"} if request.url.endswith("/statuses/1") else [])

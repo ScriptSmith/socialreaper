@@ -481,8 +481,16 @@ class Mastodon(Client):
         def parse(response: Response) -> Page[Item]:
             items: list[Item] = list(response.json().get(kind) or [])
             # The API only pages a search for a signed-in user.
-            following = _after(response.request, len(items)) if self._signed_in else None
-            return Page(items, following)
+            if not self._signed_in:
+                return Page(items)
+            request = response.request
+            count = len(items)
+            if kind == "statuses" and items:
+                # Mastodon cuts a page of statuses to the limit before it
+                # leaves out those of blocked and muted accounts, so the next
+                # page starts as far on as this one asked for.
+                count = max(count, min(_number(request, "limit"), SEARCH))
+            return Page(items, _after(request, count))
 
         request = Request(
             "GET",
