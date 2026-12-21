@@ -622,6 +622,13 @@ def test_the_command_line_loads_one_class_or_reads_the_environment(tmp_path, mon
     assert {"forum", "wiki"} <= set(out.split())
 
 
+def test_the_environment_must_name_modules(monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_PLATFORMS", ".forum")
+    status, _, err = _run("platforms")
+    assert status == 2
+    assert "SOCIALREAPER_PLATFORMS .forum: '.forum' is not a module name" in err
+
+
 @pytest.mark.usefixtures("mysite")
 def test_the_command_line_does_not_import_modules_the_environment_names_from_here(monkeypatch):
     monkeypatch.setenv("SOCIALREAPER_PLATFORMS", "mysite.forum")
@@ -668,6 +675,11 @@ def test_the_command_line_does_not_read_platforms_to_load_from_dotenv(tmp_path):
         ("json", "json has no client class with a name"),
         ("mysite.forum:Page", "has no client class 'Page'"),
         ("socialreaper.platforms.youtube", "the built-in platforms need no --load"),
+        ("", "--load : '' is not a module name; give one such as mytool.forum"),
+        (":Forum", "--load :Forum: '' is not a module name"),
+        (".forum", "--load .forum: '.forum' is not a module name"),
+        ("./forum.py", "'./forum.py' is not a module name"),
+        ("mysite/forum.py", "'mysite/forum.py' is not a module name"),
     ],
 )
 def test_the_command_line_says_what_it_could_not_load(spec, message):

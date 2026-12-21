@@ -1563,6 +1563,8 @@ def _loaded(variable: Sequence[str], options: Sequence[str]) -> dict[str, type[C
 
 def _import(name: str, where: str, *, here: bool) -> Any:
     """Import a module, also from the current directory if ``here``."""
+    if not name or name.startswith(".") or "/" in name or "\\" in name:
+        raise UsageError(f"{where}: {name!r} is not a module name; give one such as mytool.forum")
     directory = os.getcwd()
     added = here and directory not in sys.path
     if added:

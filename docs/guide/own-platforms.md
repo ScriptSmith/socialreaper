@@ -352,7 +352,8 @@ The client adds its `User-Agent` to every request that has none
 
 `--load` adds the platforms that a module defines to the `socialreaper`
 command. The module is imported as `python -m` would import it: from the
-current directory or from the installed packages.
+current directory or from the installed packages. Give its name, such as
+`mytool.forum` for `mytool/forum.py`, rather than a path.
 
 ```sh
 socialreaper --load mytool.forum forum posts --limit 10 comments -o comments.jsonl
