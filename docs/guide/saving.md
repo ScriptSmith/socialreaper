@@ -59,7 +59,8 @@ as in any item. To keep it in one column, give the names as `fields` too:
 `write_csv(selected, "items.csv", fields=["id", "tags"])`.
 
 Appending rows that bring new columns rewrites the file with the earlier
-rows padded.
+rows padded. A file written with `headers=False` has no column names to go
+by, so appending to one needs `fields`, in the same order as before.
 
 Take care when opening a CSV of other people's text in a spreadsheet. Text
 from an API goes into the cells as it is, and a spreadsheet treats a cell that

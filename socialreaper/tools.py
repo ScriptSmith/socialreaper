@@ -25,6 +25,7 @@ from typing import IO, TYPE_CHECKING, Any
 
 import httpx
 
+from .exceptions import ConfigurationError
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
 
@@ -161,7 +162,9 @@ class CsvWriter:
     :param flat: Without ``fields``, flatten nested items with :func:`flatten` first.
     :param separator: The separator :func:`flatten` uses, and that ``fields``
         has between keys.
-    :param headers: Write the header row.
+    :param headers: Write the header row. A file without one has no column
+        names to read, so appending to it needs ``fields``, in the order the
+        file was written with.
     :param encoding: Text encoding of the file.
     :param progress: The iterator of a resumable query whose items are
         written here, synchronous or asynchronous. Its progress is saved
@@ -190,6 +193,8 @@ class CsvWriter:
         self._separator = separator
         self._headers = headers
         self._encoding = encoding
+        if append and not headers:
+            self._check_headerless()
         self._held = _hold(progress)
         self._spool: IO[str] | None = tempfile.TemporaryFile(  # noqa: SIM115
             "w+", encoding="utf-8", newline="\n"
@@ -233,9 +238,32 @@ class CsvWriter:
         if self._held is not None:
             self._held._save()
 
+    def _has_rows(self) -> bool:
+        return self.path.is_file() and self.path.stat().st_size > 0
+
+    def _check_headerless(self) -> None:
+        """Refuse to append to a file without a header row unless ``fields`` match it."""
+        if not self._has_rows():
+            return
+        if self._fixed is None:
+            raise ConfigurationError(
+                f"{self.path} has no header row, so appending to it needs fields "
+                "to give the order of its columns"
+            )
+        with self.path.open("r", encoding=self._encoding, newline="") as file:
+            first = next(csv.reader(file), [])
+        if len(first) != len(self._fixed):
+            raise ConfigurationError(
+                f"{self.path} has {len(first)} columns but fields names {len(self._fixed)}"
+            )
+
     def _existing_fields(self) -> list[str] | None:
-        if not (self._append and self.path.is_file() and self.path.stat().st_size > 0):
+        if not (self._append and self._has_rows()):
             return None
+        if not self._headers:
+            # The first row holds values, not names, and __init__ has checked
+            # that the columns given match the file.
+            return self._fixed
         with self.path.open("r", encoding=self._encoding, newline="") as file:
             return next(csv.reader(file), None)
 

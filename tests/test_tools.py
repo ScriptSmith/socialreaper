@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from socialreaper import NotFoundError, Retry
+from socialreaper import ConfigurationError, NotFoundError, Retry
 from socialreaper.tools import (
     CsvWriter,
     JsonlWriter,
@@ -221,6 +221,29 @@ def test_write_csv_without_flattening_or_headers(tmp_path):
     assert path.read_text() == '"{""b"": 1}","[1, ""é""]"\n'
 
 
+def test_append_without_headers_keeps_every_row_in_order(tmp_path):
+    path = tmp_path / "data.csv"
+    options = {"fields": ["id", "text"], "headers": False}
+    write_csv([{"id": 1, "text": "a"}, {"id": 2, "text": "b"}, {"id": 3}], path, **options)
+    write_csv([{"text": "d", "id": 4}], path, append=True, **options)
+    write_csv([{"id": 5, "text": "e", "more": 1}], path, append=True, **options)
+    assert path.read_text() == "1,a\n2,b\n3,\n4,d\n5,e\n"
+
+
+def test_append_without_headers_needs_fields_that_match_the_file(tmp_path):
+    path = tmp_path / "data.csv"
+    write_csv([{"id": 1, "text": "a"}], path, headers=False)
+    before = path.read_bytes()
+    with pytest.raises(ConfigurationError, match="no header row"):
+        write_csv([{"id": 2, "text": "b"}], path, append=True, headers=False)
+    with pytest.raises(ConfigurationError, match="2 columns but fields names 3"):
+        write_csv([{"id": 2}], path, fields=["id", "text", "more"], append=True, headers=False)
+    assert path.read_bytes() == before
+    # Without a file there is nothing to match.
+    write_csv([{"id": 1}], tmp_path / "new.csv", append=True, headers=False)
+    assert (tmp_path / "new.csv").read_text() == "1\n"
+
+
 def test_write_csv_handles_commas_quotes_newlines_and_unicode(tmp_path):
     path = tmp_path / "data.csv"
     text = 'She said "hi",\nthen left 👋'
@@ -370,6 +393,25 @@ def test_writers_add_to_their_file_when_a_query_continues(tmp_path):
 def test_csv_progress_is_saved_once_the_rows_are_written(tmp_path):
     assert _interrupted(tmp_path, write_csv, "items.csv") == 4
     assert [row["id"] for row in rows(tmp_path / "items.csv")] == EVERYTHING
+
+
+def test_a_csv_without_headers_is_added_to_when_a_query_continues(tmp_path):
+    def write(query, path):
+        return write_csv(query, path, fields=["id", "post"], headers=False)
+
+    assert _interrupted(tmp_path, write, "items.csv") == 4
+    lines = (tmp_path / "items.csv").read_text().splitlines()
+    assert lines == [f"{name},{name[:2]}" for name in EVERYTHING]
+
+
+def test_a_csv_without_headers_or_fields_is_not_continued(tmp_path):
+    def write(query, path):
+        return write_csv(query, path, headers=False)
+
+    with pytest.raises(ConfigurationError, match="no header row"):
+        _interrupted(tmp_path, write, "items.csv")
+    assert json.loads((tmp_path / "progress.json").read_text())["items"] == 2
+    assert len((tmp_path / "items.csv").read_text().splitlines()) == 2
 
 
 def test_a_selected_query_still_adds_to_its_file_when_it_continues(tmp_path):
