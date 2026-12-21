@@ -161,8 +161,9 @@ sorted by date carries on past that by itself: when it reaches the 1,000th
 hit it starts a new search for what is older, and so on, so it can collect
 everything in a period of any length. The next search starts at the second
 of the last hit, and the hits from that second that were already given are
-left out, so each hit comes once. A search by relevance stops at 1,000 hits;
-to get more, run it over one period after another with `since` and `until`.
+left out, so each hit comes once. `paginate("search_by_date", ...)` does the
+same. A search by relevance stops at 1,000 hits; to get more, run it over one
+period after another with `since` and `until`.
 
 ## Limits
 

@@ -80,6 +80,7 @@ Override on the client:
 | Hook | What it does |
 | --- | --- |
 | `_page(response)` | Splits a list response into its items and the request for the next page. |
+| `_paged(request, limit)` | Returns the node that `paginate()` and `call()` follow a list with. By default a `Paged` that reads pages with `_page`. |
 | `_error(response)` | Returns the error a response amounts to, or `None`. |
 | `_rate_limit(response)` | Reads rate-limit headers. |
 | `_bucket(request)` | Names the rate limit a request counts against. |

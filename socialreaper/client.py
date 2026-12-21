@@ -156,7 +156,7 @@ class _Call(Node[Item]):
                 f"{operation.id} is a {operation.method} operation; socialreaper only reads"
             )
         request = client._operation_request(spec, operation, self.arguments)
-        return (yield from Paged(request, client._page, self.limit).flow(client, state))
+        return (yield from client._paged(request, self.limit).flow(client, state))
 
 
 class Client:
@@ -331,7 +331,7 @@ class Client:
         :param headers: Extra headers, such as an ``Accept`` media type.
         """
         request = Request("GET", url, params or {}, headers or {})
-        return Query(self, Paged(request, self._page, limit))
+        return Query(self, self._paged(request, limit))
 
     def call(
         self,
@@ -420,6 +420,16 @@ class Client:
     def _page(self, response: Response) -> Page[Item]:
         """Split a list response into its items and the request for the next page."""
         raise NotImplementedError(f"{type(self).__name__} does not define generic pagination")
+
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        """The node that :meth:`paginate` and :meth:`call` follow a list with.
+
+        By default a :class:`~socialreaper.query.Paged` that reads each page
+        with :meth:`_page`. Override it for lists that need more than
+        :meth:`_page` can say, such as leaving out items that come back on a
+        later page.
+        """
+        return Paged(request, self._page, limit)
 
     def _error(self, response: Response) -> ApiError | None:
         """The error a response amounts to, or ``None`` if it succeeded."""

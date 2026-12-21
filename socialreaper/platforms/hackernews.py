@@ -470,6 +470,13 @@ class HackerNews(Client):
             return self._hits(response.request, body, hits)
         return Page([body])
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        # A search by date carries on past the cap as a new search, which
+        # can give hits again that _ByDate leaves out.
+        if _by_date(request):
+            return _ByDate(request, limit)
+        return super()._paged(request, limit)
+
     def _hits(self, request: Request, body: dict[str, Any], hits: list[Item]) -> Page[Item]:
         if not hits:
             return Page([])

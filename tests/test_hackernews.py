@@ -720,11 +720,13 @@ def test_a_search_by_date_gives_each_hit_once_across_the_cap_with_small_pages():
         )
 
     everything = [str(n) for n in range(1500)]
-    for page_size in (1, 2, 1000):
+    for page_size in (1, 2, 3, 1000):
         client = HackerNews(transport=MockTransport(answer), page_size=page_size)
         instant(client)
         ids = [hit["objectID"] for hit in client.search(sort="date")]
         assert ids == everything, page_size
+        query = client.paginate("search_by_date", params={"hitsPerPage": page_size})
+        assert [hit["objectID"] for hit in query] == everything, page_size
 
     # Resuming at the cap, or just after it, keeps what was given.
     client = HackerNews(transport=MockTransport(answer), page_size=1)

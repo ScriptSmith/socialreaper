@@ -814,7 +814,16 @@ def test_a_featured_tag_is_paged_by_when_its_posts_were_featured():
     assert [sent.params.get("before") for sent in transport.requests] == [None, "900", "800"]
 
 
-def test_tagged_does_not_repeat_a_post_across_a_page_boundary():
+def tagged_ways(client: Tumblr) -> dict[str, Query]:
+    """The tag ``x`` read with ``tagged()`` and with ``paginate()``."""
+    return {
+        "tagged": client.tagged("x"),
+        "paginate": client.paginate("tagged", params={"tag": "x"}),
+    }
+
+
+@pytest.mark.parametrize("way", ["tagged", "paginate"])
+def test_tagged_does_not_repeat_a_post_across_a_page_boundary(way):
     # Tumblr does not always return a page in time order, so "before the
     # last post" can bring back an earlier one.
     client, transport, _ = offline(
@@ -822,11 +831,12 @@ def test_tagged_does_not_repeat_a_post_across_a_page_boundary():
         ok([{"id": 1, "timestamp": 100}, {"id": 0, "timestamp": 50}]),
         ok([]),
     )
-    assert [post["id"] for post in client.tagged("x")] == [3, 1, 2, 0]
+    assert [post["id"] for post in tagged_ways(client)[way]] == [3, 1, 2, 0]
     assert [sent.params.get("before") for sent in transport.requests] == [None, "200", "50"]
 
 
-def test_tagged_does_not_repeat_a_post_that_comes_back_pages_later():
+@pytest.mark.parametrize("way", ["tagged", "paginate"])
+def test_tagged_does_not_repeat_a_post_that_comes_back_pages_later(way):
     # A post older than the rest of its page comes back once the cursor
     # reaches its time, however many pages that takes.
     client, transport, _ = offline(
@@ -835,7 +845,7 @@ def test_tagged_does_not_repeat_a_post_that_comes_back_pages_later():
         ok([{"id": 5, "timestamp": 500}, {"id": 1, "timestamp": 100}, {"id": 0, "timestamp": 50}]),
         ok([]),
     )
-    assert [post["id"] for post in client.tagged("x")] == [9, 1, 8, 7, 6, 5, 0]
+    assert [post["id"] for post in tagged_ways(client)[way]] == [9, 1, 8, 7, 6, 5, 0]
     assert [sent.params.get("before") for sent in transport.requests] == [
         None,
         "800",

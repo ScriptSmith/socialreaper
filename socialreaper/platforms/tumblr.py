@@ -340,6 +340,10 @@ def _carried(
     return carried
 
 
+def _is_tagged(request: Request) -> bool:
+    return urlsplit(request.url).path.rstrip("/").endswith("tagged")
+
+
 def _tagged_posts(response: Response) -> list[Item]:
     data = _unwrap(response)
     return [post for post in data if isinstance(post, dict)] if isinstance(data, list) else []
@@ -519,8 +523,7 @@ class Tumblr(Client):
         request = response.request
         if isinstance(data, list):
             items = [item for item in data if isinstance(item, dict)]
-            tagged = urlsplit(request.url).path.rstrip("/").endswith("tagged")
-            return Page(items, _before_last(request, items) if tagged else None)
+            return Page(items, _before_last(request, items) if _is_tagged(request) else None)
         if not isinstance(data, dict):
             return Page([])
         # Search and community timelines keep their list and links one level down.
@@ -539,6 +542,12 @@ class Tumblr(Client):
                 return Page(items, following)
         blog = data.get("blog")
         return Page([blog if isinstance(blog, dict) else data])
+
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        # /tagged can send a post again on a later page, which _Tagged leaves out.
+        if _is_tagged(request):
+            return _Tagged(request, limit)
+        return super()._paged(request, limit)
 
     @staticmethod
     def _next(request: Request, holder: Mapping[str, Any]) -> Request | None:

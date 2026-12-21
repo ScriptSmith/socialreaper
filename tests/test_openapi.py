@@ -10,6 +10,7 @@ import pytest
 from socialreaper import ApiError, ConfigurationError, NetworkError, Query, Request, ResponseError
 from socialreaper.graphql import GraphQL, graphql_errors
 from socialreaper.openapi import OpenAPI, read_cache
+from socialreaper.query import Fixed, Item, Node
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
@@ -292,6 +293,18 @@ def test_call_uses_an_overridden_base_url():
     transport._handler = lambda request: json_response({"items": []})
     client.call("posts/list").collect()
     assert transport.requests[-1].url == "https://sandbox.toy.test/api/posts"
+
+
+def test_paginate_and_call_follow_a_list_with_the_node_from_paged():
+    class Listed(Described):
+        def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+            return Fixed([{"url": request.url, "limit": limit}])
+
+    client = Listed(transport=MockTransport([]), spec=DOCUMENT)
+    assert client.paginate("posts", limit=3).collect() == [{"url": "posts", "limit": 3}]
+    assert client.call("posts/list", limit=2).collect() == [
+        {"url": "https://toy.test/api/posts", "limit": 2}
+    ]
 
 
 def test_call_refuses_operations_that_write():

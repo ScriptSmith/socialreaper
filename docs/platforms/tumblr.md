@@ -171,8 +171,9 @@ that Tumblr features. 2.0 uses `featured_timestamp` where a post has one.
   same second as the last post of a page can be skipped.
 - `tagged()` returns only part of what Tumblr's own tag pages show, not always
   in order. A post that comes too early is sent again on a later page, and the
-  client leaves the repeat out. A tag that Tumblr features, such as `gif`,
-  returns the featured posts, which can be years old.
+  client leaves the repeat out, also in `paginate("tagged", ...)`. A tag that
+  Tumblr features, such as `gif`, returns the featured posts, which can be
+  years old.
 - `likes()` works for blogs that share their likes (`share_likes` in the
   blog's information) and raises `ForbiddenError` for the rest.
 - A blog or post that does not exist raises `NotFoundError`. An endpoint that
