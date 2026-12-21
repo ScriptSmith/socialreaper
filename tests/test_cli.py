@@ -507,6 +507,26 @@ def test_a_checkpoint_needs_output_that_can_be_added_to():
     assert "--checkpoint needs jsonl or csv output" in err
 
 
+@pytest.mark.parametrize(
+    ("output", "checkpoint"),
+    [("p.jsonl", "p.jsonl"), ("p.csv", "./p.csv"), ("out/p.jsonl", "out/../out/p.jsonl")],
+)
+def test_a_checkpoint_cannot_be_the_output_file(tmp_path, output, checkpoint):
+    status, _, err = run("toy", "posts", "-o", output, "--checkpoint", checkpoint)
+    assert status == 2
+    assert "-o and --checkpoint name the same file" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_checkpoint_cannot_be_a_link_to_the_output_file(tmp_path):
+    (tmp_path / "p.jsonl").write_text('{"id": "earlier"}\n')
+    os.link(tmp_path / "p.jsonl", tmp_path / "p.state")
+    status, _, err = run("toy", "posts", "-o", "p.jsonl", "--checkpoint", "p.state")
+    assert status == 2
+    assert "-o and --checkpoint name the same file" in err
+    assert file_ids(tmp_path / "p.jsonl") == ["earlier"]
+
+
 def test_skip_errors(monkeypatch):
     monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p1"))
     argv = ["toy", "posts", "--limit", "3", "comments", "--limit", "1"]

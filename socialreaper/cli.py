@@ -1218,6 +1218,13 @@ def _selection(text: str) -> dict[str, str]:
     return chosen
 
 
+def _same_file(one: Path, other: Path) -> bool:
+    """Whether two paths name the same file, following links, whether it exists yet or not."""
+    if one.exists() and other.exists():
+        return os.path.samefile(one, other)
+    return one.resolve() == other.resolve()
+
+
 def _reaches(checkpoint: State | None, total: int | None) -> bool:
     """Whether the checkpoint of a whole run counts as many items as ``--total`` allows."""
     count = checkpoint.get("count") if isinstance(checkpoint, dict) else None
@@ -1257,6 +1264,8 @@ def _run(
     checkpoint_path = Path(settings.checkpoint) if settings.checkpoint else None
     if checkpoint_path and settings.output and _format(settings) == "json":
         raise UsageError("--checkpoint needs jsonl or csv output: a JSON array cannot be added to")
+    if checkpoint_path and settings.output and _same_file(Path(settings.output), checkpoint_path):
+        raise UsageError("-o and --checkpoint name the same file")
     show_progress = _wants_progress(settings, stdout, stderr)
     source = client._source()
     saved = _load_checkpoint(checkpoint_path, words, source) if checkpoint_path else None
