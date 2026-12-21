@@ -19,6 +19,7 @@ import importlib.util
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import shlex
@@ -353,15 +354,26 @@ def _convert(text: str, parameter: inspect.Parameter | None) -> Any:
         return text.lower() in _TRUE
     if parameter is not None and _only_bool(parameter):
         raise UsageError(f"--{_command(parameter.name)} is true or false, not {text!r}")
-    numeric = isinstance(default, (int, float)) and not isinstance(default, bool)
-    if numeric or re.search(r"\b(int|float)\b", annotation):
-        for number in (int, float):
+    whole = bool(re.search(r"\bint\b", annotation)) or (
+        isinstance(default, int) and not isinstance(default, bool)
+    )
+    fraction = bool(re.search(r"\bfloat\b", annotation)) or isinstance(default, float)
+    if whole or fraction:
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        if fraction:
             try:
-                return number(text)
+                number = float(text)
             except ValueError:
-                continue
+                pass
+            else:
+                if math.isfinite(number):
+                    return number
         if parameter is not None and not re.search(r"\b(str|Any)\b", annotation):
-            raise UsageError(f"--{_command(parameter.name)} needs a number, not {text!r}")
+            kind = "a number" if fraction else "a whole number"
+            raise UsageError(f"--{_command(parameter.name)} needs {kind}, not {text!r}")
     return text
 
 

@@ -608,7 +608,31 @@ def test_any_endpoint_commands_take_a_limit():
 def test_a_step_option_that_needs_a_number():
     status, _, err = run("toy", "posts", "--limit", "abc")
     assert status == 2
-    assert "--limit needs a number, not 'abc'" in err
+    assert "--limit needs a whole number, not 'abc'" in err
+    for argv in (
+        ("toy", "posts", "--limit", "1.5"),
+        ("toy", "posts", "--limit=nan"),
+        ("toy", "search", "x", "--limit", "inf"),
+        ("toy", "user-posts", "1.5"),
+    ):
+        status, out, err = run(*argv)
+        assert (status, out) == (2, ""), argv
+        assert f"needs a whole number, not '{argv[-1].rpartition('=')[2]}'" in err, (argv, err)
+        assert SERVERS[-1].paths == [], argv
+
+
+def test_an_option_that_takes_a_fraction_refuses_what_is_not_finite():
+    wait = inspect.Parameter("wait", inspect.Parameter.KEYWORD_ONLY, default=1.0)
+    assert cli._convert("1.5", wait) == 1.5
+    assert cli._convert("2", wait) == 2
+    for text in ("nan", "inf", "-inf", "soon"):
+        with pytest.raises(cli.UsageError, match=f"--wait needs a number, not '{text}'"):
+            cli._convert(text, wait)
+    since = inspect.Parameter(
+        "since", inspect.Parameter.KEYWORD_ONLY, default=None, annotation="str | int | None"
+    )
+    assert cli._convert("12", since) == 12
+    assert cli._convert("1.5", since) == "1.5"
 
 
 def test_with_parent():
