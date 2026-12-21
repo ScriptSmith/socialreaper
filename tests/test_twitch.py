@@ -257,6 +257,22 @@ def test_credentials_are_required():
         Twitch("id", "secret").game("a", id="1")
 
 
+def test_clips_before_a_time_need_a_time_to_start_from():
+    client, transport = offline(TOKEN, json_response({"data": []}))
+    with pytest.raises(ConfigurationError, match="ended_at needs started_at"):
+        client.user(id="1").clips(ended_at="2026-01-01")
+    with pytest.raises(ConfigurationError, match="ended_at needs started_at"):
+        client.game(id="1").clips(ended_at="2026-01-01")
+    assert transport.requests == []
+    client.user(id="1").clips(started_at="2025-12-01")
+    client.game(id="1").clips(started_at="2025-12-01", ended_at="2026-01-01").collect()
+    params = transport.requests[-1].params
+    assert (params["started_at"], params["ended_at"]) == (
+        "2025-12-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
+    )
+
+
 def test_a_rejected_token_is_replaced_once():
     unauthorized = json_response(
         {"error": "Unauthorized", "status": 401, "message": "Invalid OAuth token"}, 401

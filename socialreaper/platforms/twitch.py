@@ -113,9 +113,10 @@ class Users(_Query):
         ``ended_at``.
 
         :param limit: Most clips per user.
-        :param started_at: Only clips made at or after this time.
-        :param ended_at: Only clips made before this time. Without it, a
-            ``started_at`` covers one week.
+        :param started_at: Only clips made at or after this time. Without
+            ``ended_at``, it covers one week.
+        :param ended_at: Only clips made before this time. It needs
+            ``started_at``, because Twitch ignores it on its own.
         :param featured: Only featured clips (true) or only the rest (false).
         """
         client = self._client
@@ -350,6 +351,8 @@ def _games_of(query: _Query, params: dict[str, Any]) -> Games:
 
 
 def _clip_options(started_at: When, ended_at: When, featured: bool | None) -> dict[str, Any]:
+    if ended_at is not None and started_at is None:
+        raise ConfigurationError("ended_at needs started_at: Twitch ignores it on its own")
     return compact(
         {
             "started_at": rfc3339(started_at),
