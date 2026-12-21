@@ -440,9 +440,18 @@ class Twitch(Client):
             str(body.get("message") or body.get("error") or "") if isinstance(body, dict) else ""
         )
         if response.status == 429:
-            # No Retry-After: the bucket is full again at Ratelimit-Reset.
-            wait = self._until(response.headers.get("ratelimit-reset")) or 1.0
-            return self._fail(response, RateLimitError, message=message, retry_after=wait)
+            # No Retry-After: the bucket is full again at Ratelimit-Reset. With
+            # points left, something else throttled the request, and the
+            # client backs off instead.
+            wait = None
+            if response.headers.get("ratelimit-remaining") == "0":
+                wait = self._until(response.headers.get("ratelimit-reset"))
+            return self._fail(
+                response,
+                RateLimitError,
+                message=message,
+                retry_after=None if wait is None else max(wait, 1.0),
+            )
         if response.status == 401 and message.lower().startswith("missing scope"):
             # A token that is valid but not allowed; a new app token would not help.
             return self._fail(response, ForbiddenError, message=message)

@@ -97,7 +97,9 @@ their edges are used.
 ## Limits
 
 - An application gets 800 requests a minute. The client reads Twitch's
-  rate-limit headers and waits when the allowance runs out.
+  rate-limit headers and waits when the allowance runs out. Some endpoints
+  also throttle for reasons of their own while requests are left, and then
+  the client waits 5 seconds, then 10, doubling each time.
 - One clips query returns about 1,000 clips at most, and videos of a game stop
   at 500. To collect more clips, query one stretch of time after another with
   `started_at` and `ended_at`.

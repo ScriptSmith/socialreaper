@@ -459,6 +459,15 @@ def test_a_throttle_that_asks_for_no_wait_backs_off_from_the_second_time():
     assert len(server.paths) == 5
 
 
+def test_a_throttle_that_asks_for_a_second_backs_off_from_the_second_time():
+    # Platforms round a wait that has already passed up to a second.
+    client, server, clock = toy()
+    server.failures.extend([(429, {"Retry-After": "1"})] * 5)
+    with pytest.raises(RateLimitError):
+        client.fetch("posts")
+    assert clock.sleeps == [1.0, 10.0, 20.0, 40.0]
+
+
 def test_endless_throttling_gives_up():
     client, server, _ = toy(retry=Retry(throttles=2))
     server.failures.extend([429] * 5)

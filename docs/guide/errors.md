@@ -14,7 +14,7 @@ Before raising anything, a client:
 - **sits out throttling**: when the platform answers "too many requests", it
   waits as long as the platform says and tries again. When the platform
   names no wait, the client waits 5 seconds, then 10, doubling each time. A
-  wait of under a second is taken once, and the doubling waits apply after
+  wait of a second or less is taken once, and the doubling waits apply after
   that;
 - **renews** credentials that expire, where the platform issues short-lived
   tokens. When the service that issues them is down or busy, that request

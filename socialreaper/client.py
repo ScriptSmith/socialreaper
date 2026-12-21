@@ -697,8 +697,9 @@ class Client:
                 throttles += 1
                 # A stated wait of next to nothing, such as Retry-After: 0 or a
                 # reset time that the local clock puts in the past, is taken
-                # once. After that the growing wait applies.
-                if error.retry_after is None or (throttles > 1 and error.retry_after < 1.0):
+                # once. After that the growing wait applies. Platforms round
+                # such waits up to a second, so a second counts as nothing.
+                if error.retry_after is None or (throttles > 1 and error.retry_after <= 1.0):
                     error.retry_after = min(300.0, 5.0 * 2 ** (throttles - 1))
                 pause = self.retry(error, throttles)
                 if pause is None:

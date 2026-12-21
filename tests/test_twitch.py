@@ -343,6 +343,30 @@ def test_throttling_waits_until_the_bucket_refills():
     assert client._sleep.__self__.sleeps == [12.0]
 
 
+@pytest.mark.parametrize(
+    ("remaining", "reset", "sleeps"),
+    [
+        # Throttled for another reason, with points left.
+        ("790", 3, [5.0, 10.0]),
+        (None, None, [5.0, 10.0]),
+        # A reset that the local clock puts in the past.
+        ("0", -30, [1.0, 10.0]),
+    ],
+)
+def test_throttling_without_a_wait_to_go_by_backs_off(remaining, reset, sleeps):
+    client, transport = offline(TOKEN)
+    headers = {}
+    if remaining is not None:
+        headers["Ratelimit-Remaining"] = remaining
+    if reset is not None:
+        headers["Ratelimit-Reset"] = str(client._clock() + reset)
+    body = {"error": "Too Many Requests", "status": 429, "message": ""}
+    throttled = json_response(body, 429, headers)
+    transport._queue.extend([throttled, throttled, json_response({"data": [{"id": "1"}]})])
+    assert client.top_games().collect() == [{"id": "1"}]
+    assert client._sleep.__self__.sleeps == sleeps
+
+
 def test_an_empty_bucket_delays_the_next_request():
     client, transport = offline(TOKEN)
     headers = {"Ratelimit-Remaining": "0", "Ratelimit-Reset": str(client._clock() + 3)}
