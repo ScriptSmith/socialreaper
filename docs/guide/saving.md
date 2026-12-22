@@ -103,6 +103,10 @@ These rules are the same for all three formats:
 
 With `append=True`, what the file already holds is kept in every case.
 
+A path that cannot be written, such as a directory or a file that is read-only,
+is an error before any request is sent. The writer classes below check it when
+they are made.
+
 ## One item at a time
 
 The writer classes take items as you have them, which is what an `async for`
@@ -124,8 +128,6 @@ however many items there are.
 An exception that leaves the `with` block before the first item leaves the
 file as it was. `close()` cannot tell a failure from an end without items, so
 a loop that calls it instead of using `with` replaces the file either way.
-`JsonlWriter` checks that it can write to the path when it is made, before
-any request is sent.
 
 With a {meth}`~socialreaper.Query.resumable` query, give `CsvWriter` the
 query's iterator as `progress`. Otherwise the query saves its progress while

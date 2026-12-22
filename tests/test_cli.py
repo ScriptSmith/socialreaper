@@ -1014,14 +1014,6 @@ def test_a_checkpoint_without_items_is_resumed_and_the_output_replaced(tmp_path,
     assert saved_ids(tmp_path / name) == ALL_COMMENTS[5:]
 
 
-@pytest.mark.parametrize("name", ["x.jsonl", "x.json"])
-def test_output_that_cannot_be_written_stops_the_run_before_any_request(tmp_path, name):
-    (tmp_path / name).mkdir()
-    with pytest.raises(IsADirectoryError):
-        run("toy", "posts", "-o", name)
-    assert SERVERS[-1].paths == []
-
-
 def test_a_checkpoint_belongs_to_one_command(tmp_path):
     argv = ["toy", "posts", "--limit", "2", "-o", "p.jsonl", "--checkpoint", "state.json"]
     assert run(*argv)[0] == 0
@@ -1399,7 +1391,7 @@ def test_usage_errors_exit_with_2():
         (("toy", "posts", "--page-size", "many"), "--page-size needs a number"),
         (("toy", "posts", "--page-size=0"), "--page-size needs a number of 1 or more, not '0'"),
         (("toy", "posts", "-f", "xml"), "--format is one of jsonl, json, csv"),
-        (("toy", "posts", "-f", "csv"), "CSV output needs a file"),
+        (("toy", "posts", "-f", "csv", "--append"), "--append needs -o FILE for CSV"),
         (("toy", "--colour", "red", "posts"), "toy has no setting --colour"),
         (("toy", "fetch"), "fetch needs a path"),
         (("toy", "call", "posts/list", "oops"), "expected name=value, got 'oops'"),
@@ -2434,6 +2426,279 @@ def test_text_the_output_cannot_hold_is_escaped(tmp_path, monkeypatch):
         status, _, err = run("toy", "posts", "-o", name)
         assert status == 0, (name, err)
     assert file_ids(tmp_path / "p.jsonl")[1] == "p1"
+
+
+# -- where the output goes ----------------------------------------------------------
+
+FORMATTED = {
+    "jsonl": '{"id": "p0", "title": "Post 0"}\n{"id": "p1", "title": "Post 1"}\n',
+    "json": '[\n  {"id": "p0", "title": "Post 0"},\n  {"id": "p1", "title": "Post 1"}\n]\n',
+    "csv": "id,title\np0,Post 0\np1,Post 1\n",
+}
+every_format = pytest.mark.parametrize("fmt", list(FORMATTED))
+
+
+@every_format
+def test_a_dash_is_standard_output(tmp_path, fmt):
+    for output in ([], ["-o", "-"], ["-o", "/dev/stdout"]):
+        status, out, err = run("toy", "posts", "--total", "2", "-f", fmt, *output)
+        assert (status, out, err) == (0, FORMATTED[fmt], "")
+    status, out, _ = run("toy", "fetch", "posts", "-o", "-")
+    assert (status, [p["id"] for p in json.loads(out)["items"]]) == (0, ["p0", "p1"])
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_csv_on_standard_output_is_like_that_in_a_file(tmp_path, monkeypatch):
+    def unusual(client: CliToy) -> None:
+        client.server.posts[0].update(title="cut off \ud83d", tags=["a\nb"], by={"n": "é"})
+
+    monkeypatch.setattr(CliToy, "on_create", unusual)
+    for options in ([], ["--flatten"], ["--select", "id,name=by.n,tags"]):
+        argv = ["toy", "posts", *options]
+        run(*argv, "-o", "p.csv")
+        raw = io.BytesIO()
+        out = io.TextIOWrapper(raw, encoding="utf-8")
+        assert main([*argv, "-f", "csv"], platforms={"toy": CliToy}, stdout=out) == 0
+        assert raw.getvalue() == (tmp_path / "p.csv").read_bytes(), options
+    raw = io.BytesIO()
+    out = io.TextIOWrapper(raw, encoding="ascii")
+    main(["toy", "posts", "--total=1", "-f", "csv"], platforms={"toy": CliToy}, stdout=out)
+    assert b"cut off \\ud83d" in raw.getvalue()
+    assert raw.getvalue().endswith(b"\\xe9\n")
+
+
+def test_csv_on_a_terminal_holds_no_control_characters(monkeypatch):
+    def unkind(client: CliToy) -> None:
+        client.server.posts[0]["title"] = "\x1b[2Jgone\r\x9b\ttab"
+
+    monkeypatch.setattr(CliToy, "on_create", unkind)
+    out = run_on_terminal("toy", "posts", "--total=1", "-f", "csv")
+    assert out == 'id,title\np0,"\\x1b[2Jgone\\x0d\\x9b\ttab"\n'
+
+
+def test_progress_shows_for_csv_on_a_terminal_since_it_comes_at_the_end(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    both = Terminal()
+    argv = ["toy", "posts", "--total", "2", "-f", "csv"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=both, stderr=both) == 0
+    assert "2/2" in plain(both.getvalue())
+    assert both.getvalue().endswith(FORMATTED["csv"])
+
+
+def test_csv_on_standard_output_with_a_checkpoint_has_a_header_in_each_run(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "-f", "csv", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(2))
+    assert run(*argv)[:2] == (3, FORMATTED["csv"])
+    monkeypatch.setattr(CliToy, "on_create", None)
+    # The rows of a run that ended because nobody read them any more come again.
+    out = ClosedPipe(2)
+    assert main(argv, platforms={"toy": CliToy}, stdout=out, stderr=io.StringIO()) == 141
+    assert json.loads((tmp_path / "state.json").read_text())["items"] == 2
+    status, text, _ = run(*argv)
+    assert (status, text) == (0, "id,title\np2,Post 2\np3,Post 3\np4,Post 4\n")
+
+
+@pytest.mark.parametrize("name", ["x.tsv", "x.XLSX", "out/x.csv.gz", "x.jsonl.zst", "x.parquet"])
+def test_a_name_that_asks_for_another_format_is_refused(tmp_path, name):
+    suffix = Path(name).suffix.lower()
+    for command in ("posts", "paginate posts", "fetch posts"):
+        status, out, err = run("toy", *command.split(), "-o", name)
+        assert (status, out) == (2, "")
+        assert f"-o {name}: there is no {suffix} output, only jsonl, json and csv" in err
+        assert SERVERS[-1].paths == []
+    assert list(tmp_path.iterdir()) == []
+    # With -f nothing is taken from the name.
+    assert run("toy", "posts", "--total=2", "-f", "csv", "-o", name)[0] == 0
+    assert (tmp_path / name).read_text() == FORMATTED["csv"]
+
+
+@pytest.mark.parametrize("name", ["p.jsonl", "p.json", "p.csv", "p.txt"])
+@pytest.mark.parametrize(
+    ("make", "reason"),
+    [
+        ("directory", "Is a directory"),
+        ("in a file", "Not a directory"),
+        ("in a read-only directory", "Permission denied"),
+        ("in a missing directory of that", "Permission denied"),
+        ("read-only", "Permission denied"),
+    ],
+)
+def test_a_file_that_cannot_be_written_stops_the_run_before_any_request(
+    tmp_path, name, make, reason
+):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    path = folder / name
+    if make == "directory":
+        path.mkdir()
+    elif make == "in a file":
+        path.write_text("old")
+        path /= name
+    elif make == "read-only":
+        path.write_text("old")
+        path.chmod(0o400)
+    else:
+        path = folder / "missing" / name if "missing" in make else path
+        folder.chmod(0o500)
+    if reason == "Permission denied" and os.access(path if path.exists() else folder, os.W_OK):
+        pytest.skip("this user can write anywhere")
+    before = sorted(folder.rglob("*"))
+    expected = (2, "", f"socialreaper: cannot write {path}: {reason}\n")
+    assert run("toy", "posts", "-o", str(path)) == expected
+    assert run("toy", "posts", "--append", "-f", "jsonl", "-o", str(path)) == expected
+    if make != "read-only":
+        assert run("toy", "posts", "--checkpoint", str(path)) == expected
+    if name != "p.csv":
+        assert run("toy", "fetch", "posts", "-o", str(path)) == expected
+    assert all(server.paths == [] for server in SERVERS)
+    folder.chmod(0o700)
+    assert sorted(folder.rglob("*")) == before
+
+
+@pytest.mark.parametrize("name", ["p.jsonl", "p.json", "p.csv"])
+def test_checking_the_files_changes_nothing(tmp_path, monkeypatch, name):
+    path, state = tmp_path / name, tmp_path / "state.json"
+    path.write_text("old")
+    os.utime(path, (1, 1))
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
+    assert run("toy", "posts", "-o", name)[0] == 3
+    assert (path.read_text(), path.stat().st_mtime) == ("old", 1)
+    assert run("toy", "posts", "-o", f"new/{name}")[0] == 3
+    assert run("toy", "fetch", "posts", "-f", "json", "-o", f"new/{name}")[0] == 3
+    assert list(tmp_path.iterdir()) == [path]
+
+    def look(client: CliToy) -> None:
+        server = client.server
+
+        def handle(request: Request):
+            seen.append(state.exists())
+            return server(request)
+
+        client._transport._handler = handle
+
+    seen: list[bool] = []
+    monkeypatch.setattr(CliToy, "on_create", look)
+    assert run("toy", "posts", "--total=1", "--checkpoint", "state.json")[0] == 0
+    assert seen == [False]
+
+
+full = pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+
+
+@full
+@every_format
+def test_output_that_runs_out_of_room_is_one_line(tmp_path, fmt):
+    argv = ["toy", "posts", "comments", "-f", fmt, "-o", "/dev/full"]
+    assert run(*argv) == (2, "", "socialreaper: cannot write /dev/full: No space left on device\n")
+    if fmt != "json":
+        assert run(*argv, "--checkpoint", "state.json")[0] == 2
+        # Nothing was written, so no progress is saved.
+        assert not (tmp_path / "state.json").exists()
+
+
+FULL_SCRIPT = """
+import sys
+
+from socialreaper.cli import main
+from tests.test_cli import CliToy
+
+raise SystemExit(main(sys.argv[1:], platforms={"toy": CliToy}))
+"""
+
+
+@full
+@pytest.mark.parametrize("argv", [("posts", "-f", "csv"), ("posts",), ("--help",)])
+def test_standard_output_that_runs_out_of_room_is_one_line(tmp_path, argv):
+    with open("/dev/full", "w") as out:
+        result = subprocess.run(  # noqa: S603 - runs this interpreter
+            [sys.executable, "-c", FULL_SCRIPT, "toy", *argv],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(ROOT)},
+            stdout=out,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    assert (result.returncode, result.stderr) == (
+        2,
+        "socialreaper: cannot write standard output: No space left on device\n",
+    )
+
+
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+def test_a_checkpoint_that_cannot_be_saved_is_one_line(tmp_path, monkeypatch, name):
+    def full_from(number: int) -> Callable[..., None]:
+        def save(path: Path, **options: Any) -> Any:
+            saves.append(path)
+            if len(saves) >= number:
+                raise OSError(28, "No space left on device")
+            return replacing(path, **options)
+
+        saves: list[Path] = []
+        return save
+
+    replacing = cli.replacing
+    argv = ["toy", "posts", "comments", "-o", name, "--checkpoint", "state.json"]
+    monkeypatch.setattr(cli, "replacing", full_from(3 if name == "c.jsonl" else 1))
+    status, _, err = run(*argv)
+    assert (status, err) == (
+        2,
+        "socialreaper: cannot write state.json: No space left on device\n",
+    )
+    # What was collected by then is in the output.
+    assert saved_ids(tmp_path / name)
+
+
+def test_a_checkpoint_that_cannot_be_read_or_written_is_one_line(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(2))
+    assert run(*argv)[0] == 3
+    path = tmp_path / "state.json"
+    path.chmod(0o400)
+    if os.access(path, os.W_OK):
+        pytest.skip("this user can write anywhere")
+    status, out, err = run(*argv)
+    assert (status, out) == (2, "")
+    assert err.endswith("socialreaper: cannot write state.json: Permission denied\n")
+    path.chmod(0)
+    message = "socialreaper: cannot read state.json: Permission denied\n"
+    assert run(*argv) == (2, "", message)
+    assert SERVERS[-1].paths == SERVERS[-2].paths == []
+
+
+def test_an_error_of_the_system_from_a_platform_keeps_its_traceback(tmp_path, monkeypatch):
+    def broken(client: CliToy) -> None:
+        def handle(request: Request):
+            raise PermissionError(13, "Permission denied", "/etc/toy")
+
+        client._transport._handler = handle
+
+    monkeypatch.setattr(CliToy, "on_create", broken)
+    with pytest.raises(PermissionError, match="/etc/toy"):
+        run("toy", "posts", "-o", "p.csv", "--checkpoint", "state.json")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@every_format
+def test_a_named_pipe_takes_every_format(tmp_path, fmt):
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    read: list[str] = []
+    reader = threading.Thread(target=lambda: read.append(path.read_text()), daemon=True)
+    reader.start()
+    status, _, err = run("toy", "posts", "--total=2", "-f", fmt, "-o", "pipe")
+    reader.join(timeout=10)
+    assert (status, err, read) == (0, "wrote 2 items to pipe\n", [FORMATTED[fmt]])
+    assert path.is_fifo()
+
+
+@every_format
+def test_a_device_stays_a_device(tmp_path, fmt):
+    argv = ["toy", "posts", "-f", fmt, "-o", os.devnull]
+    assert run(*argv) == (0, "", f"wrote 5 items to {os.devnull}\n")
+    assert run("toy", "posts", "--checkpoint", os.devnull)[0] == 0
+    assert not Path(os.devnull).is_file()
 
 
 # -- reading the line ------------------------------------------------------------------

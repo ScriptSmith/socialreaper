@@ -72,11 +72,22 @@ read but is no longer one item per line. `--pretty` and `--color` change that
 (`auto`, `always` or `never`), and setting the `NO_COLOR` environment variable
 turns colour off. `always` applies to a file that `-o` names as well.
 
-When the items go to a file or a pipe, a progress line on the terminal shows
-how many have come and how fast, the requests sent, how many requests the rate
-limit has left (where the platform says), and how long any wait for a rate
-limit or a retry has to go. With `--total` it has a bar and an estimate of the
-time left. It needs the `cli` extra, and a line says so when that is missing.
+`-f` chooses another format, and `-o -` means standard output, as leaving `-o`
+out does. CSV comes all at once when the run ends, since its columns depend on
+every item:
+
+```sh
+socialreaper twitch top-games --limit 100 -f csv | gzip > games.csv.gz
+```
+
+On a terminal, control characters in the text of a CSV are shown as escapes
+such as `\x1b`, so that they cannot do anything there.
+
+When the items go to a file or a pipe, or are CSV, a progress line on the
+terminal shows how many have come and how fast, the requests sent, how many
+requests the rate limit has left (where the platform says), and how long any
+wait for a rate limit or a retry has to go. With `--total` it has a bar and an
+estimate of the time left. It needs the `cli` extra, and a line says so when that is missing.
 `--progress never` turns both off.
 
 ```text
@@ -92,8 +103,8 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 
 | Option | Meaning |
 | --- | --- |
-| `-o FILE`, `--output FILE` | Write to a file. |
-| `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, else `jsonl`. CSV needs `-o`. |
+| `-o FILE`, `--output FILE` | Write to a file. `-` is standard output. |
+| `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, else `jsonl`. |
 | `--append` | Add to the file instead of replacing it. |
 | `--flatten` | Flatten nested items into one level, lists included: `user.name`, `tags.0`. For JSON and JSON Lines; CSV is the same with it or without. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
@@ -104,6 +115,16 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 | `--progress WHEN` | Show progress: `auto` (on a terminal, when the items go elsewhere), `always` or `never`. |
 
 These options can go anywhere on the line.
+
+A name that ends in the extension of another format, such as `.tsv`, `.xlsx` or
+`.gz`, is refused, since the command cannot write it. With `-f`, any name is
+used as it is. A named pipe or a device such as `/dev/null` takes every format.
+
+Before the first request, the command checks that it can write to the files that
+`-o` and `--checkpoint` name, without changing or making them. If it cannot, or
+if writing fails later, as when the disk is full, it says so and exits with
+status 2. A CSV that cannot be written at the end is lost. With `--checkpoint`
+the next run collects its rows again.
 
 A run that fails, or is stopped, before its first item leaves the file that
 `-o` names as it was, and says so. One that fails after some items writes
@@ -152,10 +173,12 @@ they all stopped before their first item, the file is replaced as usual.
   if they matter, for example with `jq -c -s 'unique_by(.id)[]'`, which also
   sorts the items. Nothing is ever cut from the file. Several commands can
   add to one file with `--append`, each with its own checkpoint.
-- CSV is written when the run ends, so a run that crashes outright starts
-  again from the last run that ended. While the file is written, Ctrl-C and
-  `kill` are ignored, so a second one does not lose it. From 1,000 rows on, a
-  line on standard error says that the file is being written.
+- CSV is written when the run ends, so after a run that crashes outright, or
+  that cannot write it, the next one starts again from the last run that ended.
+  While the file is written, Ctrl-C and `kill` are ignored, so a second one does
+  not lose it. From 1,000 rows on, a line on standard error says that the file
+  is being written. On standard output each run prints a CSV of its own, with a
+  header row.
 - JSON output cannot be added to, so it does not work with `--checkpoint`.
 - The file belongs to one command, and any other command refuses it. What
   counts is the platform, the steps and their arguments, however they are
@@ -204,11 +227,11 @@ Scripts can depend on these:
 | --- | --- |
 | 0 | The run finished. |
 | 1 | It failed and would fail again: something does not exist or is not allowed, the API refused the request, or `--skip-errors` skipped something and there was nothing to write. |
-| 2 | The command line is wrong, or an argument or a setting has a value it cannot have. |
+| 2 | The command line is wrong, an argument or a setting has a value it cannot have, or the output or the checkpoint cannot be written. |
 | 3 | It stopped, and the same command can go on later: a quota or a spending cap is used up, a rate limit lasts longer than `--max-wait`, the network failed, or the API answered with a 5xx error after every retry. |
 | 4 | Credentials are missing, or the API did not accept them. |
 | 130 | Interrupted, by Ctrl-C or `kill`. |
-| 141 | Whatever read the output stopped early, as `head` does. Nothing is printed, and with `--checkpoint` the items written before it are recorded. |
+| 141 | Whatever read the output stopped early, as `head` does. Nothing is printed, and with `--checkpoint` the items written before it are recorded. The rows of a CSV come all at once, so none of them are. |
 
 This continues a long collection every hour until it is finished, and stops at
 any failure that waiting would not help:

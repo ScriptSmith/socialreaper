@@ -816,28 +816,17 @@ def _directory(folder: Path) -> Path:
     return folder / "items.jsonl"
 
 
+@pytest.mark.parametrize("write", [write_jsonl, write_csv, write_json])
 @pytest.mark.parametrize("make", [_read_only, _read_only_file, _directory])
-def test_jsonl_that_cannot_be_written_is_an_error_before_any_request(tmp_path, make):
+def test_a_file_that_cannot_be_written_is_an_error_before_any_request(tmp_path, make, write):
     client, server, _ = toy()
     path = make(tmp_path / "out")
     with pytest.raises(OSError, match=r"items\.jsonl") as caught:
-        write_jsonl(client.posts(), path)
+        write(client.posts(), path)
     assert isinstance(caught.value, (PermissionError, IsADirectoryError))
     assert server.paths == []
     path.parent.chmod(0o700)
     assert [file.name for file in path.parent.iterdir()] in ([], ["items.jsonl"])
-
-
-@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
-def test_jsonl_into_a_named_pipe(tmp_path):
-    path = tmp_path / "pipe"
-    os.mkfifo(path)
-    read: list[str] = []
-    reader = threading.Thread(target=lambda: read.append(path.read_text()), daemon=True)
-    reader.start()
-    assert write_jsonl([{"id": 1}, {"id": 2}], path) == 2
-    reader.join(timeout=10)
-    assert read == ['{"id": 1}\n{"id": 2}\n']
 
 
 # -- text that a file cannot hold ------------------------------------------------

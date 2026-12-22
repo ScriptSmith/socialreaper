@@ -19,7 +19,6 @@ import csv
 import json
 import logging
 import os
-import stat
 import tempfile
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -28,7 +27,7 @@ from typing import IO, TYPE_CHECKING, Any
 import httpx
 
 from .exceptions import ConfigurationError, NetworkError
-from .files import ends_a_line, replacing
+from .files import check_writable, ends_a_line, is_special, replacing
 from .http import Request
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
@@ -104,26 +103,16 @@ class LateFile:
         self._encoding = encoding
         self._newline = newline
         self._file: IO[str] | None = None
-        directory = Path(os.path.realpath(path)).parent
-        directory.mkdir(parents=True, exist_ok=True)
-        try:
-            regular = stat.S_ISREG(path.stat().st_mode)
-        except FileNotFoundError:
-            try:
-                with tempfile.TemporaryFile(dir=directory):
-                    pass
-            except OSError as exc:
-                raise OSError(exc.errno, exc.strerror, str(path)) from exc
+        if is_special(path):
+            # A pipe or a device holds nothing to keep, and whatever reads a
+            # pipe would take a file closed after a check for its end.
+            self._open()
         else:
-            if regular:
-                path.open("ab").close()
-            else:
-                # A pipe or a device holds nothing to keep, and whatever reads
-                # a pipe would take a file closed after a check for its end.
-                self._open()
+            check_writable(path)
 
     def _open(self) -> IO[str]:
         if self._file is None:
+            Path(os.path.realpath(self._path)).parent.mkdir(parents=True, exist_ok=True)
             self._file = self._path.open(
                 "a" if self._append else "w", encoding=self._encoding, newline=self._newline
             )
@@ -222,7 +211,7 @@ class CsvWriter:
 
     An exception that leaves a ``with`` block after some items writes those
     items. One that leaves it before the first item leaves a file already at
-    ``path`` as it was.
+    ``path`` as it was. A path that cannot be written is an error at once.
 
     Text that ``encoding`` cannot hold, such as half of an emoji that an API
     cut off, is written as a backslash escape like ``\\ud83d``.
@@ -293,6 +282,7 @@ class CsvWriter:
         self._encoding = encoding
         if append and not headers:
             self._check_headerless()
+        self._special = self._open_special()
         self._held = _hold(progress)
         self._spool: IO[str] | None = tempfile.TemporaryFile(  # noqa: SIM115
             "w+", encoding="utf-8", newline="\n"
@@ -337,13 +327,24 @@ class CsvWriter:
             self._held._save()
 
     def _leave(self) -> bool:
-        """Close after a failure before the first item, and say that the file is as it was."""
+        """Close after a failure before the first item, and say whether the file is as it was."""
         spool, self._spool = self._spool, None
         if spool is not None:
             spool.close()
+            if self._special is not None:
+                self._special.close()
             if self._held is not None:
                 self._held._save()
-        return True
+        return self._special is None
+
+    def _open_special(self) -> IO[str] | None:
+        """Open a pipe or a device now, as it has nothing to keep, and check that a file can be written."""
+        if is_special(self.path):
+            return self.path.open(
+                "w", encoding=self._encoding, errors="backslashreplace", newline=""
+            )
+        check_writable(self.path)
+        return None
 
     def _has_rows(self) -> bool:
         return self.path.is_file() and self.path.stat().st_size > 0
@@ -392,8 +393,12 @@ class CsvWriter:
             return
 
         fields = list(dict.fromkeys([*(old_fields or []), *new_fields]))
-        with replacing(
-            self.path, encoding=self._encoding, errors="backslashreplace", newline=""
+        with (
+            contextlib.closing(self._special)
+            if self._special is not None
+            else replacing(
+                self.path, encoding=self._encoding, errors="backslashreplace", newline=""
+            )
         ) as file:
             writer = self._writer(file, fields)
             if self._headers:
@@ -495,6 +500,7 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
     the file is written.
     """
     target = Path(path)
+    check_writable(target)
     earlier: list[Any] = []
     if _continuing(items) and target.is_file():
         earlier = json.loads(target.read_text(encoding="utf-8"))

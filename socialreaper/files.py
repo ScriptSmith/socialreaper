@@ -14,11 +14,43 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
-__all__ = ["ends_a_line", "replacing"]
+__all__ = ["check_writable", "ends_a_line", "is_special", "replacing"]
 
 #: Why a file that can be written may still not be replaced: its directory
 #: takes no new files, or it is mounted by itself, as into a container.
 _ONLY_IN_PLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
+
+
+def is_special(path: Path) -> bool:
+    """Whether something other than a file is at ``path``, such as a pipe, a device or a directory."""
+    try:
+        return not stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def check_writable(path: Path) -> None:
+    """Raise the error that writing ``path`` would end in, without making or changing anything.
+
+    :raises OSError: If ``path`` is a directory, or a file or a new file there
+        cannot be written.
+    """
+    if path.is_dir():
+        raise OSError(errno.EISDIR, os.strerror(errno.EISDIR), str(path))
+    if is_special(path):
+        if not os.access(path, os.W_OK):
+            raise OSError(errno.EACCES, os.strerror(errno.EACCES), str(path))
+    elif path.exists():
+        path.open("ab").close()
+    else:
+        directory = Path(os.path.realpath(path)).parent
+        while not directory.exists():
+            directory = directory.parent
+        try:
+            with tempfile.TemporaryFile(dir=directory):
+                pass
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror, str(path)) from exc
 
 
 @contextlib.contextmanager
@@ -37,14 +69,11 @@ def replacing(path: Path, mode: str = "w", **options: Any) -> Generator[IO[Any],
     :param mode: ``"w"`` or ``"wb"``.
     :param options: As for :func:`open`, such as ``encoding``.
     """
-    try:
-        old = path.stat()
-    except FileNotFoundError:
-        old = None
-    if old is not None and not stat.S_ISREG(old.st_mode):
+    if is_special(path):
         with path.open(mode, **options) as file:
             yield file
         return
+    old = path.stat() if path.exists() else None
     target = Path(os.path.realpath(path))
     target.parent.mkdir(parents=True, exist_ok=True)
     try:

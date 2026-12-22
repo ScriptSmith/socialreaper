@@ -112,6 +112,15 @@ is final. The old names are gone without aliases.
   `socialreaper hackernews items 1 2 comments`.
 - A run that fails or is stopped before its first item leaves the output file
   as it was, and says so.
+- `-f csv` without `-o` prints CSV to standard output, where it used to be
+  refused. `-o -` is standard output too. It used to write a file called `-`.
+- An `-o` name that ends in the extension of a format that the command cannot
+  write, such as `.tsv`, `.xlsx` or `.gz`, is refused unless `-f` is given. Such
+  a file used to get JSON Lines.
+- An output or checkpoint file that cannot be written is an error before the
+  first request. A CSV used to be lost at the end of the run. When writing fails
+  later, as on a full disk, the command prints one line and exits with status 2,
+  where it used to end in a traceback.
 - `--api-version` replaces `--version` as a setting of Facebook and Threads.
   `--version` prints the program's version wherever it is on the line.
 - `socialreaper hackernews search comments` is refused, since `comments` could
@@ -267,6 +276,11 @@ is final. The old names are gone without aliases.
 
 ### Fixed: files
 
+- `write_csv`, `write_json` and `CsvWriter` check that they can write to the path
+  before any request is sent, as the JSON Lines writers did. A file that is
+  read-only is now an error for all of them.
+- CSV and JSON can go to a named pipe, `/dev/stdout` or another device. They used
+  to fail or to put a file in its place.
 - A new CSV file gets the permissions that the umask gives, as the other files
   do. Only its owner could read it.
 - A file that is replaced keeps its permissions. A JSON file that you had made

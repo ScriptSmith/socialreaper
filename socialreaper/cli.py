@@ -31,11 +31,11 @@ import threading
 import time
 import types
 from collections import deque
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import IO, Any, Literal, Union, get_args, get_origin
+from typing import IO, Any, Literal, Union, cast, get_args, get_origin
 from urllib.parse import parse_qsl, urlencode
 
 from . import credentials
@@ -52,7 +52,7 @@ from .exceptions import (
     SocialReaperError,
     _CredentialsError,
 )
-from .files import replacing
+from .files import check_writable, replacing
 from .http import without_userinfo
 from .openapi import credential_argument
 from .query import (
@@ -71,12 +71,23 @@ from .util import _is_async, _signature
 __all__ = ["main"]
 
 FORMATS = ("jsonl", "json", "csv")
+#: File extensions of formats that a name can ask for and the command cannot write.
+OTHER_FORMATS = {
+    "arrow", "avro", "feather", "h5", "hdf5", "ods", "orc", "parquet", "pdf", "pickle", "pkl",
+    "psv", "sql", "db", "sqlite", "sqlite3", "duckdb", "tab", "toml", "tsv", "xls", "xlsb", "xlsm",
+    "xlsx", "htm", "html", "xml", "yaml", "yml",
+    "7z", "br", "bz2", "gz", "lz4", "rar", "tar", "tgz", "xz", "zip", "zst",
+}  # fmt: skip
+#: What ``-o`` can call standard output.
+STANDARD_OUTPUT = ("-", "/dev/stdout", "/dev/fd/1")
 WHEN = ("auto", "always", "never")
 _HIDDEN = {name for name in dir(Client) if not name.startswith("_")} | {
     name for name in dir(Query) if not name.startswith("_")
 }
 # What a method calls to make a query, other than a query class.
 _QUERY_MAKERS = frozenset({"_each", "_look_up", "_query", "call", "paginate"})
+#: Every control character but a tab and a newline.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _PARAM = re.compile(r"^\s*:param (\w+):\s*(.*)$")
 _TRUE = ("true", "yes", "1")
 _FALSE = ("false", "no", "0")
@@ -104,7 +115,7 @@ PLATFORMS_VARIABLE = "SOCIALREAPER_PLATFORMS"
 
 #: Each is (names, value placeholder or None for a flag, help).
 OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
-    (("-o", "--output"), "FILE", "Write to FILE instead of standard output."),
+    (("-o", "--output"), "FILE", "Write to FILE instead of standard output, which is also -."),
     (("-f", "--format"), "FORMAT", "jsonl, json or csv. Default: FILE's extension, else jsonl."),
     (("--append",), None, "Add to FILE instead of replacing it."),
     (("--total",), "N", "Stop after N items in total, whatever the steps' own limits."),
@@ -1194,6 +1205,8 @@ class _Stream:
             self._stream.write("\n]\n" if self.count else "[]\n")
         if self._close:
             self._stream.close()
+        else:
+            self._stream.flush()
 
     def _leave(self) -> bool:
         """Close after a failure before the first item, and say whether a file is as it was."""
@@ -1201,6 +1214,40 @@ class _Stream:
             return self._stream.leave()
         self.close()
         return False
+
+
+class _CsvStream(CsvWriter):
+    """Writes items as CSV to standard output, all at once at the end as in a file."""
+
+    def __init__(self, stdout: IO[str], *, fields: list[str] | None = None) -> None:
+        self._stdout = stdout
+        super().__init__("standard output", fields=fields)
+
+    def _open_special(self) -> IO[str]:
+        return cast("IO[str]", _CsvText(self._stdout))
+
+
+class _CsvText:
+    """Standard output as the file of a CSV.
+
+    Text that its encoding cannot hold is escaped, as it is in a CSV file. On
+    a terminal so are the control characters in other people's text, which
+    could move the cursor or worse.
+    """
+
+    def __init__(self, stream: IO[str]) -> None:
+        self._stream = stream
+        self._encoding = getattr(stream, "encoding", None) or "utf-8"
+        self._terminal = _is_terminal(stream)
+
+    def write(self, text: str) -> None:
+        if self._terminal:
+            text = _CONTROL.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
+        held = text.encode(self._encoding, errors="backslashreplace")
+        self._stream.write(held.decode(self._encoding))
+
+    def close(self) -> None:
+        self._stream.flush()
 
 
 def _is_terminal(stream: IO[str] | LateFile) -> bool:
@@ -1225,6 +1272,11 @@ def _format(settings: _Settings) -> str:
     if settings.format is not None:
         return settings.format
     suffix = Path(settings.output).suffix.lstrip(".").lower() if settings.output else ""
+    if suffix in OTHER_FORMATS:
+        raise UsageError(
+            f"-o {settings.output}: there is no .{suffix} output, only jsonl, json and csv; "
+            "add -f FORMAT to write one of them under this name"
+        )
     return suffix if suffix in FORMATS else "jsonl"
 
 
@@ -1233,8 +1285,12 @@ def _writer(
 ) -> Any:
     output, fmt = settings.output, _format(settings)
     if output is None:
+        if fmt == "csv" and settings.append:
+            raise UsageError(
+                "--append needs -o FILE for CSV: on standard output it always has a header row"
+            )
         if fmt == "csv":
-            raise UsageError("CSV output needs a file: add -o FILE")
+            return _CsvStream(stdout, fields=fields)
         indent, color = _style(settings, stdout)
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
@@ -1246,6 +1302,22 @@ def _writer(
     stream = LateFile(Path(output), append=append, encoding="utf-8")
     indent, color = _style(settings, stream)
     return _Stream(stream, array=fmt == "json", close=True, indent=indent, color=color)
+
+
+@contextlib.contextmanager
+def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, None, None]:
+    """Turn an error of the system about ``path``, or standard output if ``None``, into one line.
+
+    Only what uses the output or the checkpoint is run in here, so that an
+    ``OSError`` from the code of a platform keeps its traceback.
+    """
+    try:
+        yield
+    except BrokenPipeError:
+        raise
+    except OSError as exc:
+        name = "standard output" if path is None else str(path) or "''"
+        raise UsageError(f"cannot {doing} {name}: {exc.strerror or exc}") from exc
 
 
 # -- running ------------------------------------------------------------------------
@@ -1385,19 +1457,24 @@ def _build(
             _refuse_unused(first, settings)
 
             def fetch() -> None:
-                result = client.fetch(target, params=params)
-                stream = stdout
-                if settings.output is not None:
-                    Path(settings.output).parent.mkdir(parents=True, exist_ok=True)
-                    stream = Path(settings.output).open("w", encoding="utf-8")  # noqa: SIM115 - closed below
+                stream: IO[str] | LateFile = stdout
+                with _naming(settings.output):
+                    if settings.output is not None:
+                        stream = LateFile(Path(settings.output), append=False, encoding="utf-8")
                 indent, color = _style(settings, stream)
                 shown = _Stream(
                     stream, array=False, close=stream is not stdout, indent=indent, color=color
                 )
                 try:
-                    shown.write(result)
-                finally:
-                    shown.close()
+                    result = client.fetch(target, params=params)
+                except BaseException:
+                    shown._leave()
+                    raise
+                with _naming(settings.output):
+                    try:
+                        shown.write(result)
+                    finally:
+                        shown.close()
 
             return fetch
         if first == "paginate":
@@ -1506,10 +1583,11 @@ def _about(query: Query[Any], words: Sequence[str], source: str) -> dict[str, An
 
 def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | None:
     """What an earlier run of the command that ``about`` describes saved in ``path``, if anything."""
-    if not path.is_file():
-        return None
     try:
-        saved = json.loads(path.read_text(encoding="utf-8"))
+        with _naming(path, "read"):
+            if not path.is_file():
+                return None
+            saved = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         saved = None
     if not isinstance(saved, dict) or "checkpoint" not in saved:
@@ -1550,7 +1628,7 @@ def _save_checkpoint(
         run. The same limits then have nothing more to give.
     """
     data = {**about, "items": count, "finished": finished, "checkpoint": checkpoint}
-    with replacing(path, encoding="utf-8") as file:
+    with _naming(path), replacing(path, encoding="utf-8") as file:
         file.write(json.dumps(data))
 
 
@@ -1596,8 +1674,11 @@ class _Pending:
     is killed while it writes them. Without it, each item is written at once.
     """
 
-    def __init__(self, writer: Any, checkpoint: State | None, *, hold: bool) -> None:
+    def __init__(
+        self, writer: Any, checkpoint: State | None, *, hold: bool, output: str | None
+    ) -> None:
         self.writer = writer
+        self._output = output
         #: Where to continue after the last item written, or further on if no item came since.
         self.written = checkpoint
         self._hold = hold
@@ -1629,7 +1710,8 @@ class _Pending:
         while self._items and not self._broken:
             item, after = self._items.popleft()
             try:
-                self.writer.write(item)
+                with _naming(self._output):
+                    self.writer.write(item)
             except BaseException:
                 # The item may be half written: write nothing after it.
                 self._broken = True
@@ -1657,9 +1739,9 @@ def _selection(text: str) -> dict[str, str]:
 
 def _same_file(one: Path, other: Path) -> bool:
     """Whether two paths name the same file, following links, whether it exists yet or not."""
-    if one.exists() and other.exists():
+    if os.path.exists(one) and os.path.exists(other):
         return os.path.samefile(one, other)
-    return one.resolve() == other.resolve()
+    return os.path.realpath(one) == os.path.realpath(other)
 
 
 def _total(settings: _Settings) -> tuple[int | None, str]:
@@ -1756,16 +1838,20 @@ def _run(
             return 0
         query = query.resume(resumed)
         stderr.write(f"continuing from {checkpoint_path}\n")
+    if checkpoint_path:
+        with _naming(checkpoint_path):
+            check_writable(checkpoint_path)
     # Runs that gave no items left the output as it was, so there is nothing
     # of theirs in it to add to, wherever the checkpoint continues from.
-    writer = _writer(settings, settings.append or before > 0, stdout, columns)
+    with _naming(settings.output):
+        writer = _writer(settings, settings.append or before > 0, stdout, columns)
     # CsvWriter has its own rule for nested values, which keeps a list in one cell.
     flat = settings.flatten and not isinstance(writer, CsvWriter)
     iterator = iter(query)
     # CSV rows reach the file only when the writer closes, so saving progress
     # before then could get ahead of the file.
     save_as_we_go = checkpoint_path is not None and not isinstance(writer, CsvWriter)
-    pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go)
+    pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go, output=settings.output)
 
     def write_out() -> None:
         if pending.catch_up(iterator.checkpoint) and checkpoint_path is not None and save_as_we_go:
@@ -1821,12 +1907,17 @@ def _run(
             if isinstance(writer, CsvWriter) and writer.count >= MANY_ROWS:
                 # Whatever reads the messages may be gone, which must not stop the write.
                 with contextlib.suppress(OSError):
-                    stderr.write(f"writing {writer.count:,} rows to {settings.output}\n")
-            if finished or writer.count:
-                writer.close()
-            else:
-                kept = writer._leave()
+                    where = settings.output or "standard output"
+                    stderr.write(f"writing {writer.count:,} rows to {where}\n")
+            with _naming(settings.output):
+                if finished or writer.count:
+                    writer.close()
+                else:
+                    kept = writer._leave()
     except BrokenPipeError as exc:
+        if isinstance(writer, CsvWriter):
+            # The rows come all at once, and nothing says how many were read.
+            raise
         stopped = stopped or exc
     except BaseException:
         # The output is not all there, so progress is not saved.
@@ -1885,9 +1976,11 @@ def _wants_progress(settings: _Settings, stdout: IO[str], stderr: IO[str]) -> bo
         if not _rich_installed():
             raise UsageError("--progress needs the rich package: pip install 'socialreaper[cli]'")
         return True
+    # CSV comes at the end, when the line is done with.
+    elsewhere = settings.output is not None or _format(settings) == "csv"
     wanted = (
         _is_terminal(stderr)
-        and (settings.output is not None or not _is_terminal(stdout))
+        and (elsewhere or not _is_terminal(stdout))
         and os.environ.get("TERM") != "dumb"
     )
     if wanted and not _rich_installed():
@@ -2058,11 +2151,11 @@ class _ConsoleLines:
         pass
 
 
-def _reader_gone(stream: IO[str]) -> int:
-    """Stop quietly after whatever read ``stream`` went away, as ``head`` does.
+def _discard(stream: IO[str]) -> None:
+    """Send the rest of ``stream`` nowhere, after a write to it has failed.
 
     Python writes out what is left in standard output when it exits, which
-    would fail again with a traceback, so the rest goes nowhere instead.
+    would fail again with a traceback.
     """
     if stream is sys.stdout:
         try:
@@ -2071,7 +2164,6 @@ def _reader_gone(stream: IO[str]) -> int:
             os.close(nowhere)
         except (OSError, ValueError):
             pass
-    return PIPE_CLOSED
 
 
 class _Signals:
@@ -2195,10 +2287,19 @@ def main(
     try:
         with _Signals() as signals:
             status = _main(command, platforms, out, err, signals)
-            out.flush()
+            try:
+                with _naming(None):
+                    out.flush()
+            except UsageError as exc:
+                _discard(out)
+                # Unless this is the error that has ended the run already.
+                if status != WRONG_COMMAND:
+                    err.write(f"socialreaper: {exc}\n")
+                status = WRONG_COMMAND
     except BrokenPipeError:
         # Whatever read the output stopped early, as with ``| head``.
-        return _reader_gone(out)
+        _discard(out)
+        return PIPE_CLOSED
     return status
 
 
@@ -2253,6 +2354,8 @@ def _main(
             client.page_size = early.page_size
         query = _build(client, words, out)
         settings = words.settings
+        if settings.output in STANDARD_OUTPUT:
+            settings.output = None
         if settings.verbose:
             handler = logging.StreamHandler(err)
             handler.setFormatter(logging.Formatter("%(message)s"))
