@@ -25,6 +25,7 @@ cursor in a variable.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -126,6 +127,13 @@ class GraphQL(Node[Item]):
             return Page(nodes, problem=problem)
         if not info["hasNextPage"]:
             return Page(nodes)
+        name = self.cursor_variable
+        if not re.search(rf"\$\s*{re.escape(name)}(?!\w)", self.query):
+            problem = ConfigurationError(
+                f"to page through {self.path!r} the query must declare ${name}: String and "
+                f"pass it to the connection, as after: ${name}"
+            )
+            return Page(nodes, problem=problem)
         if not info["endCursor"]:
             problem = client._fail(
                 response,
@@ -133,7 +141,20 @@ class GraphQL(Node[Item]):
                 message=f"the connection at {self.path!r} has another page but no endCursor",
             )
             return Page(nodes, problem=problem)
-        return Page(nodes, self._request(str(info["endCursor"])))
+        following = self._request(str(info["endCursor"]))
+        if following == response.request:
+            problem = client._fail(
+                response,
+                SchemaError,
+                message=(
+                    f"the connection at {self.path!r} answered a cursor with the same cursor, "
+                    f"which leads to no next page. Check that the query passes ${name} to it, "
+                    f"as after: ${name}"
+                ),
+            )
+            # A page ends at its cursor, so these nodes come from before the one it was given.
+            return Page([], problem=problem)
+        return Page(nodes, following)
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         paged = Paged(

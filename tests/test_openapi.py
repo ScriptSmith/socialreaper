@@ -18,7 +18,7 @@ from socialreaper import (
 )
 from socialreaper.graphql import GraphQL, graphql_errors
 from socialreaper.openapi import OpenAPI, read_cache
-from socialreaper.query import Fixed, Item, Node
+from socialreaper.query import Fixed, Item, Limited, Node
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
@@ -568,6 +568,56 @@ def test_graphql_a_limit_reached_in_time_needs_no_next_page(collect, info, error
     # The list has not ended there, so a higher limit does not pass for the end of it.
     with pytest.raises(error):
         collect(query(5).resume(iterator.checkpoint))
+
+
+@pytest.mark.parametrize(
+    ("text", "variable"),
+    [
+        ("query { repo { issues(first: 2) { ... } } }", "cursor"),
+        ("query($cursorId: ID) { repo(id: $cursorId) { issues(first: 2) { ... } } }", "cursor"),
+        (QUERY, "after"),
+    ],
+    ids=["no variable", "a longer name", "another name"],
+)
+def test_graphql_a_query_that_does_not_use_the_cursor_gives_one_page(collect, text, variable):
+    client = Toy(transport=MockTransport(lambda _: json_response(connection([1, 2], "c1"))))
+
+    def query(limit: int | None = None) -> Query[Any]:
+        node = GraphQL(
+            "https://toy.test/graphql", text, path="repo.issues", cursor_variable=variable
+        )
+        return Query(client, Limited(node, limit))
+
+    iterator = iter(query())
+    assert [next(iterator), next(iterator)] == [{"n": 1}, {"n": 2}]
+    with pytest.raises(ConfigurationError, match=rf"must declare \${variable}: String"):
+        next(iterator)
+    with pytest.raises(ConfigurationError, match="must declare"):
+        collect(query().resume(iterator.checkpoint))
+    assert collect(query(2)) == [{"n": 1}, {"n": 2}]
+
+
+def test_graphql_a_list_that_ends_on_its_first_page_needs_no_cursor():
+    client, _ = graphql_client([connection([1, 2], None)])
+    node = GraphQL("https://toy.test/graphql", "query { ... }", path="repo.issues")
+    assert Query(client, node).collect() == [{"n": 1}, {"n": 2}]
+
+
+@pytest.mark.parametrize("limit", [None, 3])
+def test_graphql_a_cursor_that_the_connection_ignores_repeats_nothing(collect, limit):
+    # Declared and never passed on, so every page is the first one.
+    text = QUERY.replace(", after: $cursor", "")
+    client = Toy(transport=MockTransport(lambda _: json_response(connection([1, 2], "c1"))))
+    query = Query(
+        client, GraphQL("https://toy.test/graphql", text, path="repo.issues", limit=limit)
+    )
+    iterator = iter(query)
+    assert [next(iterator), next(iterator)] == [{"n": 1}, {"n": 2}]
+    for _ in range(2):
+        with pytest.raises(SchemaError, match="answered a cursor with the same cursor"):
+            next(iterator)
+    with pytest.raises(SchemaError):
+        collect(query.resume(iterator.checkpoint))
 
 
 def test_graphql_can_yield_edges():

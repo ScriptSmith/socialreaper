@@ -1166,7 +1166,7 @@ def test_graphql_starts_from_a_cursor_given_in_the_variables():
 
     client, transport = offline(page([3, 4], "c2"), page([5], None))
     variables = {"owner": "cli", "name": "cli", "cursor": "abc"}
-    query = client.graphql("query", variables, path="repository.discussions")
+    query = client.graphql("query($cursor: String) ...", variables, path="repository.discussions")
     assert [discussion["number"] for discussion in query.collect()] == [3, 4, 5]
     cursors = [request.json["variables"]["cursor"] for request in transport.requests]
     assert cursors == ["abc", "c2"]

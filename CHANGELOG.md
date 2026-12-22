@@ -43,6 +43,10 @@ is final. The old names are gone without aliases.
   cursor raises `SchemaError`. Both used to end the collection quietly. The
   items of the page come before the error, and a query that has reached its
   limit by then does not raise it.
+- A GraphQL query that has more than one page and does not use `$cursor` raises
+  `ConfigurationError` after the first. One that declares it and does not pass
+  it to the connection raises `SchemaError`. Both used to give the first page
+  twice and end as if they were complete.
 - An OpenAPI description that cannot be read raises `ConfigurationError` or
   `ResponseError`, and a web page sent in its place is no longer cached.
 - `client.stats.retries` counts requests sent again after a throttle.
