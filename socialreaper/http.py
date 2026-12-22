@@ -130,15 +130,28 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#\"']+@")
+_USERINFO = re.compile(r"(?i)([\"']?)\b([a-z][a-z0-9+.-]*://)([^\s/?#]+@)")
 
 
 def without_userinfo(text: str) -> str:
     """``text`` with the user name and password of each URL in it hidden.
 
-    ``https://user:password@host/`` becomes ``https://REDACTED@host/``.
+    ``https://user:password@host/`` becomes ``https://REDACTED@host/``. A
+    password can have a quote in it. Only a URL with a quote right before it
+    ends at the next one of that kind, unless a backslash comes before that
+    or a letter or digit after it.
     """
-    return _USERINFO.sub(r"\1REDACTED@", text)
+    return _USERINFO.sub(_hide_userinfo, text)
+
+
+def _hide_userinfo(match: re.Match[str]) -> str:
+    quote, scheme, rest = match.groups()
+    closing = re.search(rf"(?<!\\){quote}(?!\w)", rest) if quote else None
+    end = closing.start() if closing else len(rest)
+    userinfo, _, host = rest[:end].rpartition("@")
+    if not userinfo:
+        return match[0]
+    return f"{quote}{scheme}REDACTED@{host}{rest[end:]}"
 
 
 def without_secrets(text: str, secrets: Iterable[str]) -> str:

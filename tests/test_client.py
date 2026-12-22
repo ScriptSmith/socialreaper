@@ -56,6 +56,7 @@ from socialreaper.auth import (
     HeaderAuth,
     QueryAuth,
 )
+from socialreaper.http import without_userinfo
 from socialreaper.query import Page
 from socialreaper.ratelimit import RateLimit, RateLimiter
 from socialreaper.testing import MockTransport, instant, json_response
@@ -331,7 +332,8 @@ def test_a_credential_inside_a_url_is_hidden_from_errors_and_logs(caplog):
     assert "s3cret-token" not in caplog.text
 
 
-def test_a_password_in_a_url_is_hidden_from_errors_and_logs(caplog):
+@pytest.mark.parametrize("password", ["pa55word", "p'a55word", "p'a\"55word"])
+def test_a_password_in_a_url_is_hidden_from_errors_and_logs(caplog, password):
     caplog.set_level(logging.INFO, logger="httpx")
     caplog.set_level(logging.DEBUG, logger="socialreaper")
 
@@ -343,12 +345,12 @@ def test_a_password_in_a_url_is_hidden_from_errors_and_logs(caplog):
 
     client = Client(retry=Retry(attempts=0))
     with serve(Refuse) as (address, _), client, pytest.raises(BadRequestError) as caught:
-        client.fetch(address.replace("http://", "http://user:pa55word@") + "/x?q=1")
+        client.fetch(address.replace("http://", f"http://user:{password}@") + "/x?q=1")
     shown = address.replace("http://", "http://REDACTED@")
     assert str(caught.value).endswith(f"[GET {shown}/x?q=1]")
     loggers = {record.name for record in caplog.records if shown in record.getMessage()}
     assert loggers == {"socialreaper", "httpx"}
-    assert "pa55word" not in caplog.text
+    assert "55word" not in str(caught.value) + caplog.text
 
 
 def test_only_the_part_of_a_url_before_the_host_is_hidden_as_a_password():
@@ -357,6 +359,30 @@ def test_only_the_part_of_a_url_before_the_host_is_hidden_as_a_password():
         ("https://social.test/@user/1?by=a@b.test", "https://social.test/@user/1?by=a%40b.test"),
     ]:
         assert Request.get(url).describe() == f"GET {shown}"
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("https://us:pa'ss@host/x", "https://REDACTED@host/x"),
+        ("https://us:pa's\"s@host/x", "https://REDACTED@host/x"),
+        ("'https://us:pa'ss@host/x'", "'https://REDACTED@host/x'"),
+        (repr("https://us:pa's\"s@host/x"), "'https://REDACTED@host/x'"),
+        (json.dumps(["https://us:pa's\"s@host/x"]), '["https://REDACTED@host/x"]'),
+        (
+            "'https://a.test' or 'https://us:pw@b.test'",
+            "'https://a.test' or 'https://REDACTED@b.test'",
+        ),
+        ("'https://us:pw@a.test','me@b.test'", "'https://REDACTED@a.test','me@b.test'"),
+        ('{"url":"https://a.test","by":"me@b.test"}', '{"url":"https://a.test","by":"me@b.test"}'),
+        (
+            'GET https://a.test "HTTP/1.1 200 OK" me@b.test',
+            'GET https://a.test "HTTP/1.1 200 OK" me@b.test',
+        ),
+    ],
+)
+def test_a_password_can_have_a_quote_and_a_quoted_url_ends_at_its_own(text, shown):
+    assert without_userinfo(text) == shown
 
 
 def test_the_repr_of_a_request_hides_credentials_and_nothing_else():
