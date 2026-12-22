@@ -91,6 +91,10 @@ is final. The old names are gone without aliases.
   they did nothing. They also raise it when an item already has something else
   under the key, which they used to replace. On Tumblr, `post_id` is such a key
   for the notes of a post, since a reblog has a `post_id` of its own.
+- A step after `with_parent()`, such as `authors()` in
+  `posts().comments().with_parent("post").authors()`, raises
+  `ConfigurationError`. The key went on the comments, and the authors came back
+  without it.
 - `skip_errors()` and `--skip-errors` cover the account or other item that a query
   starts from, on every platform. A missing one gives no items and a warning. It
   used to do that on some platforms and raise `NotFoundError` on others, and on

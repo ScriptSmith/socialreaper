@@ -190,9 +190,10 @@ for comment in youtube.search("eclipse", limit=10).comments(limit=20).with_paren
     print(comment["video_id"], comment["id"])
 ```
 
-It goes after the step whose results should have the key. On a query whose
-items come from no other items, such as `youtube.search("eclipse")`, it raises
-{class}`~socialreaper.ConfigurationError`.
+It goes after the last step, whose results get the key. A further step after it
+raises {class}`~socialreaper.ConfigurationError`, because the results of that
+step would not have the key. So does `with_parent()` itself on a query whose
+items come from no other items, such as `youtube.search("eclipse")`.
 
 Choose a key that the items do not have yet. An item that already has
 something else under the key, such as its own id under `id`, stops the query

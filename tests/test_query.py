@@ -409,6 +409,33 @@ def test_with_parent_refuses_a_query_whose_items_have_no_parents():
     assert server.paths == []
 
 
+def test_with_parent_refuses_a_step_after_it(collect):
+    client, server, _ = toy()
+    comments = client.posts(limit=2).comments(limit=1).with_parent("of")
+    for query in (
+        comments,
+        comments.limit(3),
+        comments.where(bool).skip_errors(),
+        comments.resume(None),
+        comments.map(dict),
+    ):
+        with pytest.raises(ConfigurationError, match="goes after the last step"):
+            query._each(lambda comment: Fixed([{"id": "a reply"}]), Query)
+        with pytest.raises(ConfigurationError, match="goes after the last step"):
+            query._each(lambda comments: Fixed([{"id": "a reply"}]), Query, batch=2)
+        with pytest.raises(ConfigurationError, match="goes after the last step"):
+            query._look_up(lambda ids: Fixed([{"id": id} for id in ids]), Query, size=5)
+    assert server.paths == []
+    # It leaves the query it was called on as it was.
+    again = client.posts(limit=2).comments(limit=1)
+    again.with_parent("of")
+    replies = again._each(lambda comment: Fixed([{"id": "a reply"}]), Query)
+    assert collect(replies.with_parent("to")) == [
+        {"id": "a reply", "to": "p0c0"},
+        {"id": "a reply", "to": "p1c0"},
+    ]
+
+
 def test_with_parent_takes_one_list_with_parents_among_several(collect):
     client, _, _ = toy(ToyServer(posts=1, comments=1))
     comments = client.posts().comments()

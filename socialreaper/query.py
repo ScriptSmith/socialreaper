@@ -1534,6 +1534,8 @@ class Query(Generic[T]):
         self._known: Node[T] | None = None
         # What skip_errors() was given, for the steps that follow.
         self._skip: tuple[SkipRule, ...] = ()
+        # Whether with_parent() was called, so that no step may follow.
+        self._with_parent = False
         # The steps this query was built from, as the caller asked for them,
         # or None if it was built some other way.
         self._steps: tuple[_Step, ...] | None = None
@@ -1788,7 +1790,10 @@ class Query(Generic[T]):
 
         Applies to the last step of the chain, and only to results that are
         JSON objects. A result that already has the id under ``key`` stays as
-        it is.
+        it is. A further step raises
+        :class:`~socialreaper.ConfigurationError`, since its results would
+        not have the key. :meth:`where`, :meth:`limit`, :meth:`map` and the
+        like can follow.
 
         :raises ConfigurationError: If the query has no step that follows
             from another one, as in ``posts().with_parent()``: call it after
@@ -1830,7 +1835,9 @@ class Query(Generic[T]):
                 "with_parent() needs a step that follows from another one, such as the comments "
                 "on posts. The items of this query come from no other item."
             )
-        return self._copy(node)
+        query = self._copy(node)
+        query._with_parent = True
+        return query
 
     def where(self, keep: Callable[[T], bool]) -> Self:
         """Only the items that ``keep`` returns true for.
@@ -1902,6 +1909,7 @@ class Query(Generic[T]):
         query._steps = self._steps
         query._limits = self._limits
         query._skip = self._skip
+        query._with_parent = self._with_parent
         return query
 
     def select(self, /, *paths: str, **named: str | tuple[str | int, ...]) -> Query[Item]:
@@ -1996,10 +2004,7 @@ class Query(Generic[T]):
         """
         parent = self._known if self._known is not None else self._node
         rules = (*skip, *self._skip)
-        node = Nested(parent, child, batch=batch, skip=rules, key=self._key)
-        query = cls(self._client, node)
-        query._skip = self._skip
-        return query
+        return self._step(cls, Nested(parent, child, batch=batch, skip=rules, key=self._key))
 
     def _look_up(
         self,
@@ -2025,7 +2030,15 @@ class Query(Generic[T]):
         known = self._known if wants is None else None
         parent = known if known is not None else self._node
         rules = (*skip, *self._skip)
-        node = Lookup(parent, fetch, size, wants or self._key, has, rules)
+        return self._step(cls, Lookup(parent, fetch, size, wants or self._key, has, rules))
+
+    def _step(self, cls: type[Q], node: Node[Any]) -> Q:
+        """The query of a step from this one, whose items ``node`` gives."""
+        if self._with_parent:
+            raise ConfigurationError(
+                "with_parent() goes after the last step: the items of a step that follows it "
+                "would not have the key it adds"
+            )
         query = cls(self._client, node)
         query._skip = self._skip
         return query
