@@ -215,6 +215,11 @@ socialreaper github operations stargazers
 socialreaper github call issues/list-for-repo owner=python repo=cpython state=closed --total 200
 ```
 
+Each `name=value` is a parameter of the API. A word that starts with `-` is an
+option of the command, such as `--limit`, and one it does not have is refused:
+write `state=closed`, not `--state=closed`. Put `--` before a path that starts
+with `-`.
+
 `fetch` prints one response, or writes it to the file `-o` names, and takes
 `--pretty` and `--color` but none of the other output options. `paginate` and
 `call` follow pages and take all of them. `operations` takes none. See

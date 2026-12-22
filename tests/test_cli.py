@@ -1080,6 +1080,68 @@ def test_any_endpoint_commands_take_a_limit():
     assert "no --limit" in err
 
 
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        (("paginate", "posts", "--sort=top"), "paginate has no option --sort; write sort=top for"),
+        (("paginate", "posts", "--sort", "top"), "write sort=top for an API parameter"),
+        (("paginate", "--sort=top", "posts"), "paginate has no option --sort; write sort=top for"),
+        (("paginate", "posts", "--sort", "--limit", "1"), "write sort=VALUE for an API parameter"),
+        (("fetch", "posts", "--q=a b"), "fetch has no option --q; write 'q=a b' for an API"),
+        (("fetch", "posts", "--access_token=SECRET"), "write access_token=REDACTED for an API"),
+        (("call", "posts/list", "-x"), "call has no option -x; write name=value for an API"),
+        (("operations", "--limit", "2"), "operations has no option --limit; put -- before"),
+        (("operations", "--", "comments", "extra"), "operations has no place for 'extra'"),
+        (("fetch", "--limit", "2", "posts"), "fetch makes one request, so it has no --limit"),
+        (("paginate", "--limit", "2"), "paginate needs a path"),
+        (("paginate", "posts", "--limit"), "--limit needs a value"),
+        (("paginate", "posts", "--limit", "-o", "x.jsonl"), "--limit needs a value; write"),
+        (("paginate", "posts", "--"), "-- needs a value after it"),
+    ],
+)
+def test_any_endpoint_commands_refuse_options_they_do_not_have(argv, message):
+    status, out, err = run("toy", *argv)
+    assert (status, out) == (2, ""), argv
+    assert message in err
+    assert "SECRET" not in err
+    assert SERVERS[-1].paths == []
+
+
+def test_any_endpoint_commands_take_words_that_start_with_a_dash_after_a_double_dash(monkeypatch):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, _, err = run("toy", "paginate", "--", "-posts", "--", "-sort=top", "a=1")
+    assert status == 1
+    assert "[GET -posts?-sort=top&a=1]" in err
+    status, out, _ = run("toy", "operations", "--", "comments")
+    assert status == 0
+    assert out.startswith("posts/list-comments")
+
+
+@pytest.mark.parametrize(
+    ("command", "limit"),
+    [
+        (("paginate", "posts"), ("--limit", "2")),
+        (("paginate", "posts"), ("--limit=2",)),
+        (("call", "posts/list"), ("--limit", "2")),
+    ],
+)
+def test_an_option_can_come_before_the_path(command, limit):
+    name, target = command
+    status, out, err = run("toy", name, *limit, target)
+    assert status == 0, err
+    assert [item["id"] for item in lines(out)] == ["p0", "p1"]
+    # It is the same command to a checkpoint, wherever the option is.
+    checkpoint = ("-o", "p.jsonl", "--checkpoint", "state.json")
+    assert run("toy", name, *limit, target, *checkpoint)[0] == 0
+    status, _, err = run("toy", name, target, *limit, *checkpoint)
+    assert status == 0
+    assert "state.json records 2 items, which reaches --limit 2" in err
+    status, _, err = run("toy", name, "--limit", "3", target, *checkpoint)
+    assert status == 0, err
+    assert file_ids(Path("p.jsonl")) == ["p0", "p1", "p2"]
+
+
 def test_a_step_option_that_needs_a_number():
     status, _, err = run("toy", "posts", "--limit", "abc")
     assert status == 2

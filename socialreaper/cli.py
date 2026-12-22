@@ -1055,7 +1055,11 @@ def _make_client(
     return cls.from_env(env_file=env_file or words.settings.env_file, **arguments)
 
 
-def _pairs(words: _Words, cls: type[Client], command: str) -> dict[str, Any]:
+def _endpoint_words(
+    words: _Words, cls: type[Client], command: str
+) -> tuple[str | None, dict[str, Any]]:
+    """What follows fetch, paginate, call or operations: its target, if any, and the parameters."""
+    target: str | None = None
     params: dict[str, Any] = {}
     while words:
         if words.take_global({"--limit"}):
@@ -1063,19 +1067,48 @@ def _pairs(words: _Words, cls: type[Client], command: str) -> dict[str, Any]:
         word = words.take()
         if word in ("-h", "--help"):
             raise _Help((cls, command))
-        option, separator, inline = word.partition("=")
-        if option == "--limit":
+        if word == "--":
+            # The word after -- is a value, even if it starts with a dash.
+            if not words:
+                raise UsageError("-- needs a value after it")
+            word = words.take()
+        elif word.startswith("-") and len(word) > 1 and not _looks_negative(word):
+            option, separator, inline = word.partition("=")
+            if option != "--limit" or command == "operations":
+                raise _no_endpoint_option(command, word, words.peek())
             if command == "fetch":
                 raise UsageError("fetch makes one request, so it has no --limit")
-            text = inline if separator else words.value(option)
+            if not separator and words.peek() in ("-h", "--help"):
+                continue
+            text = inline if separator else words.value(option, {"--limit"})
             try:
                 words.settings.limit = int(text)
             except ValueError:
                 raise UsageError(f"--limit needs a number, not {text!r}") from None
             continue
-        name, value = _pair(word)
-        _collect(params, name, value)
-    return params
+        if target is None:
+            target = word
+        elif command == "operations":
+            raise UsageError(f"operations has no place for {word!r}; it takes one SEARCH")
+        else:
+            _collect(params, *_pair(word))
+    return target, params
+
+
+def _no_endpoint_option(command: str, word: str, following: str | None) -> UsageError:
+    """The error for a word that looks like an option that an endpoint command does not have."""
+    option, separator, value = word.partition("=")
+    if command == "operations":
+        hint = "put -- before a SEARCH that starts with -"
+    elif option.startswith("--"):
+        if not separator:
+            plain = following and not following.startswith("-") and "=" not in following
+            value = following if following and plain else "VALUE"
+        (given,) = _without_credentials([f"{option}={value}"])
+        hint = f"write {shlex.quote(given.lstrip('-'))} for an API parameter"
+    else:
+        hint = "write name=value for an API parameter; put -- before a path that starts with -"
+    return UsageError(f"{command} has no option {option}; {hint}")
 
 
 def _build(
@@ -1090,32 +1123,20 @@ def _build(
     first = words.peek()
     if first in ("fetch", "paginate", "call", "operations"):
         words.take()
-        words.skip_globals()
-        if words.peek() in ("-h", "--help"):
+        target, params = _endpoint_words(words, type(client), first)
+        if dry:
             raise _Help((type(client), first))
         if first == "operations":
-            search = words.take() if words else ""
-            words.skip_globals()
-            if dry or words.peek() in ("-h", "--help"):
-                raise _Help((type(client), first))
-            if words:
-                raise UsageError(
-                    f"operations has no place for {words.peek()!r}; it takes one SEARCH"
-                )
             _refuse_unused(first, words.settings)
 
             def list_operations() -> None:
-                found = client.operations(search)
+                found = client.operations(target or "")
                 rows = [(op.id, f"{op.method} {op.path}  {op.summary}") for op in found]
                 stdout.write("\n".join(_table(rows, indent="")) + "\n")
 
             return list_operations
-        if not words:
+        if target is None:
             raise UsageError(f"{first} needs {'an operation id' if first == 'call' else 'a path'}")
-        target = words.take()
-        params = _pairs(words, type(client), first)
-        if dry:
-            raise _Help((type(client), first))
         if first == "fetch":
             settings = words.settings
             _refuse_unused(first, settings)

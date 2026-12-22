@@ -92,6 +92,10 @@ is final. The old names are gone without aliases.
   be the word to search for or the next step. It used to be the step, on every
   item of the site. Write `search -- comments` or `search --query '' comments`.
   The same goes for the searches of Stack Exchange and YouTube.
+- `paginate`, `fetch`, `call` and `operations` refuse an option they do not
+  have. `paginate posts --state=closed` used to send the API a parameter called
+  `--state`. Their options can also come before the path, and `--` goes before a
+  path that starts with `-`.
 - An option that takes one value is refused when it is given twice.
 - An argument given both as a word and as an option is refused with a message
   that names the two. It used to be Python's own error.
