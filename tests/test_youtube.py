@@ -694,6 +694,35 @@ def test_a_list_without_items_is_empty():
         client.channel("@x").collect()
 
 
+def test_several_channels_are_asked_for_by_id_in_one_request_and_by_name_in_one_each():
+    ids = [f"UC{number:022}" for number in range(60)]
+    client, transport = offline(
+        json_response(listing(*reversed(ids[:50]))),
+        json_response(listing(*ids[51:])),
+        json_response(listing("UCb")),
+        json_response(listing()),
+        json_response(listing("UCc")),
+        json_response(listing("UCd")),
+    )
+    query = client.channels(
+        ["@b", *ids, "youtube.com/@Gone", f"https://www.youtube.com/channel/{ids[0]}"],
+        usernames="c, d,C",
+        parts="id",
+    )
+    assert [channel["id"] for channel in query] == [*ids[:50], *ids[51:], "UCb", "UCc", "UCd"]
+    selectors = [dict(request.params) for request in transport.requests]
+    assert {params.pop("part") for params in selectors} == {"id"}
+    # Without maxResults, five results a page is what the API documents.
+    assert selectors == [
+        {"id": ",".join(ids[:50]), "maxResults": "50"},
+        {"id": ",".join(ids[50:]), "maxResults": "50"},
+        {"forHandle": "@b"},
+        {"forHandle": "@Gone"},
+        {"forUsername": "c"},
+        {"forUsername": "d"},
+    ]
+
+
 def test_lookups_are_split_into_requests_of_50_and_keep_their_order():
     ids = [f"v{number}" for number in range(120)]
 

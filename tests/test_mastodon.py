@@ -392,6 +392,23 @@ def test_account_names(given, acct):
     assert transport.requests[0].params == {"acct": acct}
 
 
+def test_several_accounts_by_name_and_by_id():
+    numbers = [str(n) for n in range(50)]
+    client, transport = offline(
+        json_response({"id": "99", "acct": "ann"}),
+        json_response([{"id": n} for n in sorted(numbers[:40]) if n != "7"]),
+        json_response([{"id": n} for n in numbers[40:]]),
+        json_response([{"id": "s1"}]),
+    )
+    query = client.accounts("@ann", ids=[*numbers, 3])
+    found = [account["id"] for account in query]
+    assert found == ["99", *(n for n in sorted(numbers[:40]) if n != "7"), *numbers[40:]]
+    by_name, *by_id = transport.requests
+    assert by_name.url.endswith("/api/v1/accounts/lookup")
+    assert [request.url for request in by_id] == [f"{HOME}/api/v1/accounts"] * 2
+    assert [request.params["id[]"] for request in by_id] == [numbers[:40], numbers[40:]]
+
+
 def test_account_arguments():
     client, _ = offline()
     for arguments in ({}, {"account": "someone", "id": "1"}):

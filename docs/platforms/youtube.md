@@ -100,7 +100,7 @@ except QuotaExceededError as error:
 
 | Starting point | Returns |
 | --- | --- |
-| `channel(channel)`, `channel(username=...)` | channels |
+| `channel(channel)`, `channel(username=...)`, `channels(channels)`, `channels(usernames=...)` | channels |
 | `video(video)`, `videos(videos)`, `popular(region_code="US", category_id=None)` | videos |
 | `playlist(playlist)` | playlists |
 | `comment_thread(thread)` | comment threads |
@@ -127,6 +127,11 @@ One on another site raises `ConfigurationError`.
 `comment_thread()` skip the lookup request when only their edges are used
 (a channel's `videos()` and `uploads()` still ask for the one part that holds
 its uploads playlist id).
+
+`channels()` looks up 50 ids in one request, and handles and usernames in one
+each. The channels known by id come first, then those by handle, then those by
+username. Every request costs one quota unit, so ids are the cheaper way to name
+many channels.
 
 `channel(...).videos()` reads the channel's uploads playlist and then looks
 the videos up 50 at a time, so it returns full video resources. `uploads()`
@@ -195,7 +200,7 @@ the underlying API method can be passed by its own name, for example
   review. Their top-level comment has `moderationStatus: "heldForReview"`;
   comments that are published have no `moderationStatus` at all.
 - A channel, video or playlist that does not exist raises `NotFoundError` for
-  a single lookup and is left out of `videos([...])`.
+  a single lookup and is left out of `channels([...])` and `videos([...])`.
 - The uploads playlist may not reach back to a large channel's oldest
   videos: on 2026-12-17 the playlist of BBC News, a channel with 35,101
   videos, gave its size as 20,000 items. It was not paged through to see

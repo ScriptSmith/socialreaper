@@ -89,7 +89,7 @@ async for comment in hn.user("jl").submissions(limit=10).comments(limit=20):
 | `top()`, `new()`, `best()`, `ask()`, `show()`, `jobs()` | items |
 | `item(id)`, `items(ids)` | items |
 | `search(query, sort=, tags=, author=, story=, since=, until=, min_points=, min_comments=, numeric_filters=)` | items (search results) |
-| `user(name)` | users |
+| `user(name)`, `users(names)` | users |
 
 | From | Edges |
 | --- | --- |
@@ -98,8 +98,9 @@ async for comment in hn.user("jl").submissions(limit=10).comments(limit=20):
 
 The lists, `search()` and the edges other than `authors()` take `limit`. The
 lists, `items()`, `submissions()` and `comments()` cost one request per item,
-and stop making requests when the limit is reached. `items()` and the lists leave out ids
-that have no item. `item(id)` and `user(name)` raise `NotFoundError` for one
+and stop making requests when the limit is reached. `users()` costs one for each
+user. `items()` and the lists leave out ids that have no item, and `users()` names
+that have no user. `item(id)` and `user(name)` raise `NotFoundError` for one
 that does not exist; usernames are case-sensitive.
 
 An item and a user can also be given as an address on news.ycombinator.com, such

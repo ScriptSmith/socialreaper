@@ -187,6 +187,11 @@ twitch.top_games(limit=5).streams(limit=20).users()
   API takes several ids in one request. `wants` reads the id from the item
   and `has` from the object, where they are not the key and the `id`. An
   object without the id that `has` looks for comes again when a query resumes.
+- Give each kind of account that has a starting point for one a starting point for
+  several, which takes a list and leaves out those that are not found. Use `Lookup`
+  if the API takes several in one request, and `several(names, lookup)` from
+  `socialreaper/platforms/_several.py` if it takes one. Do not pass `known`, so that
+  the edges start from the accounts that were found.
 - For an edge that gives many items for each parent, but takes several
   parents in one request, use `self._each(child, QueryClass, batch=N)`.
 - When the caller already gives the id an edge needs, pass `known=Fixed([{"id":

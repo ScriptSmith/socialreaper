@@ -55,6 +55,7 @@ from ..util import (
     split_list,
     split_url,
 )
+from ._several import several
 
 __all__ = ["Tumblr"]
 
@@ -365,6 +366,13 @@ def _blog_name(blog: str) -> str:
     return text
 
 
+def _same_blog(identifier: str) -> str:
+    """The form in which two blog identifiers are compared."""
+    if identifier.startswith("t:"):
+        return identifier
+    return identifier.casefold().removesuffix(".tumblr.com")
+
+
 def _indexed(name: str, values: Any) -> dict[str, Any]:
     """Tumblr reads a list as ``name[0]=a&name[1]=b``, not as a repeated parameter."""
     items = split_list(values)
@@ -525,6 +533,12 @@ class Tumblr(Client):
             raise self._failure(response, NotFoundError, message="no such blog")
         return Page([blog])
 
+    def _blog(self, identifier: str, fields: list[str], params: Mapping[str, Any]) -> Node[Item]:
+        """A node for one blog's information."""
+        options = {"fields[blogs]": ",".join(fields) or None, **params}
+        request = Request("GET", f"blog/{_path(identifier)}/info", options)
+        return Skippable(Paged(request, self._blog_page))
+
     def _post_page(self, response: Response) -> Page[Item]:
         posts = self._page(response).items
         if not posts:
@@ -600,10 +614,23 @@ class Tumblr(Client):
         :raises NotFoundError: When iterated, if there is no such blog.
         """
         identifier = _blog_name(name)
-        options = {"fields[blogs]": ",".join(listify(fields)) or None, **params}
-        request = Request("GET", f"blog/{_path(identifier)}/info", options)
-        node = Skippable(Paged(request, self._blog_page))
+        node = self._blog(identifier, listify(fields), params)
         return Blogs(self, node, known=Fixed([{"name": identifier}]))
+
+    def blogs(self, names: Many, /, *, fields: Many = None, **params: Any) -> Blogs:
+        """Several blogs' information, one request each. Unknown ones are left out.
+
+        :param names: Names, hostnames, UUIDs or URLs of blogs, as for :meth:`blog`.
+        :param fields: Only these fields of each blog, for smaller responses. The
+            blog's ``name``, which the steps that follow need, always comes too.
+        """
+        wanted = listify(fields)
+        if wanted and "name" not in ",".join(wanted).split(","):
+            wanted = ["name", *wanted]
+        found = map(_blog_name, split_list(names))
+        return Blogs(
+            self, several(found, lambda name: self._blog(name, wanted, params), same=_same_blog)
+        )
 
     def post(
         self,

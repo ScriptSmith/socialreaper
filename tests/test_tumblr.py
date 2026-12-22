@@ -974,3 +974,26 @@ def test_query_types():
     assert isinstance(client.post("staff", 1), Posts)
     assert isinstance(client.tagged("gif"), Posts)
     assert isinstance(client.tagged("gif").notes(), Query)
+
+
+@pytest.mark.parametrize(
+    ("fields", "sent"),
+    [
+        (None, None),
+        ("title", "name,title"),
+        (["title", "name"], "title,name"),
+        ("url,name", "url,name"),
+    ],
+)
+def test_several_blogs_always_have_the_name_that_their_steps_need(fields, sent):
+    blog = json_response({"meta": {"status": 200}, "response": {"blog": {"name": "a"}}})
+    client, transport, _ = offline(blog, blog)
+    client.blogs("a,b", fields=fields).collect()
+    assert [request.params.get("fields[blogs]") for request in transport.requests] == [sent] * 2
+
+
+def test_blogs_with_a_uuid_are_told_apart_by_case():
+    blog = json_response({"meta": {"status": 200}, "response": {"blog": {"name": "a"}}})
+    client, transport, _ = offline(blog, blog)
+    client.blogs(["t:abC", "t:abc", "t:abC"]).collect()
+    assert len(transport.requests) == 2

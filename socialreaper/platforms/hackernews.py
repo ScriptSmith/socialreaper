@@ -53,6 +53,7 @@ from ..util import (
     split_list,
     unique,
 )
+from ._several import several
 
 if TYPE_CHECKING:
     from ..query import Flow, State
@@ -487,6 +488,10 @@ class HackerNews(Client):
 
         return Skippable(Paged(Request("GET", path, params), parse))
 
+    def _user(self, name: str, params: Mapping[str, Any]) -> Node[Item]:
+        """A node for one user's profile."""
+        return self._one(f"user/{segment(name)}.json", "user", params)
+
     def _items(self, ids: Node[Any], limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """The items whose ids ``ids`` yields, one request each. Missing ones are left out."""
         node: Node[Item] = Nested(ids, lambda id: self._found(f"item/{segment(id)}.json", params))
@@ -579,7 +584,15 @@ class HackerNews(Client):
             lower case count.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        return Users(self, self._one(f"user/{segment(_username(name))}.json", "user", params))
+        return Users(self, self._user(_username(name), params))
+
+    def users(self, names: str | Iterable[str], /, **params: Any) -> Users:
+        """Several users' profiles, one request each. Unknown ones are left out.
+
+        :param names: Usernames or addresses, as for :meth:`user`.
+        """
+        found = map(_username, split_list(names))
+        return Users(self, several(found, lambda name: self._user(name, params), same=str))
 
     def search(
         self,

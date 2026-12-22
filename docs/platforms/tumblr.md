@@ -84,7 +84,7 @@ async for post in tumblr.tagged("landscape photography", limit=200):
 
 | Starting point | Returns |
 | --- | --- |
-| `blog(name, fields=None)` | blogs |
+| `blog(name, fields=None)`, `blogs(names, fields=None)` | blogs |
 | `post(blog, id)` | posts |
 | `tagged(tag, until=None)` | posts |
 
@@ -97,6 +97,8 @@ A blog can be given as its name (`staff`), its hostname (`staff.tumblr.com`
 or a custom domain), its `t:...` UUID from a `uuid` field, or its URL.
 `blog(...)` and `post(...)` skip their own request when only their edges are
 used: `tumblr.blog("staff").posts()` asks for the posts and nothing else.
+`blogs(...)` asks for each blog first, one request each, and leaves out those that
+do not exist.
 
 `posts()`, `post()`, `likes()` and `tagged()` return posts in the Neue Post
 Format unless `npf=False` is passed. In that format every post has `type:

@@ -72,6 +72,37 @@ twitch.streams(language="en,de")
 The names of games and categories cannot, since some have a comma of their own,
 such as "Warhammer 40,000".
 
+## Several accounts
+
+Next to the starting point for one account, every platform but Pinterest has one
+for several: `channels()` on YouTube and Kick, `users()` on GitHub, Hacker News,
+Stack Exchange, Twitch and X, `profiles()` on Bluesky and Threads, `accounts()` on
+Mastodon, `blogs()` on Tumblr and `pages()` on Facebook. GitHub also has `orgs()`
+and `repos()`. They return the same kind of query, so the same steps follow. This
+puts the latest 50 videos of three channels in one CSV file:
+
+```python
+from socialreaper.tools import write_csv
+
+videos = youtube.channels(["@BBCNews", "@NASA", "@veritasium"]).videos(limit=50)
+columns = ["snippet.channelTitle", "snippet.title", "statistics.viewCount"]
+write_csv(videos, "videos.csv", fields=columns)
+```
+
+The limit of a step counts for each account, and a name that is given twice counts
+once. Where items do not say whose they are, `with_parent()` adds it (see
+[](#keeping-track-of-parents)).
+
+An account that does not exist is left out. Other errors stop the query as they do
+for one account, also in the middle of the list, and
+[resuming](resuming.md) continues at that account.
+
+Some platforms look up many accounts in one request. The others, which are
+Facebook, GitHub, Hacker News, Threads, Tumblr and in part Mastodon and YouTube,
+take a request for each account before those of the steps that follow. There a
+warning in the log says which account was left out, and
+{meth}`~socialreaper.Query.raise_errors` makes it an error.
+
 ## Date ranges
 
 Steps that can be narrowed to a stretch of time take `since`, `until` or

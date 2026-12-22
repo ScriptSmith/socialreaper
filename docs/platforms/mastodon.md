@@ -115,6 +115,7 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 | Starting point | Returns |
 | --- | --- |
 | `account(name)`, `account(id=...)` | accounts (one) |
+| `accounts(names)`, `accounts(ids=...)` | accounts |
 | `search_accounts(query, resolve=False)`, `directory(local=False, sort="active")` | accounts |
 | `status(id_or_url)` | statuses (one) |
 | `hashtag(tag, local=, remote=, only_media=, any=, all=, none=)` | statuses |
@@ -134,6 +135,9 @@ An account name is `user` for an account of the instance and `user@host` for
 one on another server. A leading `@` and the address of a profile page work
 too. Ids belong to the instance: the same account or status has a different
 id on every server, so an id from one instance means nothing to another.
+`accounts()` leaves out those that the instance does not know. It takes a request
+for each name and one for every 40 ids. Looking up ids that way needs Mastodon 4.3
+or newer.
 `account(id=...)` skips the lookup request when only its edges are used.
 `status(...)` does not, because an id can be that of a boost.
 

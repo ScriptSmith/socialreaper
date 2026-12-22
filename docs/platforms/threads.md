@@ -129,7 +129,7 @@ for metric in threads.post("17890000000000001").insights():
 | `me()` | users (the token owner) |
 | `post(id)` | posts |
 | `search(query, type="top", mode="keyword", media_type=, author=, since=, until=)` | posts |
-| `profile(username)` | profiles |
+| `profile(username)`, `profiles(usernames)` | profiles |
 | `oembed(url, max_width=, theme=)` | one embed object |
 
 | From | Edges |
@@ -145,6 +145,10 @@ A profile is named by its username, with or without the `@`, or by its address,
 used, and so does `post(id)`. For that reason `with_parent()` on an edge of
 `me()` adds `"me"`, not the user's numeric id, which the API sends only when
 the user is looked up: `threads.me().one()["id"]`.
+
+`profiles(usernames)` looks up every profile first, one request each, and leaves
+out those that are not found. These requests count towards the 1,000 lookups a
+day, as those of `posts()` do.
 
 The API returns only `id` unless fields are asked for, so each method asks
 for a default set: `POST_FIELDS` for lists of posts, `POST_OR_REPLY_FIELDS`

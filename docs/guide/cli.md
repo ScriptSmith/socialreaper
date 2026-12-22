@@ -301,7 +301,9 @@ done
 - A step that takes several values, such as ids, takes every word up to the
   next step, and its help shows it as `IDS ...`:
   `socialreaper hackernews items 8863 121003 comments` gives the comments on
-  two items. Any other step refuses a word too many.
+  two items, and
+  `socialreaper github repos python/cpython pallets/flask commits --limit 5` five
+  commits of each repository. Any other step refuses a word too many.
 - A positional value that starts with `-` goes after `--`, which makes the
   next word a value whatever it looks like:
   `socialreaper youtube video -- -kJQP7kiw5Fk comments`.

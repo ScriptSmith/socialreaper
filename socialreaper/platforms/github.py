@@ -62,8 +62,10 @@ from ..util import (
     rfc3339,
     segment,
     segments,
+    split_list,
     split_url,
 )
+from ._several import several
 
 __all__ = ["GitHub"]
 
@@ -976,6 +978,14 @@ class GitHub(Client):
         node = self._one(f"users/{segment(login)}", params)
         return Users(self, node, known=Fixed([{"login": login}]))
 
+    def users(self, logins: Many, /, **params: Any) -> Users:
+        """Several accounts by login name, one request each. Unknown ones are left out.
+
+        :param logins: Login names or addresses, as for :meth:`user`.
+        """
+        names = map(self._login, split_list(logins))
+        return Users(self, several(names, lambda name: self._one(f"users/{segment(name)}", params)))
+
     def org(self, login: str, /, **params: Any) -> Orgs:
         """One organisation by login name.
 
@@ -986,6 +996,14 @@ class GitHub(Client):
         login = self._login(login)
         node = self._one(f"orgs/{segment(login)}", params)
         return Orgs(self, node, known=Fixed([{"login": login}]))
+
+    def orgs(self, logins: Many, /, **params: Any) -> Orgs:
+        """Several organisations by login name, one request each. Unknown ones are left out.
+
+        :param logins: Login names or addresses, as for :meth:`org`.
+        """
+        names = map(self._login, split_list(logins))
+        return Orgs(self, several(names, lambda name: self._one(f"orgs/{segment(name)}", params)))
 
     def repo(self, full_name: str, /, **params: Any) -> Repos:
         """One repository, by its full name or its address.
@@ -998,6 +1016,16 @@ class GitHub(Client):
         full_name = self._full_name(full_name)
         node = self._one(f"repos/{segments(full_name)}", params)
         return Repos(self, node, known=Fixed([{"full_name": full_name}]))
+
+    def repos(self, full_names: Many, /, **params: Any) -> Repos:
+        """Several repositories, one request each. Missing and private ones are left out.
+
+        :param full_names: Full names or addresses, as for :meth:`repo`.
+        """
+        names = map(self._full_name, split_list(full_names))
+        return Repos(
+            self, several(names, lambda name: self._one(f"repos/{segments(name)}", params))
+        )
 
     def events(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
         """Recent public activity across GitHub, newest first.

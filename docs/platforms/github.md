@@ -116,9 +116,9 @@ comments = github.call("pulls/list-review-comments-for-repo", owner="cli", repo=
 
 | Starting point | Returns |
 | --- | --- |
-| `user(login)`, `search_users(query, sort=, order=)` | users |
-| `org(login)` | organisations |
-| `repo("owner/name")`, `search_repos(query, sort=, order=)` | repositories |
+| `user(login)`, `users(logins)`, `search_users(query, sort=, order=)` | users |
+| `org(login)`, `orgs(logins)` | organisations |
+| `repo("owner/name")`, `repos(names)`, `search_repos(query, sort=, order=)` | repositories |
 | `search_issues(query, sort=, order=)` | issues and pull requests |
 | `search_commits(query, sort=, order=)` | commits |
 | `search_code(query)` (token) | files |
@@ -140,7 +140,9 @@ refused. A client for a GitHub Enterprise Server, or for a company's
 github.com.
 
 `user()`, `org()` and `repo()` do not look their item up when only an edge is
-used: `github.repo("cli/cli").releases()` is one request.
+used: `github.repo("cli/cli").releases()` is one request. `users()`, `orgs()` and
+`repos()` do, one request for each, and leave out those that do not exist:
+`github.repos(["cli/cli", "pallets/flask"]).releases()` is four requests.
 
 `repos()`, `starred()`, `issues()`, `pulls()` and `issue_comments()` take
 `sort` and `order`, as the searches do. For these lists the API's own name for

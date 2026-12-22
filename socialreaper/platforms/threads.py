@@ -55,8 +55,20 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, When, address, compact, filled, handle, listify, own_words, split_url
+from ..util import (
+    Order,
+    When,
+    address,
+    compact,
+    filled,
+    handle,
+    listify,
+    own_words,
+    split_list,
+    split_url,
+)
 from ._graph import graph_time, without_tokens
+from ._several import several
 
 __all__ = ["Threads"]
 
@@ -604,6 +616,18 @@ class Threads(Client):
         query = {"fields": _fields(fields, default), "limit": self._page_size(limit, PAGE)}
         return Limited(Paged(Request("GET", path, {**query, **params}), self._page), limit)
 
+    def _profile(self, name: str, params: Mapping[str, Any]) -> Node[Item]:
+        """A node for one public profile."""
+
+        def parse(response: Response) -> Page[Item]:
+            body = response.json()
+            if not isinstance(body, dict) or not body:
+                raise self._failure(response, NotFoundError, message="no such profile")
+            return Page([body])
+
+        request = Request("GET", "profile_lookup", {"username": name, **params})
+        return Skippable(Paged(request, parse))
+
     # -- starting points -----------------------------------------------------
 
     def me(self, *, fields: Fields = None, **params: Any) -> Users:
@@ -704,15 +728,18 @@ class Threads(Client):
         :raises NotFoundError: When iterated, if the API returns no profile.
         """
         name = _username(username)
+        return Profiles(self, self._profile(name, params), known=Fixed([{"username": name}]))
 
-        def parse(response: Response) -> Page[Item]:
-            body = response.json()
-            if not isinstance(body, dict) or not body:
-                raise self._failure(response, NotFoundError, message="no such profile")
-            return Page([body])
+    def profiles(self, usernames: str | Iterable[str], /, **params: Any) -> Profiles:
+        """Several public profiles, one request each. Those not found are left out.
 
-        request = Request("GET", "profile_lookup", {"username": name, **params})
-        return Profiles(self, Skippable(Paged(request, parse)), known=Fixed([{"username": name}]))
+        Each one takes a lookup, and so does each page of their ``.posts()``.
+        :meth:`profile` has the permission this needs and the limit on lookups.
+
+        :param usernames: Usernames or addresses, as for :meth:`profile`.
+        """
+        names = map(_username, split_list(usernames))
+        return Profiles(self, several(names, lambda name: self._profile(name, params)))
 
     def oembed(
         self,

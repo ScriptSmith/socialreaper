@@ -64,8 +64,9 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import When, filled, listify, own_words, segment, segments, takes_dates
+from ..util import When, filled, listify, own_words, segment, segments, split_list, takes_dates
 from ._graph import SECRETS, graph_time, without_tokens
+from ._several import several
 
 __all__ = ["Facebook"]
 
@@ -599,6 +600,14 @@ def _insights_of(
     )
 
 
+def _id(value: Any) -> str:
+    """An id or a username, which is what the Graph API has in the path."""
+    id = str(filled(value)).strip("/")
+    if "://" in id:
+        raise ConfigurationError("give an id or a username, not a URL")
+    return id
+
+
 def _fields(fields: Fields) -> str | None:
     return ",".join(str(field) for field in listify(fields)) or None
 
@@ -843,11 +852,13 @@ class Facebook(Client):
 
     def _one(self, id: str, cls: type[Q], fields: Fields, params: dict[str, Any]) -> Q:
         """A query for one object. Its edges go straight to their own requests."""
-        id = str(filled(id)).strip("/")
-        if "://" in id:
-            raise ConfigurationError("give an id or a username, not a URL")
+        id = _id(id)
+        return cls(self, self._object(id, fields, params), known=Fixed([{"id": id}]))
+
+    def _object(self, id: str, fields: Fields, params: dict[str, Any]) -> Node[Item]:
+        """A node for one object."""
         request = Request("GET", segment(id), {"fields": _fields(fields), **params})
-        return cls(self, Skippable(Paged(request, self._page)), known=Fixed([{"id": id}]))
+        return Skippable(Paged(request, self._page))
 
     # -- starting points -----------------------------------------------------
 
@@ -870,6 +881,17 @@ class Facebook(Client):
         :raises NotFoundError: When iterated, if no Page has that id or username.
         """
         return self._one(id, Pages, fields, params)
+
+    def pages(self, ids: str | Iterable[str], /, *, fields: Fields = None, **params: Any) -> Pages:
+        """Several Pages, by id or by username, one request each. Unknown ones are left out.
+
+        :param ids: Numeric ids or usernames.
+        :param fields: Fields to return for each Page. See :meth:`page`.
+        :raises ForbiddenError: When iterated, at the first Page that the token
+            may not read. :meth:`~socialreaper.Query.skip_errors` leaves it out.
+        """
+        names = map(_id, split_list(ids))
+        return Pages(self, several(names, lambda id: self._object(id, fields, params)))
 
     def post(self, id: str, /, *, fields: Fields = None, **params: Any) -> Posts:
         """One post by id.

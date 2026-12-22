@@ -48,6 +48,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import (
     DONE,
+    Concat,
     Emit,
     Fixed,
     Flow,
@@ -78,6 +79,7 @@ from ..util import (
     split_list,
     unique,
 )
+from ._several import several
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
@@ -732,10 +734,13 @@ class YouTube(Client):
 
     def _videos(self, parts: Many, params: dict[str, Any]) -> Callable[[list[str]], Node[Item]]:
         """What makes the node for up to 50 videos by id, in one request, in the order asked for."""
-        options = {"part": _parts(parts, VIDEO_PARTS), **params}
+        return self._by_id("videos", {"part": _parts(parts, VIDEO_PARTS), **params})
+
+    def _by_id(self, path: str, options: dict[str, Any]) -> Callable[[list[str]], Node[Item]]:
+        """What makes the node for some resources by id, in one request, in the order asked for."""
 
         def fetch(ids: list[str]) -> Node[Item]:
-            request = Request("GET", "videos", {**options, "id": ",".join(ids)})
+            request = Request("GET", path, {**options, "id": ",".join(ids)})
             return Paged(request, self._in_order(ids))
 
         return fetch
@@ -788,6 +793,41 @@ class YouTube(Client):
         node = self._one("channels", "channel", {"part": part, **selector, **params})
         known = Fixed([{"id": selector["id"]}]) if "id" in selector else None
         return Channels(self, node, known=known)
+
+    def channels(
+        self,
+        channels: Many = None,
+        *,
+        usernames: Many = None,
+        parts: Many = None,
+        **params: Any,
+    ) -> Channels:
+        """Several channels, by id, by handle or by legacy username. Unknown ones are left out.
+
+        Ids are looked up 50 per request and come first. Handles take a request
+        each, and so do usernames, which come last.
+
+        :param channels: Ids, handles or URLs of channels, as for :meth:`channel`.
+        :param usernames: Legacy usernames.
+        :param parts: The parts of each channel to ask for. See :meth:`channel`.
+        """
+        options = {"part": _parts(parts, CHANNEL_PARTS), **params}
+        named: dict[str, list[str]] = {"id": [], "forHandle": [], "forUsername": []}
+        for channel in split_list(channels):
+            for selector, name in _channel_selector(channel).items():
+                named[selector].append(name)
+        named["forUsername"] += split_list(usernames)
+
+        def by_name(selector: str) -> Node[Item]:
+            return several(
+                named[selector],
+                lambda name: self._one("channels", "channel", {**options, selector: name}),
+            )
+
+        # Without maxResults the API documents five results a page.
+        ids = self._by_id("channels", {"maxResults": BATCH, **options})
+        lookup = Lookup(Fixed(unique(named["id"])), ids, BATCH)
+        return Channels(self, Concat([lookup, by_name("forHandle"), by_name("forUsername")]))
 
     def video(self, video: str, /, *, parts: Many = None, **params: Any) -> Videos:
         """One video, by id or by URL.

@@ -44,9 +44,11 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Concat,
     Fixed,
     Item,
     Limited,
+    Lookup,
     Node,
     Page,
     Paged,
@@ -63,7 +65,9 @@ from ..util import (
     segment,
     split_list,
     split_url,
+    unique,
 )
+from ._several import several
 
 __all__ = ["Mastodon"]
 
@@ -73,6 +77,8 @@ Many = str | Iterable[str] | None
 STATUSES = 40
 #: Most accounts in one response.
 ACCOUNTS = 80
+#: Most ids of accounts that one lookup takes.
+ACCOUNT_BATCH = 40
 #: Most trending hashtags or links in one response.
 TRENDS = 20
 #: Most search results of one kind in one response.
@@ -570,6 +576,10 @@ class Mastodon(Client):
         )
         return Skippable(Paged(request, parse))
 
+    def _account(self, acct: str, params: dict[str, Any]) -> Node[Item]:
+        """A node for one account by name."""
+        return self._one("api/v1/accounts/lookup", {"acct": acct, **params})
+
     def _acct(self, account: str) -> str:
         """The ``acct`` to look up for a name, an address or a profile URL."""
         text = handle(account)
@@ -615,7 +625,27 @@ class Mastodon(Client):
             node = self._one(f"api/v1/accounts/{segment(id)}", params)
             return Accounts(self, node, known=Fixed([{"id": str(id)}]))
         acct = self._acct(str(account))
-        return Accounts(self, self._one("api/v1/accounts/lookup", {"acct": acct, **params}))
+        return Accounts(self, self._account(acct, params))
+
+    def accounts(self, accounts: Many = None, *, ids: Many = None, **params: Any) -> Accounts:
+        """Several accounts, by name or by id. Unknown ones are left out.
+
+        Names take a request each. Ids are looked up 40 at a time, come after
+        the names in the instance's own order, and need Mastodon 4.3 or newer.
+
+        :param accounts: Names or addresses, as for :meth:`account`.
+        :param ids: Ids of accounts on this instance.
+        """
+
+        def fetch(part: list[str]) -> Node[Item]:
+            return Paged(Request("GET", "api/v1/accounts", {"id[]": part, **params}), self._page)
+
+        names = map(self._acct, split_list(accounts))
+        nodes = [
+            several(names, lambda name: self._account(name, params)),
+            Lookup(Fixed(unique(map(str, split_list(ids)))), fetch, ACCOUNT_BATCH),
+        ]
+        return Accounts(self, Concat(nodes))
 
     def status(self, status: str, /, **params: Any) -> Statuses:
         """One status, by id or by the address of its page.

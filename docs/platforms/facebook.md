@@ -186,7 +186,7 @@ async for attachment in facebook.page("1234567890").posts(limit=20).edge("attach
 
 | Starting point | Returns |
 | --- | --- |
-| `page(id)`, `my_pages()`, `search_pages(query)` | Pages |
+| `page(id)`, `pages(ids)`, `my_pages()`, `search_pages(query)` | Pages |
 | `post(id)` | posts |
 | `comment(id)` | comments |
 | `photo(id)`, `video(id)`, `album(id)` | photos, videos, albums |
@@ -208,6 +208,10 @@ it when only its edges are used: `facebook.page(id).posts()` is one request.
 For that reason `with_parent()` on such an edge adds the id or username as it
 was given, and `"me"` on an edge of `me()`. Name a Page by its numeric id to
 have ids there.
+
+`pages()` fetches every Page first, one request each, and leaves out those that do
+not exist. One that the token may not read stops the query with `ForbiddenError`,
+unless `skip_errors()` is there to leave it out too.
 
 The methods take `fields`, a list of the fields to return (`insights()` takes
 metric names instead). Without it the API returns a few defaults, such as `id`, `created_time` and `message` for a
