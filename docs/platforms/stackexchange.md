@@ -200,6 +200,12 @@ with `"unsafe": "true"` returns it raw.
 - A deleted user's posts keep an `owner` with `user_type` set to
   `does_not_exist` and no `user_id`.
 
+## Checked against the live API
+
+On 17 December 2026 the module was run against the live API. That covers
+questions by tag, search and id, answers and comments, users and what follows
+from them, tags, sites, `similar()`, and resuming.
+
 ## Reference
 
 ```{eval-rst}

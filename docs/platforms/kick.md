@@ -172,6 +172,13 @@ through it use Kick's default page size.
   Kick answers an app token with 401 on the endpoints that need a user token
   (KICKs, channel rewards, ads); the client raises `ForbiddenError` for those.
 
+## Checked against the live API
+
+On 17 December 2026 the module was run against the live API with an app's id
+and secret. That covers channels and users by name and id, categories,
+livestreams and what follows from them, the statistics, and the answers for a
+channel, a user and a category that do not exist.
+
 ## Reference
 
 ```{eval-rst}

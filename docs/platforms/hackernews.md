@@ -199,6 +199,13 @@ period after another with `since` and `until`.
   and `submitted`.
 - Only users who have posted something have a profile.
 
+## Checked against the live API
+
+On 17 December 2026 the module was run against the official API and Algolia's
+search API. That covers the story lists, items and users that exist and that do
+not, deleted items, comments and whole threads, searches by relevance and by
+date, `fetch()`, `paginate()` and resuming.
+
 ## Reference
 
 ```{eval-rst}

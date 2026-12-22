@@ -243,6 +243,13 @@ second set of names. Everything read this way is billed in the same way.
   around every group. A query may be 512 characters long, or 1,024 for the
   full archive.
 
+## Checked against the live API
+
+On 17 December 2026 lookups of users and posts, a user's posts, the search of
+the last 7 days, and resuming were run against the live API with a bearer
+token. The search of every post since 2006 (`archive=True`) was not run, since
+X bills each post it returns. Its test follows X's documentation.
+
 ## Reference
 
 ```{eval-rst}

@@ -221,6 +221,16 @@ session goes to `service`.
   If that happens to the account the credentials belong to, its requests
   raise `AuthenticationError` instead, which `skip_errors()` never skips.
 
+## Checked against the live API
+
+On 17 December 2026 the module was run against Bluesky's public API. That
+covers profiles, their posts, followers and follows, a post with its replies,
+likes and thread, feeds, lists, searches, `call` and `paginate`, resuming, and
+the answers for things that do not exist. A search was also followed past its
+first page with a session. For `timeline()` and an account's own `likes()` the
+tests use responses put together by hand, since a recording would hold
+somebody's private feed.
+
 ## Reference
 
 ```{eval-rst}

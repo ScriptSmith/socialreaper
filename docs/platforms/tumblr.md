@@ -191,6 +191,14 @@ that Tumblr features. 2.0 uses `featured_timestamp` where a post has one.
   client sends `socialreaper/<version>`; pass `user_agent=` to name your own
   application.
 
+## Checked against the live API
+
+On 17 December 2026 the module was run against the live API with an API key.
+That covers blogs by name, hostname and UUID, posts by type, tag, date and
+format, notes, `tagged()`, and the answers for a blog and a post that do not
+exist. None of the blogs that were asked shares its likes, so the test of
+`likes()` uses made-up posts.
+
 ## Reference
 
 ```{eval-rst}
