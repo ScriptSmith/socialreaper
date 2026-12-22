@@ -964,6 +964,24 @@ def test_a_query_continues_with_a_renewed_credential(tmp_path, collect):
         assert (request.params["access_token"], request.headers["X-Api-Key"]) == ("B2", "B2")
 
 
+class Keyed(Searchable):
+    """A client with a step whose own arguments have the names of credentials."""
+
+    def feed(self, *, api_key: str = "", secret: bool = False, limit: int | None = None) -> Posts:
+        request = Request.get("posts", api_key=api_key, secret=secret)
+        return Posts(self, Limited(Paged(request, self._page), limit))
+
+
+def test_a_steps_own_argument_can_be_a_credential():
+    client = Keyed()
+    assert_told_apart(
+        [client.feed(api_key="A1").comments(), client.feed(api_key="B2").comments()],
+        [client.feed().comments(), client.feed(api_key="A1", limit=3).comments()],
+    )
+    # A yes-or-no argument is none, even with the name of one.
+    assert_told_apart([client.feed(secret=True)], [client.feed(secret=False)])
+
+
 def by_hand(client: Toy, value: str) -> Query[Item]:
     return Query(client, Paged(Request.get("posts", key=value), client._page))
 
@@ -977,6 +995,7 @@ def by_hand(client: Toy, value: str) -> Query[Item]:
         ("token", lambda client, value: client.call("posts/list", token=value)),
         ("token", lambda client, value: client.search("cats", token=value)),
         ("token", lambda client, value: client.search("cats", token=value).comments().limit(9)),
+        ("api_key", lambda client, value: client.feed(api_key=value)),
         ("key", by_hand),
     ],
 )
@@ -986,7 +1005,7 @@ def test_a_value_that_was_hidden_and_has_changed_is_named(tmp_path, caplog, name
     spec = {"openapi": "3.0.0", "paths": {"/posts": {"get": operation}}}
 
     def run(value: str, count: int) -> None:
-        client = Searchable(transport=MockTransport(ToyServer(posts=5, page_size=2)), spec=spec)
+        client = Keyed(transport=MockTransport(ToyServer(posts=5, page_size=2)), spec=spec)
         instant(client)
         iterator = iter(ask(client, value).resumable(progress, every=0))
         for _ in range(count):

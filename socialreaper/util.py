@@ -271,8 +271,8 @@ def _given(
     """The arguments of a method call, without ``self`` or defaults it did not give.
 
     First those with names, and then those that can only be given by position,
-    without the names that the method has for them. Extra keywords are parameters
-    of the API, so a credential among them is hidden.
+    without the names that the method has for them. A credential is hidden,
+    going by the name of its argument or extra keyword.
     """
     named: dict[str, Any] = {}
     positional: list[Any] = []
@@ -282,14 +282,14 @@ def _given(
             continue
         kind = signature.parameters[name].kind
         if kind is inspect.Parameter.VAR_KEYWORD:
-            named.update(redact_params(value))
+            named.update(value)
         elif kind is inspect.Parameter.VAR_POSITIONAL:
             positional.extend(value)
         elif kind is inspect.Parameter.POSITIONAL_ONLY:
             positional.append(value)
         else:
             named[name] = value
-    return named, positional
+    return redact_params(named), positional
 
 
 # The words of the platforms' APIs and methods for the two ends of a date

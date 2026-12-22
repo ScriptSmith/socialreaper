@@ -104,13 +104,14 @@ numbers given as limits can change between runs, and so can the client's
 
 The value of a credential can change too, so a collection continues after you
 have renewed a token that you give in `params=`, in `headers=`, in a URL or as
-an extra keyword. Credentials are told by their names, such as `access_token`,
-`token` or `key`. Not every parameter with such a name is a credential: the
-`key` of GitHub's cache list is the start of a cache's name. Two queries that
-differ only in the value of such a parameter count as the same one, so give each
-its own file. When the value has changed since the last run, a warning in the
-`socialreaper` log names the parameter, and the query continues. To tell a
-change, the file keeps two hex digits of the value's hash, never the value.
+an argument of a step. Credentials are told by their names, such as
+`access_token`, `token` or `key`. Not every parameter with such a name is a
+credential: the `key` of GitHub's cache list is the start of a cache's name. Two
+queries that differ only in the value of such a parameter count as the same one,
+so give each its own file. When the value has changed since the last run, a
+warning in the `socialreaper` log names the parameter, and the query continues.
+To tell a change, the file keeps two hex digits of the value's hash, never the
+value.
 
 A limit counts items over all the runs together. A query that stopped at its
 limit collects nothing more with the same limit, and a higher one continues

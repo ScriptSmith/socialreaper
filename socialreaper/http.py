@@ -111,9 +111,14 @@ class Hidden(str):
 
 
 def redact_params(params: Mapping[str, Any]) -> dict[str, Any]:
-    """``params`` with the values of credentials hidden, going by their names."""
+    """``params`` with the values of credentials hidden, going by their names.
+
+    ``True`` and ``False`` are no credentials, whatever their name.
+    """
     return {
-        name: Hidden(value) if name.lower() in CREDENTIAL_PARAMS else value
+        name: Hidden(value)
+        if name.lower() in CREDENTIAL_PARAMS and not isinstance(value, bool)
+        else value
         for name, value in params.items()
     }
 
