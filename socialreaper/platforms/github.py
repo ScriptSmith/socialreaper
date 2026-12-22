@@ -732,36 +732,29 @@ class GitHub(Client):
         if status in (403, 429):
             # 403 covers three things: a secondary limit, the primary limit, and "not allowed".
             # GitHub says not to retry before a Retry-After, whatever the message.
-            if _SECONDARY.search(message) or response.headers.get("retry-after"):
+            secondary = _SECONDARY.search(message) or response.headers.get("retry-after")
+            spent = response.headers.get("x-ratelimit-remaining") == "0"
+            if spent and not secondary and response.headers.get("x-ratelimit-limit") == "0":
+                if self._has_token:
+                    return self._fail(
+                        response,
+                        AuthenticationError,
+                        message=f"{message or 'Forbidden'} (the rate limit is zero: "
+                        "GitHub allows the token given none of these requests)",
+                    )
+                return self._fail(
+                    response,
+                    AuthenticationError,
+                    message="this request needs a token: pass token=... "
+                    "or set SOCIALREAPER_GITHUB_TOKEN",
+                )
+            if secondary or spent or status == 429:
                 return self._fail(
                     response,
                     RateLimitError,
                     message=message,
                     retry_after=self._secondary_wait(response),
                 )
-            if response.headers.get("x-ratelimit-remaining") == "0":
-                if response.headers.get("x-ratelimit-limit") == "0":
-                    if self._has_token:
-                        return self._fail(
-                            response,
-                            AuthenticationError,
-                            message=f"{message or 'Forbidden'} (the rate limit is zero: "
-                            "GitHub allows the token given none of these requests)",
-                        )
-                    return self._fail(
-                        response,
-                        AuthenticationError,
-                        message="this request needs a token: pass token=... "
-                        "or set SOCIALREAPER_GITHUB_TOKEN",
-                    )
-                return self._fail(
-                    response,
-                    RateLimitError,
-                    message=message,
-                    retry_after=self._reset_wait(response),
-                )
-            if status == 429:
-                return self._fail(response, RateLimitError, message=message)
             return self._fail(response, ForbiddenError, message=message, code=code)
         if status == 401 and not self._has_token:
             message = f"{message or 'Requires authentication'} (no token was given)"

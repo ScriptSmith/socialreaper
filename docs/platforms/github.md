@@ -164,7 +164,8 @@ such as the one for your Enterprise Server version.
   sends one request at a time and waits as long as GitHub asks when it meets
   one. Running several clients on one token at once makes them more likely.
   Any 403 or 429 with a `Retry-After` header counts as one, and so does a
-  message about "abuse detection", the name these limits had until 2021.
+  message about "abuse detection", the name these limits had until 2021. When
+  GitHub does not say how long to wait, the client waits a minute.
 - A search returns 1,000 results at most, and the query ends there without an
   error. To collect more, split the search, for example into ranges of
   `created:` dates.

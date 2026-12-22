@@ -252,6 +252,8 @@ is final. The old names are gone without aliases.
 - Repeated throttles that name a wait of one second back off.
 - GitHub GraphQL rate limits of every kind raise `RateLimitError` with the wait
   GitHub asks for.
+- A 429 from GitHub that does not say how long to wait is waited out for a
+  minute, as GitHub asks, where the client tried again after five seconds.
 - Full URLs to X's full-archive search are held to one request a second when
   the client has a base URL with a path.
 

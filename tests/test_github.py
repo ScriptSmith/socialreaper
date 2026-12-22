@@ -659,6 +659,22 @@ def test_a_secondary_limit_without_retry_after_waits_a_minute():
     assert sleeps(client) == [60.0]
 
 
+def test_a_limit_that_does_not_say_for_how_long_is_waited_out_for_a_minute():
+    # GitHub's rule where there is neither a Retry-After nor a used-up window with a reset.
+    refused = {"message": "Too many requests"}
+    client, transport = offline()
+    transport._queue.extend(
+        [
+            json_response(refused, 429, limit_headers(client, 4000, 3000)),
+            json_response(refused, 429),
+            json_response(refused, 403, {"x-ratelimit-remaining": "0"}),
+            json_response([]),
+        ]
+    )
+    assert client.events().collect() == []
+    assert sleeps(client) == [60.0, 60.0, 60.0]
+
+
 def test_the_older_wording_of_a_secondary_limit_is_waited_out():
     # What GitHub called these limits before 2021, and what older servers may still say.
     abuse = {
