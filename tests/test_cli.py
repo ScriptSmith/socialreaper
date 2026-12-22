@@ -3389,6 +3389,24 @@ def test_a_file_that_cannot_be_written_stops_the_run_before_any_request(
     assert sorted(folder.rglob("*")) == before
 
 
+@pytest.mark.parametrize("rows_before", [0, 3000])
+def test_adding_to_a_csv_that_is_not_in_utf_8_stops_the_run_before_any_request(
+    tmp_path, temporary, rows_before
+):
+    path = tmp_path / "p.csv"
+    path.write_bytes(("id,title\n" + "p,plain\n" * rows_before + "p,\u00e9\n").encode("cp1252"))
+    before = path.read_bytes()
+    assert run("toy", "posts", "--append", "-o", "p.csv") == (
+        2,
+        "",
+        "socialreaper: p.csv is not in UTF-8, so no rows can be added to it; convert it to UTF-8, "
+        "or give -o another file\n",
+    )
+    assert SERVERS[-1].paths == []
+    assert path.read_bytes() == before
+    assert list(temporary.iterdir()) == []
+
+
 @pytest.mark.parametrize("name", ["p.jsonl", "p.json", "p.csv"])
 def test_checking_the_files_changes_nothing(tmp_path, monkeypatch, name):
     path, state = tmp_path / name, tmp_path / "state.json"

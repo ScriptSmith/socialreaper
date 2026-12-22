@@ -414,6 +414,11 @@ is final. The old names are gone without aliases.
 - `write_csv`, `write_json` and `CsvWriter` check that they can write to the path
   before any request is sent, as the JSON Lines writers did. A file that is
   read-only is now an error for all of them.
+- Appending to a CSV file that is not in the `encoding` given, which is UTF-8 for
+  the command, raises `ConfigurationError` before any request is sent. It used to
+  end in a `UnicodeDecodeError` after everything had been collected. If the first
+  letter that is not UTF-8 came further down in the file, nothing failed, and rows
+  in UTF-8 were added to a file in Latin-1, which left it unreadable in either.
 - CSV and JSON can go to a named pipe, `/dev/stdout` or another device. They used
   to fail or to put a file in its place.
 - A new CSV file gets the permissions that the umask gives, as the other files

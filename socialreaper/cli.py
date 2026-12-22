@@ -1622,7 +1622,11 @@ def _writer(
         indent, color = _style(settings, stdout)
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
-        return CsvWriter(output, append=append, fields=fields)
+        try:
+            return CsvWriter(output, append=append, fields=fields)
+        except ConfigurationError as exc:
+            advice = "give the encoding that it is in as encoding="
+            raise UsageError(str(exc).replace(advice, "give -o another file")) from exc
     if fmt == "json" and append:
         raise UsageError("a JSON array cannot be added to; use jsonl or csv")
     if fmt == "jsonl" and settings.pretty != "always" and settings.color != "always":

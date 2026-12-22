@@ -14,6 +14,7 @@ and long collections that should reach the disk as they go.
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import csv
 import json
@@ -251,6 +252,8 @@ class CsvWriter:
         writer closes.
     :param append: Add to an existing file instead of replacing it. If the new
         rows bring new columns, the file is rewritten with the old rows padded.
+        The file is read once to check that it is in ``encoding``, and one that
+        is not raises :class:`~socialreaper.ConfigurationError` at once.
     :param flat: Without ``fields``, flatten the dictionaries in each item, as
         :func:`flatten` does with ``lists=False``.
     :param separator: The separator :func:`flatten` uses, and that ``fields``
@@ -286,9 +289,11 @@ class CsvWriter:
         self._separator = separator
         self._headers = headers
         self._encoding = encoding
-        if append and not headers:
-            self._check_headerless()
         self._special = self._open_special()
+        if append and self._has_rows():
+            self._check_encoding()
+            if not headers:
+                self._check_headerless()
         self._held = _hold(iterator)
         # Without a buffer, a row is in the file or its write has failed.
         self._spool: IO[bytes] | None = tempfile.TemporaryFile(buffering=0)  # noqa: SIM115
@@ -376,10 +381,22 @@ class CsvWriter:
     def _has_rows(self) -> bool:
         return self.path.is_file() and self.path.stat().st_size > 0
 
+    def _check_encoding(self) -> None:
+        """Refuse to append to a file that is in another encoding, wherever that shows."""
+        with self.path.open("rb") as file:
+            pieces = iter(lambda: file.read(2**20), b"")
+            try:
+                for _ in codecs.iterdecode(pieces, self._encoding):
+                    pass
+            except UnicodeError as exc:
+                name = self._encoding.upper()
+                raise ConfigurationError(
+                    f"{self.path} is not in {name}, so no rows can be added to it; convert it to "
+                    f"{name}, or give the encoding that it is in as encoding="
+                ) from exc
+
     def _check_headerless(self) -> None:
         """Refuse to append to a file without a header row unless ``fields`` match it."""
-        if not self._has_rows():
-            return
         if self._fixed is None:
             raise ConfigurationError(
                 f"{self.path} has no header row, so appending to it needs fields "

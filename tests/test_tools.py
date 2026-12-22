@@ -389,6 +389,44 @@ def test_append_to_a_file_that_cannot_be_read(tmp_path):
     assert path.read_text() == '{"id": 1}\n{"id": 2}\n'
 
 
+@pytest.mark.parametrize("rows_before", [0, 3000])
+@pytest.mark.parametrize(
+    ("written", "encoding"),
+    [("cp1252", "utf-8"), ("utf-16", "utf-8"), ("utf-16-le", "utf-16"), ("utf-8", "utf-16")],
+)
+def test_append_refuses_a_file_in_another_encoding_before_any_request(
+    tmp_path, temporary, written, encoding, rows_before
+):
+    client, server, _ = toy()
+    path = tmp_path / "posts.csv"
+    path.write_bytes(("id,title\n" + "p,plain\n" * rows_before + "p,\u00e9\n").encode(written))
+    before = path.read_bytes()
+    with pytest.raises(ConfigurationError) as caught:
+        write_csv(client.posts(), path, append=True, encoding=encoding)
+    name = encoding.upper()
+    assert str(caught.value) == (
+        f"{path} is not in {name}, so no rows can be added to it; convert it to {name}, "
+        "or give the encoding that it is in as encoding="
+    )
+    assert (server.paths, path.read_bytes(), list(temporary.iterdir())) == ([], before, [])
+    assert write_csv(client.posts(), path, append=True, encoding=written) == 5
+    assert path.read_text(encoding=written).count("\n") == rows_before + 7
+
+
+def test_append_reads_the_whole_file_in_pieces(tmp_path):
+    path = tmp_path / "data.csv"
+    # The two bytes of the letter are in different pieces.
+    start = "id,text\n1,"
+    text = start + "a" * (2**20 - len(start) - 1) + "\u00e9"
+    path.write_text(text + "\n", encoding="utf-8", newline="")
+    write_csv([{"id": 2, "text": "b"}], path, append=True)
+    assert path.read_text(encoding="utf-8") == text + "\n2,b\n"
+    # Half of a letter at the end.
+    path.write_bytes(text.encode()[:-1])
+    with pytest.raises(ConfigurationError, match="is not in UTF-8"):
+        write_csv([{"id": 2, "text": "b"}], path, append=True)
+
+
 def test_append_with_new_columns_rewrites_the_file(tmp_path):
     path = tmp_path / "data.csv"
     write_csv([{"a": 1, "b": 2}], path)
@@ -1090,18 +1128,6 @@ def test_a_write_that_is_stopped_has_not_failed(tmp_path, monkeypatch, temporary
     with pytest.raises(stop):
         write([{"id": 1}], tmp_path / "items")
     assert list(temporary.iterdir()) == []
-
-
-def test_rows_for_a_file_in_another_encoding_are_kept(tmp_path, temporary):
-    path = tmp_path / "items.csv"
-    path.write_bytes("id,é\n1,2\n".encode("cp1252"))
-    with pytest.raises(UnicodeDecodeError) as caught:
-        write_csv([{"id": 2}], path, append=True)
-    [kept] = temporary.iterdir()
-    assert caught.value.__notes__ == [
-        f"{path} was not written, and the rows collected are in {kept}"
-    ]
-    assert kept.read_text() == '{"id": 2}\n'
 
 
 def test_items_that_json_cannot_hold_are_kept_as_text(tmp_path, temporary):

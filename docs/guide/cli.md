@@ -136,7 +136,8 @@ used as it is. A named pipe or a device such as `/dev/null` takes every format.
 Before the first request, the command checks that it can write to the files that
 `-o` and `--checkpoint` name, without changing or making them. If it cannot, or
 if writing fails later, as when the disk is full, it says so and exits with
-status 2. If a CSV cannot be written at the end, its rows go to a JSON Lines file
+status 2. A CSV that it is to add rows to must be in UTF-8, and it checks that
+too. If a CSV cannot be written at the end, its rows go to a JSON Lines file
 in the temporary directory, which the message names. With `--checkpoint` the next
 run collects them again. JSON and JSON Lines are written as the items come, so
 the file has those from before the failure, and an array lacks its `]`. See

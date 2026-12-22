@@ -62,6 +62,11 @@ Appending rows that bring new columns rewrites the file with the earlier
 rows padded. A file written with `headers=False` has no column names to go
 by, so appending to one needs `fields`, in the same order as before.
 
+New rows are added in UTF-8, or in the `encoding` that you give. A file that is
+in another one, such as a CSV saved by an older spreadsheet, raises
+{class}`~socialreaper.ConfigurationError` before any request is sent. The whole
+file is read to find that out, which takes up to a second or so for 200 MB.
+
 socialreaper 2.0.0b1 and earlier gave each position of a list a column of its
 own. Rows added to a file from one of them have their lists in new columns,
 such as `tags` after `tags.0` and `tags.1`, and the earlier rows stay as they
