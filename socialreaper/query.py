@@ -35,7 +35,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
@@ -44,6 +44,7 @@ from typing import (
     Any,
     Final,
     Generic,
+    Literal,
     NamedTuple,
     SupportsIndex,
     TypeAlias,
@@ -81,6 +82,7 @@ __all__ = [
     "Concat",
     "Custom",
     "Emit",
+    "Ended",
     "Ending",
     "Filtered",
     "Fixed",
@@ -98,6 +100,7 @@ __all__ = [
     "QueryIterator",
     "SkipRule",
     "Skippable",
+    "Skipped",
     "State",
     "TakeWhile",
     "advance",
@@ -135,6 +138,9 @@ State: TypeAlias = dict[str, Any]
 
 #: The checkpoint of a finished flow.
 DONE: Final[State] = {"done": True}
+
+#: Why a run of a query stopped. :attr:`QueryIterator.ended` says what each means.
+Ended: TypeAlias = Literal["complete", "limit", "cap", "error", "stopped"]
 
 # The keys each kind of node puts in its checkpoints.
 _PAGED = frozenset({"request", "given", "carry", "refused"})
@@ -202,9 +208,42 @@ class Page(Generic[T]):
     carry: Any = None
     #: An error to raise when another page is needed. ``next`` is not followed then.
     problem: Exception | None = None
+    #: What to say in the log when the platform has more items but gives none after this page.
+    #: ``next`` is not followed then.
+    capped: str = ""
 
 
-Flow: TypeAlias = Generator[Effect | Emit[T] | Place, Any, State | None]
+@dataclass(frozen=True, slots=True)
+class Skipped:
+    """A parent that a query went past because of an error.
+
+    ``step`` is the step that failed, by the name of its method, such as
+    ``comments``. It is ``None`` for a step that no such method made.
+    ``parent`` is the parent's id, or whatever else its query tells items
+    apart by. For a step that looks things up by id, it is that id, and it is
+    ``None`` for what the query starts from. ``error`` is the text of the
+    error, without credentials.
+    """
+
+    step: str | None
+    parent: Any
+    error: str
+
+
+@dataclass(frozen=True, slots=True)
+class _Note:
+    """Something that a flow leaves out, on its way up to the iterator.
+
+    It passes through the steps above as an effect does, but asks for nothing.
+    """
+
+    #: The parents that a step went past.
+    skipped: tuple[Skipped, ...] = ()
+    #: Whether a list ended at the platform's cap.
+    capped: bool = False
+
+
+Flow: TypeAlias = Generator[Effect | _Note | Emit[T] | Place, Any, State | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -219,12 +258,15 @@ class _End:
 
 
 def _next(
-    flow: Flow[T], before: Callable[[], None] | None = None
-) -> Generator[Effect, Any, Emit[T] | Place | _End]:
+    flow: Flow[T],
+    before: Callable[[], None] | None = None,
+    note: Callable[[_Note], None] | None = None,
+) -> Generator[Effect | _Note, Any, Emit[T] | Place | _End]:
     """Run ``flow`` up to its next item or place, or to its end.
 
     :param before: Called once, before the first effect is passed on, if
         the item needs one.
+    :param note: Takes the notes, which are passed on like effects without it.
     """
     result: Any = None
     error: BaseException | None = None
@@ -236,6 +278,9 @@ def _next(
         result, error = None, None
         if isinstance(step, (Emit, Place)):
             return step
+        if note is not None and isinstance(step, _Note):
+            note(step)
+            continue
         if before is not None:
             before()
             before = None
@@ -248,7 +293,7 @@ def _next(
             error = exc
 
 
-def advance(flow: Flow[T]) -> Generator[Effect, Any, Emit[T] | None]:
+def advance(flow: Flow[T]) -> Generator[Effect | _Note, Any, Emit[T] | None]:
     """Run ``flow`` up to its next item.
 
     Effects pass through to the caller and their results (or exceptions) pass
@@ -267,6 +312,8 @@ class _Cap(NamedTuple):
     #: The step's place in the chain, counted from 0.
     step: int
     limit: int | None
+    #: The name of the step's method.
+    name: str
 
 
 #: The limits that stopped lists which a query has gone past, by the place of their step in
@@ -300,13 +347,13 @@ def _past(cut: _Cuts, cap: _Cap | None) -> _Cuts:
 
 
 def _capped(node: Node[T], cap: _Cap | None, since: int = 0) -> Node[T]:
-    """``node`` with ``cap`` on each step in it that goes through several lists.
+    """``node`` with ``cap`` on each step in it that goes through several lists or skips errors.
 
     :param since: Leave alone what belongs to a step before this one in the chain.
     """
 
     def apply(node: Node[Any]) -> Node[Any]:
-        if not isinstance(node, (Nested, Concat)) or node.cap == cap:
+        if not isinstance(node, (Nested, Concat, Lookup, Skippable)) or node.cap == cap:
             return node
         return node if node.cap and node.cap.step < since else replace(node, cap=cap)
 
@@ -334,6 +381,16 @@ def _item_name(item: Any, key: Callable[[Any], Any] | None) -> Any:
     """The id of an item, or else what ``key`` finds."""
     name = _name(item, _id)
     return _name(item, key) if name is None and key is not None else name
+
+
+def _pass_over(client: Client, error: ApiError, cap: _Cap | None, parents: Sequence[Any]) -> _Note:
+    """Log an error that a step carries on after, and note the ``parents`` it goes past."""
+    log.warning("skipping after error: %s", error)
+    # An iterator keeps these and a checkpoint file has them.
+    hide = client._redactor.links
+    step, text = cap.name if cap else None, hide(str(error))
+    names = [hide(parent) if isinstance(parent, str) else parent for parent in parents]
+    return _Note(skipped=tuple(Skipped(step, name, text) for name in names))
 
 
 def _mark(data: Any) -> str:
@@ -411,6 +468,12 @@ class Paged(Node[T]):
     a limit has stopped the query by then. A run that continues from there
     asks for the same page again, to see whether the problem is still there.
 
+    When the platform has more items but gives none after a page, as a search
+    that stops at its first 1,000 results does, ``parse`` says so in
+    :attr:`Page.capped`. The list ends after that page, the text goes to the
+    log as a warning, and :attr:`QueryIterator.ended` is ``"cap"``. Use it
+    only where the response shows that there is more.
+
     A checkpoint within a page holds the ids of the items given from it, so
     that a page that has gained or lost items by the time it is asked for
     again continues with those not given yet. An item given before that has
@@ -468,7 +531,8 @@ class Paged(Node[T]):
             marks = _marks(page.items, self.key)
             same = same + 1 if _alike(marks, before) else 0
             before = marks
-            following, problem = page.next, page.problem
+            following, problem = None if page.capped else page.next, page.problem
+            capped = bool(page.capped) and problem is None
             stop: str | None = None
             if following is not None and problem is None:
                 # A checkpoint holds this one, so it is made without credentials.
@@ -485,9 +549,14 @@ class Paged(Node[T]):
                 following = self._sized(client, following, size)
             here = saved(request)
             after = DONE if following is None else self._place(saved(following), moved, page.carry)
+            if capped and not items:
+                yield self._at_cap(client, page.capped, request)
             for position, (item, name) in enumerate(items, 1):
                 given = [*given, name]
                 last = position == len(items) and problem is None
+                if last and capped:
+                    # Before the item, as nothing goes back to this list from the place after it.
+                    yield self._at_cap(client, page.capped, request)
                 yield Emit(item, after if last else self._place(here, given, carry, stop))
             if problem is not None:
                 if stop is not None and not items:
@@ -497,6 +566,12 @@ class Paged(Node[T]):
                 yield Place(after)
             given, request, carry, refused = moved, following, page.carry, None
         return None
+
+    @staticmethod
+    def _at_cap(client: Client, text: str, request: Request) -> _Note:
+        """Log that the list ends at the platform's cap, and note it."""
+        log.warning("%s: %s [%s]", client.name, client._redactor.links(text), request.describe())
+        return _Note(capped=True)
 
     def _sized(self, client: Client, request: Request, size: str | None) -> Request:
         """``request`` in the page size of this run, if it has the ``size`` of the one before.
@@ -549,8 +624,8 @@ class Ending(Node[T]):
     """Another node's items, ending instead of failing at an error that ``when`` matches.
 
     For a list whose end the API reports as an error. ``warning`` says what
-    happened, for a list that has more items than the API will give; without
-    it nothing is logged.
+    happened, for a list that has more items than the API will give. It is
+    logged, and the query has ended at a cap, as with :attr:`Page.capped`.
     """
 
     node: Node[T]
@@ -568,6 +643,7 @@ class Ending(Node[T]):
                 raise
             if self.warning:
                 log.warning("%s: %s: %s", client.name, self.warning, exc.message)
+                yield _Note(capped=True)
             return None
 
 
@@ -583,6 +659,8 @@ class Skippable(Node[T]):
 
     node: Node[T]
     skip: tuple[SkipRule, ...] = ()
+    #: The step that this belongs to, which a :class:`Query` sets.
+    cap: _Cap | None = field(default=None, repr=False)
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
         return fn(replace(self, node=self.node.rewrite(fn)))
@@ -593,7 +671,7 @@ class Skippable(Node[T]):
         except ApiError as exc:
             if not _skips(self.skip, exc):
                 raise
-            log.warning("skipping after error: %s", exc)
+            yield _pass_over(client, exc, self.cap, [None])
             return None
 
 
@@ -660,6 +738,9 @@ class Nested(Node[U], Generic[T, U]):
         last: State | None = None
         # The limits that stopped the children of parents before it.
         cut: _Cuts = state.get("cut") or {} if state else {}
+        # What was left out among the parents of a batch. A run that stops within the batch
+        # goes through them again, so it waits until a checkpoint is past them.
+        held: list[_Note] = []
         while end is None:
             values: list[T] = []
             names: list[Any] = []
@@ -669,7 +750,8 @@ class Nested(Node[U], Generic[T, U]):
             problem: ApiError | None = None
             while len(values) < size:
                 try:
-                    step = early or (yield from _next(parents))
+                    note = held.append if values else None
+                    step = early or (yield from _next(parents, note=note))
                 except ApiError as exc:
                     # A batch that was stopped in is not cut short: its place is for all of it.
                     if not values or place is not None or isinstance(exc, _NO_USE_ASKING):
@@ -720,6 +802,8 @@ class Nested(Node[U], Generic[T, U]):
                             last = self._among(start, produced.state, mark, waiting, passed)
                         break
                     if _is_done(produced.state):
+                        while held:
+                            yield held.pop(0)
                         position = self._after(after, waiting, cut)
                     else:
                         position = self._among(start, produced.state, mark, waiting, passed)
@@ -733,7 +817,11 @@ class Nested(Node[U], Generic[T, U]):
             except ApiError as exc:
                 if not _skips(self.skip, exc):
                     raise
-                log.warning("skipping after error: %s", exc)
+                # Without a key, a parent is known by its id if it has one.
+                passed_over = names if self.key else [_name(value, _id) for value in values]
+                yield _pass_over(client, exc, self.cap, passed_over)
+            while held:
+                yield held.pop(0)
             start = after
             if last is None:
                 yield Place(self._after(after, waiting, cut))
@@ -818,6 +906,8 @@ class Lookup(Node[U], Generic[T, U]):
     has: Callable[[Any], Any] = _id
     skip: tuple[SkipRule, ...] = ()
     same: Callable[[str], str] = str
+    #: The step that this belongs to, which a :class:`Query` sets.
+    cap: _Cap | None = field(default=None, repr=False)
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
         return fn(replace(self, parent=self.parent.rewrite(fn)))
@@ -869,7 +959,7 @@ class Lookup(Node[U], Generic[T, U]):
                 except ApiError as exc:
                     if not _skips(self.skip, exc):
                         raise
-                    log.warning("skipping after error: %s", exc)
+                    yield _pass_over(client, exc, self.cap, left)
                 left = []
                 yield Place(self._place(place, left, asked))
             if problem is not None:
@@ -939,6 +1029,11 @@ class Custom(Node[T]):
                     raise
                 except BaseException as exc:
                     error = exc
+                continue
+            if isinstance(step, _Note):
+                # The run that gave the items passed over now has noted what came before them.
+                if count >= skip:
+                    yield step
                 continue
             count += 1
             if count > skip:
@@ -1142,7 +1237,7 @@ class TakeWhile(Node[T]):
             yield step
 
 
-def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
+def run_sync(steps: Generator[Effect | _Note, Any, R], client: Client) -> R:
     """Drive a generator of effects to completion with blocking I/O.
 
     If something stops it part way, such as Ctrl-C, the generator is closed,
@@ -1159,6 +1254,8 @@ def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
                     result = None
                 elif isinstance(effect, Call):
                     result = _call(effect.function)
+                elif isinstance(effect, _Note):
+                    result = None
                 else:
                     with client._redactor.active():
                         result = transport.send(client._outgoing(effect.request))
@@ -1176,7 +1273,7 @@ def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
         steps.close()
 
 
-async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
+async def run_async(steps: Generator[Effect | _Note, Any, R], client: Client) -> R:
     """Drive a generator of effects to completion with asyncio I/O.
 
     If it is cancelled or times out part way, the generator is closed, as in
@@ -1192,6 +1289,8 @@ async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
                     result = None
                 elif isinstance(effect, Call):
                     result = await asyncio.to_thread(_call, effect.function)
+                elif isinstance(effect, _Note):
+                    result = None
                 else:
                     with client._redactor.active():
                         result = await transport.asend(client._outgoing(effect.request))
@@ -1221,6 +1320,46 @@ def _call(function: Callable[[], R]) -> R:
         raise RuntimeError("a Call's function raised StopIteration") from exc
 
 
+#: How many skipped parents an iterator and a checkpoint file name. The rest are counted.
+FIRST_SKIPPED = 100
+
+
+@dataclass(frozen=True, slots=True)
+class _LeftOut:
+    """What a query has left out up to some place, over all the runs that led there."""
+
+    #: Whether a list ended at the platform's cap.
+    capped: bool = False
+    #: How many parents were skipped, and the first of them.
+    skipped: int = 0
+    first_skipped: tuple[Skipped, ...] = ()
+
+    def adding(self, note: _Note) -> _LeftOut:
+        room = FIRST_SKIPPED - len(self.first_skipped)
+        return _LeftOut(
+            self.capped or note.capped,
+            self.skipped + len(note.skipped),
+            self.first_skipped + note.skipped[:room],
+        )
+
+    def saved(self) -> dict[str, Any]:
+        """The fields of a checkpoint file that hold this."""
+        return {
+            "capped": self.capped,
+            "skipped": self.skipped,
+            "first_skipped": [asdict(skipped) for skipped in self.first_skipped],
+        }
+
+    @classmethod
+    def read(cls, data: Mapping[str, Any]) -> _LeftOut:
+        """What the fields of a checkpoint file say, or nothing if it has none of them."""
+        first = tuple(
+            Skipped(one.get("step"), one.get("parent"), str(one.get("error")))
+            for one in data.get("first_skipped") or ()
+        )
+        return cls(bool(data.get("capped")), int(data.get("skipped") or 0), first)
+
+
 #: The version of the checkpoint file's format. Files of another version are refused.
 _FILE_VERSION = 3
 
@@ -1237,6 +1376,8 @@ class _CheckpointFile:
     traces: dict[str, str] = field(default_factory=dict)
     #: Items collected by earlier runs.
     before: int = 0
+    #: What earlier runs left out.
+    left_out: _LeftOut = _LeftOut()
     #: The file's text as this iteration last read or wrote it, ``None`` for no file.
     seen: str | None = None
 
@@ -1245,11 +1386,19 @@ class _CheckpointFile:
         return self.path.read_text(encoding="utf-8") if self.path.is_file() else None
 
     def changed(self) -> bool:
-        """Whether something else has written the file since this iteration read or wrote it."""
+        """Whether something else has written the file since this iteration read or wrote it.
+
+        An older iterator of the query that only adds why it stopped does not count.
+        """
         try:
-            return self.read() != self.seen
-        except OSError:
+            text = self.read()
+            return text != self.seen and self._but_why(text) != self._but_why(self.seen)
+        except (OSError, TypeError, ValueError):
             return True
+
+    @staticmethod
+    def _but_why(text: str | None) -> Any:
+        return text and {**json.loads(text), "ended": None}
 
     def load(self) -> State | None:
         text = self.seen = self.read()
@@ -1283,6 +1432,7 @@ class _CheckpointFile:
         if changed:
             log.warning("%s", _changed_notice(self.path, changed))
         self.before = int(data.get("items") or 0)
+        self.left_out = _LeftOut.read(data)
         return data["checkpoint"]
 
     def has_output(self) -> bool:
@@ -1293,12 +1443,20 @@ class _CheckpointFile:
         except (KeyError, TypeError, ValueError):
             return False
 
-    def save(self, checkpoint: State | None, items: int) -> None:
+    def save(
+        self,
+        checkpoint: State | None,
+        items: int,
+        left_out: _LeftOut = _LeftOut(),
+        ended: Ended | None = None,
+    ) -> None:
         data = {
             "version": _FILE_VERSION,
             "query": self.query,
             "hidden": self.traces,
             "items": self.before + items,
+            "ended": ended,
+            **left_out.saved(),
             "checkpoint": checkpoint,
         }
         text = json.dumps(data)
@@ -1514,13 +1672,63 @@ class _Cursor(Generic[T]):
         #: query was stopped while it looked for the next. ``None`` before the
         #: first request.
         self.checkpoint: State | None = checkpoint
-        # The checkpoint and item count as of the last item the caller has
-        # finished with, which is what the checkpoint file records.
-        self._handled: tuple[State | None, int] = (checkpoint, 0)
+        # What was left out before ``checkpoint``, and with what the flow has noted since.
+        self._left_out = self._noted = file.left_out if file else _LeftOut()
+        #: Why the run stopped, or ``None`` while it goes on:
+        #:
+        #: - ``"complete"``: the query has given all there is, or has come to
+        #:   the end that :meth:`Query.take_while` sets.
+        #: - ``"limit"``: a limit stopped it, or one of its lists, and there
+        #:   may be more. A list with as many items as its limit counts as
+        #:   complete if the API had said by then that there are no more.
+        #: - ``"cap"``: a list ended at a cap of the platform, which has more
+        #:   items than it gives. A warning in the log says which list. That
+        #:   goes before a limit. Not every platform says that it has more, so
+        #:   a query that ended at a cap can be ``"complete"``.
+        #: - ``"error"``: an error was raised. :attr:`checkpoint` is where to
+        #:   continue.
+        #: - ``"stopped"``: the caller closed the iterator, or something
+        #:   interrupted it, such as Ctrl-C or the end of its task.
+        #:
+        #: Asking for the next item after an error continues the run. After a
+        #: ``break`` it is ``None`` until the iterator is closed.
+        self.ended: Ended | None = self._at_end(None) if self._finished else None
+        # The checkpoint, the item count and what was left out as of the last item the
+        # caller has finished with, which is what the checkpoint file records.
+        self._handled: tuple[State | None, int, _LeftOut] = (checkpoint, 0, self._left_out)
         self._unsaved = False
         # Called when the next item needs a request or a wait, before it is
         # made, so that whoever holds the items so far can write them out.
         self._before_io: Callable[[], None] | None = None
+
+    @property
+    def skipped(self) -> int:
+        """How many parents the query has gone past because of an error.
+
+        :meth:`Query.skip_errors` and some edges do that. A parent counts if
+        it failed after some of its items too. If one request was for several
+        parents, each of them counts. For a :meth:`Query.resumable` query
+        this covers the earlier runs too, as :attr:`ended` does for a cap.
+        """
+        return self._left_out.skipped
+
+    @property
+    def first_skipped(self) -> tuple[Skipped, ...]:
+        """The first 100 of the :attr:`skipped` parents, each with its error.
+
+        Each is a :class:`~socialreaper.query.Skipped`, with the ``step`` that
+        failed, the id of the ``parent`` and the text of the ``error``.
+        """
+        return self._left_out.first_skipped
+
+    def _at_end(self, end: State | None) -> Ended:
+        """Why a flow ended that returned ``end``."""
+        if self._left_out.capped:
+            return "cap"
+        return "complete" if end is None else "limit"
+
+    def _note(self, note: _Note) -> None:
+        self._noted = self._noted.adding(note)
 
     def save_checkpoint(self) -> None:
         """Write :attr:`checkpoint` to the query's checkpoint file, if it has one.
@@ -1531,15 +1739,25 @@ class _Cursor(Generic[T]):
         self._save()
 
     def _handle(self, checkpoint: State | None, items: int) -> None:
-        self._handled = (checkpoint, items)
+        self._handled = (checkpoint, items, self._left_out)
         self._unsaved = True
 
     def _save(self) -> None:
         """Write what the caller has finished with to the checkpoint file."""
         if self._file is not None:
-            self._file.save(*self._handled)
+            self._file.save(*self._handled, self.ended)
             self._saved_at = time.monotonic()
-        self._unsaved = False
+        # A file written while the run goes on does not say yet why it stopped.
+        self._unsaved = self._file is not None and self.ended is None
+
+    def _save_last(self) -> None:
+        """Write the file for a writer that has held it back, now that the writer is done."""
+        self._stop()
+        self._save()
+
+    def _stop(self) -> None:
+        if self.ended is None:
+            self.ended = "stopped"
 
     def _confirm(self) -> None:
         # Asking for the next item means the caller is done with the last one,
@@ -1557,19 +1775,19 @@ class _Cursor(Generic[T]):
             self._save()
 
     def _delivered(self, emit: Emit[T]) -> T:
-        self.checkpoint = emit.state
+        self.checkpoint, self._left_out = emit.state, self._noted
         self._items += 1
         return emit.value
 
-    def _steps(self) -> Generator[Effect, Any, Emit[T] | _End]:
+    def _steps(self) -> Generator[Effect | _Note, Any, Emit[T] | _End]:
         if self._flow is None:
             self._flow = self._node.flow(self._client, self.checkpoint)
         while True:
-            step = yield from _next(self._flow, self._before_io)
+            step = yield from _next(self._flow, self._before_io, self._note)
             if not isinstance(step, Place):
                 return step
             # The caller has finished with every item before this place.
-            self.checkpoint = step.state
+            self.checkpoint, self._left_out = step.state, self._noted
             self._handle(step.state, self._items)
             self._save_in_time()
 
@@ -1579,6 +1797,9 @@ class _Cursor(Generic[T]):
         if self._flow is not None:
             self._flow.close()
             self._flow = None
+        # The new flow comes to what the old one noted after the checkpoint again.
+        self._noted = self._left_out
+        self.ended = "error" if isinstance(exc, Exception) else "stopped"
         if isinstance(exc, ApiError) and exc.checkpoint is None:
             exc.checkpoint = self.checkpoint
         if self._autosave:
@@ -1589,6 +1810,8 @@ class _Cursor(Generic[T]):
         self._flow = None
         # Where a limit stopped the query, so that a higher one continues.
         self.checkpoint = dict(DONE) if end is None else end
+        self._left_out = self._noted
+        self.ended = self._at_end(end)
         self._handle(self.checkpoint, self._items)
         if self._autosave:
             self._save()
@@ -1604,6 +1827,8 @@ class _Cursor(Generic[T]):
         if self._flow is not None:
             self._flow.close()
             self._flow = None
+            self._noted = self._left_out
+        self._stop()
         if self._autosave and self._unsaved and not self._file_changed():
             self._save()
 
@@ -1614,6 +1839,7 @@ class _Cursor(Generic[T]):
         # alive meanwhile, by a traceback for one, must not write over what
         # a later iteration of the same query saved.
         with contextlib.suppress(Exception):
+            self._stop()
             if self._autosave and self._unsaved and not self._file_changed():
                 self._save()
 
@@ -1634,6 +1860,7 @@ class QueryIterator(_Cursor[T], Iterator[T]):
     def __next__(self) -> T:
         if self._finished:
             raise StopIteration
+        self.ended = None
         self._confirm()
         try:
             emit = run_sync(self._steps(), self._client)
@@ -1655,6 +1882,7 @@ class AsyncQueryIterator(_Cursor[T], AsyncIterator[T]):
     async def __anext__(self) -> T:
         if self._finished:
             raise StopAsyncIteration
+        self.ended = None
         self._confirm()
         try:
             emit = await run_async(self._steps(), self._client)
@@ -1766,7 +1994,7 @@ class Query(Generic[T]):
         """Record the limit that ``owner.<name>()`` was given, here and in the nodes it added."""
         before = owner._limits if isinstance(owner, Query) else ()
         self._limits = (*before, (name, limit))
-        self._node = _capped(self._node, _Cap(len(before), limit), len(before))
+        self._node = _capped(self._node, _Cap(len(before), limit, name), len(before))
 
     def _note_step(
         self, owner: object, name: str, named: Mapping[str, Any], positional: Sequence[Any] = ()
@@ -1931,9 +2159,11 @@ class Query(Generic[T]):
 
         The file only records items that the loop asked past, so nothing is
         skipped: the item the loop was on when it stopped comes again, and
-        after a hard crash so may the items of the last few seconds. The
-        writers in :mod:`socialreaper.tools` add to their file, instead of
-        replacing it, when given a query that is :attr:`continuing`. A
+        after a hard crash so may the items of the last few seconds. It also
+        has what :attr:`QueryIterator.ended` and :attr:`~QueryIterator.skipped`
+        say, for the runs so far together. The writers in
+        :mod:`socialreaper.tools` add to their file, instead of replacing it,
+        when given a query that is :attr:`continuing`. A
         :class:`~socialreaper.tools.CsvWriter` in a loop of your own needs
         the query's iterator as well; see there.
 
@@ -1968,8 +2198,9 @@ class Query(Generic[T]):
         :class:`~socialreaper.ForbiddenError`, the errors that usually mean
         one item is deleted, private or has the feature turned off. Pass error
         classes to choose others, or a function that takes the error and
-        returns whether to skip it, which can also note what was skipped.
-        Skipped errors are logged as warnings.
+        returns whether to skip it. Skipped errors are logged as warnings, and
+        :attr:`QueryIterator.skipped` and :attr:`~QueryIterator.first_skipped`
+        say what was skipped.
 
         Errors that affect every parent alike are never skipped: bad
         credentials, throttling and quotas, network failures, a service

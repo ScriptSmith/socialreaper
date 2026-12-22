@@ -251,7 +251,8 @@ writes them, such as `"me/permissions"`.
   lower if the API answers that a request asks for too much data.
 - Lists with tens of thousands of items, long comment threads above all, stop
   paging at a depth the API does not document. The query ends there and logs
-  a warning.
+  a warning, and its iterator has `ended` at a `"cap"` (see
+  [](../guide/resuming.md#why-a-run-stopped)).
 - `insights()` makes one request per Page or post and does not page. One
   request covers 90 days at most, the API keeps two years, and Pages with
   fewer than 100 likes have no insights. Meta removes metrics often.

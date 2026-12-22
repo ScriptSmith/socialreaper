@@ -874,9 +874,11 @@ def test_the_cursor_limit_ends_a_list_without_failing(caplog):
         json_response({"data": [{"id": "1_2_1"}]}),
     )
     with caplog.at_level(logging.WARNING, logger="socialreaper"):
-        comments = client.page("1").posts().comments().collect()
+        iterator = iter(client.page("1").posts().comments())
+        comments = list(iterator)
     assert [comment["id"] for comment in comments] == ["1_1_1", "1_2_1"]
     assert "pages no further" in caplog.text
+    assert iterator.ended == "cap"
     assert len(transport.requests) == 4
 
     # Any list read with paginate() ends there too.

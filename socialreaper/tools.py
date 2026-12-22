@@ -436,7 +436,7 @@ class CsvWriter:
                         "%s: no item written had anything at %s; check the path", self.path, field
                     )
         if self._held is not None:
-            self._held._save()
+            self._held._save_last()
 
     def _leave(self) -> bool:
         """Close after a failure before the first item, and say whether the file is as it was."""
@@ -446,7 +446,7 @@ class CsvWriter:
             if self._special is not None:
                 self._special.close()
             if self._held is not None:
-                self._held._save()
+                self._held._save_last()
         return self._special is None
 
     def _open_special(self) -> IO[str] | None:
@@ -653,7 +653,7 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
                 with replacing(target, encoding="utf-8") as file:
                     file.write(text)
         if held is not None:
-            held._save()
+            held._save_last()
     return len(data)
 
 

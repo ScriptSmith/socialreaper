@@ -177,9 +177,10 @@ such as the one for your Enterprise Server version.
   Any 403 or 429 with a `Retry-After` header counts as one, and so does a
   message about "abuse detection", the name these limits had until 2021. When
   GitHub does not say how long to wait, the client waits a minute.
-- A search returns 1,000 results at most, and the query ends there without an
-  error. To collect more, split the search, for example into ranges of
-  `created:` dates.
+- A search returns 1,000 results at most. If more match, the query ends there with a
+  warning in the log that says how many, and its iterator has `ended` at a
+  `"cap"` (see [](../guide/resuming.md#why-a-run-stopped)). To collect more, split
+  the search, for example into ranges of `created:` dates.
 - Most lists have numbered pages, so a query that is resumed after something
   was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to

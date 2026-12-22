@@ -658,11 +658,14 @@ def _wrapped(body: dict[str, Any]) -> list[Item] | None:
     return lists[0] if len(lists) == 1 else None
 
 
-def _past_search_cap(request: Request) -> bool:
-    """Whether a search request asks for results beyond the first 1,000."""
+def _past_search_cap(request: Request, later: int = 0) -> bool:
+    """Whether a search request asks for results beyond the first 1,000.
+
+    :param later: Ask about the page this many pages after it instead.
+    """
     try:
-        page = int(str(request.params.get("page", 1)))
-        size = int(str(request.params.get("per_page", 30)))
+        page = int(str(request.params.get("page", 1))) + later
+        size = min(PAGE, int(str(request.params.get("per_page", 30))))
     except ValueError:
         return False
     return (page - 1) * size >= SEARCH_CAP
@@ -776,7 +779,19 @@ class GitHub(Client):
             items = [body] if wrapped is None else wrapped
         else:
             items = []
-        return Page(items, self._next(response))
+        return Page(items, self._next(response), capped=self._capped(response.request, body))
+
+    def _capped(self, request: Request, body: Any) -> str:
+        """What to say if a search ends with this page and more results match, or nothing."""
+        found = body.get("total_count") if isinstance(body, dict) else None
+        if not isinstance(found, int) or found <= SEARCH_CAP:
+            return ""
+        if not self._bucket(request).endswith("search") or not _past_search_cap(request, 1):
+            return ""
+        return (
+            f"a search ends at its first {SEARCH_CAP:,} results, and {found:,} match; split it, "
+            "for example by date, to get the rest"
+        )
 
     def _next(self, response: Response) -> Request | None:
         # The next URL is followed as given: GitHub rewrites paths to their id

@@ -461,6 +461,9 @@ query = facebook.page("YourPage").posts(limit=200).comments().skip_errors(note)
 Errors that affect everything are never skipped: bad credentials, throttling
 and quotas, and network failures.
 
+The query's iterator counts the parents that were skipped, and has the ids and
+errors of the first 100. See [](resuming.md#why-a-run-stopped).
+
 Some edges skip a failure that is normal for them without being asked, such
 as YouTube's `comments()` on a video with comments turned off; their
 documentation says so. {meth}`~socialreaper.Query.raise_errors` turns that

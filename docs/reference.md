@@ -55,10 +55,12 @@ The hooks a platform overrides, for platforms of your own
    :members: collect, acollect, first, afirst, one, aone, limit, select, common, map, where, take_while, resume, resumable, continuing, skip_errors, raise_errors, with_parent
 
 .. autoclass:: socialreaper.QueryIterator
-   :members: checkpoint, save_checkpoint, close
+   :members: checkpoint, ended, skipped, first_skipped, save_checkpoint, close
 
 .. autoclass:: socialreaper.AsyncQueryIterator
-   :members: checkpoint, save_checkpoint, aclose
+   :members: checkpoint, ended, skipped, first_skipped, save_checkpoint, aclose
+
+.. autoclass:: socialreaper.query.Skipped
 ```
 
 What a query class can override and call, and the steps that queries are made

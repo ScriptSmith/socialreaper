@@ -395,14 +395,40 @@ def test_search_arguments_are_checked():
     assert transport.requests == []
 
 
-def test_a_relevance_search_stops_at_the_cap():
+def test_a_relevance_search_stops_at_the_cap_with_a_warning(caplog):
     client, transport = offline(
         results(hits(500, 2_000_000), size=500, total=5000),
         results(hits(500, 1_999_500, start=500), page=1, size=500, total=5000),
         page_size=500,
     )
-    assert len(client.search("x").collect()) == 1000
+    iterator = iter(client.search("x"))
+    assert len(list(iterator)) == 1000
     assert [request.params.get("page") for request in transport.requests] == [None, "1"]
+    assert iterator.ended == "cap"
+    [message] = caplog.messages
+    assert message.startswith(
+        "hackernews: a search ends at its first 1,000 hits, and 5,000 match; sort it by date, or "
+        "split it into periods, to get the rest [GET search?query=x&"
+    )
+
+
+def test_a_search_has_no_warning_where_it_gives_every_hit(caplog):
+    client, _ = offline(results(hits(1000, 2_000_000), total=1000))
+    iterator = iter(client.search("x"))
+    assert len(list(iterator)) == 1000
+    assert (iterator.ended, caplog.messages) == ("complete", [])
+
+
+def test_a_search_by_date_without_the_dates_stops_at_the_cap(caplog):
+    # It goes on past the cap by the time of the last hit.
+    found = [{"objectID": str(n)} for n in range(1000)]
+    page = results(found, total=2345)
+    body = {**page.json(), "exhaustiveNbHits": False}
+    client, _ = offline(json_response(body))
+    iterator = iter(client.paginate("search_by_date", params={"attributesToRetrieve": "title"}))
+    assert len(list(iterator)) == 1000
+    assert iterator.ended == "cap"
+    assert "about 2,345 match; without created_at_i in the hits" in caplog.text
 
 
 def test_a_search_by_date_carries_on_past_the_cap():

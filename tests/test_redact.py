@@ -34,7 +34,7 @@ from socialreaper import (
 )
 from socialreaper.auth import Auth, BearerAuth, CookieAuth, HeaderAuth, QueryAuth
 from socialreaper.http import Headers
-from socialreaper.query import Limited, Page, Paged, Query
+from socialreaper.query import Fixed, Limited, Page, Paged, Query
 from socialreaper.redact import BY_NAME, Redactor
 from socialreaper.retry import Retry
 from socialreaper.testing import (
@@ -629,6 +629,17 @@ class Run:
         with pytest.raises(BadRequestError) as caught:
             next(iterator)
         self.error = caught.value
+        # A parent whose id has a password in it, and which fails with the error above.
+        failing = self.request.replace(
+            url=self.request.url, params={**self.request.params, "page": 2}
+        )
+        parents = Query(client, Fixed([{"id": f"https://me:{ENCODED}@listed.test/1"}]))
+        children = parents._each(lambda _: Paged(failing, client._page), Query)
+        iterator = iter(children.skip_errors(BadRequestError).resumable(folder / "skipped"))
+        assert list(iterator) == []
+        self.skipped = f"{iterator.first_skipped} {(folder / 'skipped').read_text()}"
+        full = Page([], capped=f"more is at https://me:{ENCODED}@listed.test/2")
+        assert Query(client, Paged(self.request, lambda _: full)).collect() == []
         self.log = log
         client.cassette.path = folder / "cassette.json"
         client.cassette.save()
@@ -663,6 +674,9 @@ PLACES: dict[str, tuple[str, Callable[[Run], str]]] = {
     "code of the error": ("REDACTED", lambda run: str(run.error.code)),
     "error after a pickle": ("page 2", lambda run: str(pickle.loads(pickle.dumps(run.error)))),  # noqa: S301
     "log of socialreaper": ("repeats: POST ", lambda run: run.logged("socialreaper")),
+    "log of a platform's cap": ("more is at", lambda run: run.logged("socialreaper")),
+    "log of a skipped parent": ("skipping after", lambda run: run.logged("socialreaper")),
+    "skipped parents": ("page 2 is not for REDACTED", lambda run: run.skipped),
     "log of httpx": ('"HTTP/1.1 400', lambda run: run.logged("httpx")),
     "checkpoint": ('"page": "2"', lambda run: json.dumps(run.checkpoint)),
     "checkpoint of the error": ('"page": "2"', lambda run: json.dumps(run.error.checkpoint)),

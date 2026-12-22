@@ -22,7 +22,9 @@ Before raising anything, a client:
 
 All of this is logged under the `socialreaper` logger: waits for rate limits
 and throttling at `INFO`, retries after a failure at `WARNING`, and every
-request at `DEBUG`. Python prints warnings to standard error even when
+request at `DEBUG`. A parent that a query skips and a list that ends at a cap of the
+platform are warnings too, and the query's iterator says the same afterwards (see
+[](resuming.md#why-a-run-stopped)). Python prints warnings to standard error even when
 logging is not set up. To see the rest:
 
 ```python

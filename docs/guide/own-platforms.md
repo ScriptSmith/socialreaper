@@ -463,6 +463,15 @@ says there are more and gives no cursor, return the error with the items:
 error, and a query whose limit is reached by then never sees it. An error
 raised while the page is read loses the items.
 
+When a platform stops giving a list before its end and the response shows it, such
+as a search that finds 5,892 and stops at 1,000, say so with the last page:
+`Page(items, capped="a search ends at its first 1,000 results, and 5,892 match")`.
+The text goes to the log as a warning, with the name of the platform and the
+request, and the query's iterator says that it `ended` at a `"cap"`. Leave it out
+where the platform may have no more, since a warning that can be wrong is worse
+than none. If the platform reports the cap as an error, give the text to `Ending`
+as its `warning`.
+
 A page whose next request is the one that got it ends the list, since some APIs
 give the last cursor again when there is no more. A list that goes round in
 circles raises `SchemaError` after the items of the page: when it leads back to

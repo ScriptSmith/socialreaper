@@ -107,7 +107,8 @@ which is not. `since` alone covers one week, and `until` needs `since`.
   also throttle for reasons of their own while requests are left, and then
   the client waits 5 seconds, then 10, doubling each time.
 - One clips query returns about 1,000 clips at most, and videos of a game stop
-  at 500. To collect more clips, query one stretch of time after another with
+  at 500. Twitch does not say when there are more, so nothing warns about it. To
+  collect more clips, query one stretch of time after another with
   `since` and `until`.
 - The list of live streams follows viewer counts as they change, so a long
   crawl can see a stream twice or miss one.

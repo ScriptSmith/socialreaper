@@ -35,6 +35,15 @@ is final. The old names are gone without aliases.
   On a list that is sorted newest first and has no date filter, such as an
   account's posts on Mastodon or Bluesky, it saves the requests for everything
   older, which `where()` reads.
+- A query's iterator says why its run stopped. `iterator.ended` is `"complete"`,
+  `"limit"`, `"cap"`, `"error"` or `"stopped"`, where the end of a loop looked the
+  same for each of the first three. `iterator.skipped` counts the parents that were
+  skipped, and `iterator.first_skipped` has the ids and errors of the first 100. The
+  file of `.resumable()` holds the same, for all of its runs together.
+- A search on GitHub, or by relevance on Hacker News, that ends at the platform's cap
+  of 1,000 logs a warning with the number of results if there are more. It used to
+  end without a word. `Page(items, capped="...")` does the same on a platform of your
+  own.
 - `-q` or `--quiet` turns off what the command says when all is well, such as
   "wrote 5 items", so that a cron job sends no mail. Errors, skipped items and
   paths of `--select` that no item had still show.

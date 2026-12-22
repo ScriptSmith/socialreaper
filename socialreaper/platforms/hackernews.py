@@ -252,7 +252,7 @@ def _by_date_page(client: HackerNews, response: Response, carry: State) -> Page[
             continue
         given.append(key)
         hits.append(hit)
-    return Page(hits, page.next, {"second": second, "given": given})
+    return Page(hits, page.next, {"second": second, "given": given}, capped=page.capped)
 
 
 def _official(item: Any) -> bool:
@@ -323,7 +323,16 @@ def _by_date(request: Request) -> bool:
     return request.url.rstrip("/").endswith("search_by_date")
 
 
-def _older(request: Request, hits: list[Item]) -> Page[Item]:
+def _capped(body: dict[str, Any], why: str) -> str:
+    """What to say of a search that ends at the cap, with ``why`` it does or what to do."""
+    about = "" if body.get("exhaustiveNbHits", True) else "about "
+    return (
+        f"a search ends at its first {HITS:,} hits, and {about}{_number(body.get('nbHits')):,} "
+        f"match; {why}"
+    )
+
+
+def _older(request: Request, body: dict[str, Any], hits: list[Item]) -> Page[Item]:
     """The last page before the cap, and a new search for what is older than it.
 
     The cap may cut the second of the last hit in two, so the hits from that
@@ -331,7 +340,8 @@ def _older(request: Request, hits: list[Item]) -> Page[Item]:
     """
     last = hits[-1].get("created_at_i")
     if not isinstance(last, int):
-        return Page(hits)
+        why = "without created_at_i in the hits it cannot go on to the rest"
+        return Page(hits, capped=_capped(body, why))
     current = split_list(request.params.get("numericFilters"))
     bound = f"created_at_i<={last}"
     if bound in current:
@@ -461,11 +471,14 @@ class HackerNews(Client):
         if page * size + len(hits) < HITS:
             more = page + 1 < _number(body.get("nbPages"))
             return Page(hits, request.with_params(page=page + 1) if more else None)
+        if _number(body.get("nbHits")) <= HITS:
+            return Page(hits)
         # A search stops at 1,000 hits. Sorted by date, it can carry on as a
         # new search for what is older than the last hit.
-        if not _by_date(request) or _number(body.get("nbHits")) <= HITS:
-            return Page(hits)
-        return _older(request, hits)
+        if not _by_date(request):
+            why = "sort it by date, or split it into periods, to get the rest"
+            return Page(hits, capped=_capped(body, why))
+        return _older(request, body, hits)
 
     def _error(self, response: Response) -> ApiError | None:
         if response.ok:

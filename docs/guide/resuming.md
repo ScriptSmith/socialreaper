@@ -244,6 +244,59 @@ stopped instead, from which a query with a higher limit continues. When the
 limit of a later step left items out on the way, it says that, so that a higher
 one is refused.
 
+## Why a run stopped
+
+A loop over a query ends in the same way whether the query gave everything or
+stopped at a limit. The iterator says which it was:
+
+```python
+iterator = iter(youtube.channel("@BBCNews").videos(limit=50).comments())
+for comment in iterator:
+    save(comment)
+
+print(iterator.ended)  # "limit"
+print(iterator.skipped, "videos skipped")
+for skip in iterator.first_skipped:
+    print(skip.step, skip.parent, skip.error)
+```
+
+`iterator.ended` is one of these, or `None` while the run goes on:
+
+| `ended` | Meaning |
+| --- | --- |
+| `"complete"` | The query gave everything that the API has for it, or came to the end that `take_while` sets. |
+| `"limit"` | A limit stopped the query, or one of its lists, and there may be more. |
+| `"cap"` | A list ended at a cap of the platform, which has more items and does not give them. |
+| `"error"` | An error was raised. The query can continue from the checkpoint. |
+| `"stopped"` | You closed the iterator, or Ctrl-C or the end of its task interrupted it. |
+
+- A list with exactly as many items as its limit counts as complete if the answer
+  with the last of them said that there are no more. If it did not, the query does
+  not send a request to find out, and `ended` is `"limit"`.
+- A cap goes before a limit. The rest of a list that ended at a cap is missing
+  whatever the limit is, and a higher limit does not get it. A warning in the
+  `socialreaper` log names the request and how many items there are.
+- Only some platforms say that they have more than they give: GitHub in its
+  searches, Hacker News in searches by relevance, and Facebook in long lists. A
+  list that ends at another cap, such as the 1,000 clips of a query on Twitch, looks
+  like any other that has ended, and counts as complete. The page of each
+  platform lists the caps that are known.
+- After a `break` out of a loop, `ended` is `None` until you call `close()`, since
+  the iterator can still go on.
+
+`iterator.skipped` counts the parents that the query went past because of an
+error, as {meth}`~socialreaper.Query.skip_errors` and some edges do. A parent
+that failed after some of its items counts too, and so does each one of a request
+for several. `iterator.first_skipped` has the first 100 of them, each with the name
+of the step, the id of the parent and the text of the error. What the query starts
+from has `None` as its id.
+
+The file of `resumable()` holds the same under the names `ended`, `skipped` and
+`first_skipped`. There `ended` is `null` while the query runs, and stays so if the
+process is killed. A run that continues from the file goes on counting from what it
+says, and a cap that an earlier run came to still counts. A query that is given
+a checkpoint with `resume()` starts at zero.
+
 ## When a list changes between runs
 
 Posts are added and deleted while a collection waits for its next run. Most

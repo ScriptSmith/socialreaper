@@ -868,7 +868,7 @@ def test_a_malformed_link_is_an_error_after_the_items_of_its_page():
         next(items)
 
 
-def test_search_stops_quietly_at_the_first_thousand_results():
+def test_a_search_ends_with_a_warning_at_the_first_thousand_results(caplog):
     link = f'<{API}/search/repositories?q=stars%3A%3E1&per_page=100&page=11>; rel="next"'
     page = {"total_count": 5892, "incomplete_results": False}
     client, transport = offline(
@@ -880,9 +880,16 @@ def test_search_stops_quietly_at_the_first_thousand_results():
             for n in range(2, 12)
         ]
     )
-    assert len(client.search_repos("stars:>1").collect()) == 1000
+    iterator = iter(client.search_repos("stars:>1"))
+    assert len(list(iterator)) == 1000
     # An eleventh request would have been a 422.
     assert len(transport.requests) == 10
+    assert iterator.ended == "cap"
+    assert caplog.messages == [
+        "github: a search ends at its first 1,000 results, and 5,892 match; split it, for example "
+        f"by date, to get the rest [GET {API}/search/repositories?q=stars%3A%3E1&per_page=100"
+        "&page=10]"
+    ]
     # Other lists have no such cap, even in a repository that is called "search".
     link = f'<{API}/repos/octocat/search/issues?per_page=100&page=11>; rel="next"'
     client, transport = offline(
@@ -890,6 +897,39 @@ def test_search_stops_quietly_at_the_first_thousand_results():
     )
     client.paginate("repos/octocat/search/issues", params={"per_page": 100, "page": 10}).collect()
     assert transport.requests[1].params["page"] == "11"
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "found", "ended"),
+    [
+        ("search/issues", {"per_page": 100, "page": 10}, 1001, "cap"),
+        ("search/code", {"per_page": 100, "page": 10}, 1001, "cap"),
+        # The last page of 30 starts at the 991st.
+        ("search/users", {"page": 34}, 1001, "cap"),
+        ("search/users", {"per_page": 30, "page": 34}, 1000, "complete"),
+        # GitHub's count can be more than it lists before the cap, which says nothing certain.
+        ("search/users", {"page": 33}, 1001, "complete"),
+        # A page is never longer than 100, whatever is asked for.
+        ("search/users", {"per_page": 1000}, 1001, "complete"),
+        ("repos/o/r/actions/runs", {"per_page": 100, "page": 10}, 5000, "complete"),
+    ],
+)
+def test_only_a_search_that_reaches_the_cap_has_a_warning(caplog, path, params, found, ended):
+    # GitHub gives no link after the last page that it has.
+    client, _ = offline(json_response({"total_count": found, "items": [{"id": 1}]}))
+    iterator = iter(client.paginate(path, params=params))
+    assert list(iterator) == [{"id": 1}]
+    assert iterator.ended == ended
+    assert len(caplog.messages) == (ended == "cap")
+
+
+def test_a_search_that_asks_for_too_long_a_page_goes_on():
+    link = f'<{API}/search/users?q=a&per_page=1000&page=2>; rel="next"'
+    client, _ = offline(
+        json_response({"total_count": 101, "items": [{"id": 1}]}, headers={"link": link}),
+        json_response({"total_count": 101, "items": [{"id": 2}]}),
+    )
+    assert len(client.search_users("a", per_page=1000).collect()) == 2
 
 
 def test_any_list_shape_can_be_paginated():
