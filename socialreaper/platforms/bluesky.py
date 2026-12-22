@@ -478,7 +478,7 @@ class Posts(_Query):
         return super()._each(live, cls, batch=batch, skip=skip)
 
     def replies(self, *, limit: int | None = None, **params: Any) -> Posts:
-        """The direct replies to each post, as thread nodes: ``item["post"]`` is the reply.
+        """The direct replies to each post, as thread nodes with the reply under ``post``.
 
         They come in one response with no further pages, and Bluesky cuts
         that response at about 200 replies without saying so. A reply that
@@ -597,6 +597,10 @@ class Bluesky(Client):
     Works without credentials for public data. Give both to reach what
     Bluesky keeps for signed-in accounts; the client logs in the first time
     a call needs it and not before.
+
+    On the command line::
+
+        socialreaper bluesky profile bsky.app posts --limit 20
 
     :param identifier: The account's handle, such as ``alice.bsky.social``.
     :param app_password: An app password for it, from
@@ -836,8 +840,9 @@ class Bluesky(Client):
         """One account, with its description and its follower, follow and post counts.
 
         Its edges, such as ``.posts()``, go straight to their own request
-        without looking the profile up first, so ``with_parent()`` on them
-        adds the handle or DID read from ``actor``, not one looked up.
+        without looking the profile up first, so
+        :meth:`~socialreaper.Query.with_parent` on them adds the handle or DID
+        read from ``actor``, not one looked up.
 
         :param actor: A handle (``bsky.app`` or ``@bsky.app``), a DID
             (``did:plc:...``) or a bsky.app profile URL.
@@ -975,7 +980,7 @@ class Bluesky(Client):
     def feed(self, feed: str, /, **params: Any) -> Feeds:
         """One custom feed: who made it, its description and whether it is online.
 
-        ``item["view"]`` describes the feed. ``.posts()`` reads it.
+        The description is under ``view``. ``.posts()`` reads the feed itself.
 
         :param feed: The feed's bsky.app URL
             (``https://bsky.app/profile/bsky.app/feed/whats-hot``) or its

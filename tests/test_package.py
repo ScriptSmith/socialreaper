@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import inspect
+import io
 import re
+import shlex
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Literal, get_args, get_origin
@@ -116,6 +118,51 @@ def test_no_setting_or_step_option_has_a_run_wide_name(name):
         for step, method in public_steps(owner).items():
             used |= {f"{step} --{cli._command(p)}" for p in inspect.signature(method).parameters}
     assert {option for option in used if option.split(" --")[1] in taken} == set()
+
+
+def help_pages() -> dict[str, list[str]]:
+    """Every page of the command's help for the built-in platforms."""
+    pages = {"": cli._general_help(PLATFORMS)}
+    for name, cls in PLATFORMS.items():
+        pages[name] = cli._platform_help(cls)
+        for command in cli._ENDPOINT_HELP:
+            pages[f"{name} {command}"] = cli._endpoint_help(cls, command)
+        for owner in (cls, *query_classes(inspect.getmodule(cls))):
+            blank = object.__new__(owner)
+            for step in public_steps(owner):
+                method = getattr(blank, step)
+                pages[f"{name} {owner.__name__}.{step}"] = cli._method_help(step, method)
+    return pages
+
+
+def test_no_line_of_help_is_too_long():
+    pages = help_pages()
+    assert len(pages) > 250
+    for page, lines in pages.items():
+        assert [line for line in lines if len(line) > cli.WIDTH] == [], page
+
+
+def test_help_has_no_python_in_it():
+    # None is a value that the command takes, as in --limit None.
+    python = re.compile(r"\b(True|False|self|kwargs)\b|\w=[\"']|\bPass \w|``|:\w+:`|>>>")
+    for page, lines in help_pages().items():
+        assert [line for line in lines if python.search(line)] == [], page
+
+
+@pytest.mark.parametrize("name", PLATFORMS)
+def test_help_of_a_platform_has_a_command_that_works_and_a_page_that_exists(name):
+    cls = PLATFORMS[name]
+    out = "\n".join(cli._platform_help(cls))
+    example = cli._example(cls)
+    assert example is not None
+    assert f"\nexample:\n  {example}\n" in out
+    program, platform, *words = shlex.split(example)
+    assert (program, platform) == ("socialreaper", name)
+    with pytest.raises(cli._Help) as shown:
+        cli._build(object.__new__(cls), cli._Words(words), io.StringIO(), dry=True)
+    assert isinstance(shown.value.target, Query)
+    assert f"https://socialreaper.readthedocs.io/en/latest/platforms/{name}.html" in out
+    assert (ROOT / "docs" / "platforms" / f"{name}.md").is_file()
 
 
 def test_steps_that_take_several_values_take_them_as_words():

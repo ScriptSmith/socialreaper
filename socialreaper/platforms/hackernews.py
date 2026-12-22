@@ -154,7 +154,7 @@ class Users(_Query):
 
         Fetched from the official API one request per item, dead and deleted
         items included. For only stories or only comments, or a date range,
-        :meth:`HackerNews.search` with ``author=`` is quicker.
+        :meth:`HackerNews.search` with ``author`` is quicker.
 
         :param limit: Most items per user. The requests stop there too.
         """
@@ -326,6 +326,10 @@ class HackerNews(Client):
     when they start with ``search``, ``search_by_date``, ``items`` or
     ``users``, and to the official API otherwise, with ``.json`` added if it
     is missing: ``hn.fetch("maxitem")``, ``hn.fetch("items/8863")``.
+
+    On the command line::
+
+        socialreaper hackernews top --limit 5 comments
 
     :param search_interval: Least seconds between requests to the search
         API. The default keeps one client under that API's limit of 10,000
@@ -563,16 +567,15 @@ class HackerNews(Client):
         search by relevance stops at 1,000; split it into periods with
         ``since`` and ``until`` to get more.
 
-        Times are a ``datetime``, a ``date``, an ISO 8601 string or seconds
-        since 1970.
+        ``since`` and ``until`` take a date or a time.
 
         :param query: Words to look for in titles, text, URLs and authors.
             Without it, every item that passes the filters.
         :param sort: ``relevance`` (best match first, then points and
             comments) or ``date`` (newest first).
-        :param tags: Only items with all of these tags: ``story``,
-            ``comment``, ``poll``, ``pollopt``, ``job``, ``ask_hn``,
-            ``show_hn`` or ``front_page``. A string is passed as it is, so
+        :param tags: Only items with all of these tags: ``story``, ``comment``,
+            ``poll``, ``pollopt``, ``job``, ``ask_hn``, ``show_hn`` or
+            ``front_page``. One value goes to the API as it is, so
             ``"(story,poll)"`` means either.
         :param author: Only items posted by this user.
         :param story: Only items under the story with this id: its comments.

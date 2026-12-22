@@ -130,13 +130,12 @@ class Users(_Query):
             every post it returns: give a number, or ``None`` for all of them.
             A page holds at least 5 posts, and all of them are billed even
             when ``limit`` is smaller.
-        :param exclude: ``replies``, ``reposts`` or both, as a list or a
-            comma-separated string, to leave them out. Quote posts stay. X
-            removes these after it has chosen a page, so with a small
+        :param exclude: Leave out ``replies``, ``reposts`` or both. Quote posts
+            stay. X removes these after it has chosen a page, so with a small
             ``limit`` it can return fewer posts than it has and no further
-            page: asked for 5 of @XDevelopers' it gave 4 and stopped, asked
-            for 10 it gave 10 and went on (December 2026). If that happens,
-            pass a larger ``max_results``, up to 100.
+            page: asked for 5 of @XDevelopers' it gave 4 and stopped, asked for
+            10 it gave 10 and went on (December 2026). If that happens, give
+            the API's ``max_results`` a higher value, up to 100.
         :param since: Only posts made at or after this time.
         :param until: Only posts made before this time.
         :param since_id: Only posts newer than the post with this id.
@@ -343,6 +342,10 @@ class X(Client):
     ``edit_history_tweet_ids``. :meth:`call` builds requests from X's OpenAPI
     description, which names the parameter ``post.fields`` and whose answers
     say ``repost_count``, ``referenced_posts`` and ``edit_history_post_ids``.
+
+    On the command line::
+
+        socialreaper x user XDevelopers posts --limit 10
 
     :param bearer_token: The app's bearer token, from the Developer Console.
     :param options: See :class:`~socialreaper.ClientOptions`.

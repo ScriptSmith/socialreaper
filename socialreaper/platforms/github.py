@@ -313,8 +313,9 @@ class Repos(_Query):
         :param since: Only issues updated at or after this time.
         :param sort: ``created``, ``updated`` or ``comments``.
         :param order: ``asc`` or ``desc``.
-        :param pull_requests: Pass ``False`` to leave pull requests out. The
-            API cannot do that itself, so they are fetched and dropped.
+        :param pull_requests: Include pull requests, which the API counts as
+            issues. It cannot leave them out, so even without this they are
+            fetched, and then dropped.
         """
         options = compact(
             {
@@ -381,8 +382,9 @@ class Repos(_Query):
         """Every comment on each repository's issues and pull requests.
 
         One request returns 100 comments from across the repository, which
-        makes this far cheaper than ``issues().comments()`` when all of them
-        are wanted. Each comment names its issue in ``issue_url``.
+        makes this far cheaper than the comments of one issue after another
+        when all of them are wanted. Each comment names its issue in
+        ``issue_url``.
 
         :param limit: Most comments per repository.
         :param since: Only comments updated at or after this time.
@@ -445,10 +447,10 @@ class Repos(_Query):
     ) -> Users:
         """The users who starred each repository, oldest star first. Needs a token.
 
-        Since July 2026 GitHub lists stargazers only to the repository's
-        admins and collaborators. For any other repository this raises
-        :class:`~socialreaper.NotFoundError`. :meth:`star_history` counts
-        stars without naming anyone and works for every public repository.
+        Since July 2026 GitHub lists stargazers only to the repository's admins
+        and collaborators. For any other repository this fails with
+        :class:`~socialreaper.NotFoundError`. :meth:`star_history` counts stars
+        without naming anyone and works for every public repository.
 
         :param limit: Most stargazers per repository.
         :param timestamps: Return ``{"starred_at": ..., "user": {...}}``
@@ -497,9 +499,9 @@ class Repos(_Query):
         """Each repository's discussions, newest first. Needs a token.
 
         Discussions exist only in GitHub's GraphQL API, so the items have
-        GraphQL's field names (``createdAt``, ``upvoteCount``) and there are
-        no ``**params``. For other fields, or for a discussion's comments,
-        write the query yourself and use :meth:`GitHub.graphql`.
+        GraphQL's field names (``createdAt``, ``upvoteCount``) and there are no
+        other parameters to give. For other fields, or for a discussion's
+        comments, write the query yourself and use :meth:`GitHub.graphql`.
 
         :param limit: Most discussions per repository.
         :param answered: Only answered discussions (true) or only unanswered ones (false).
@@ -604,6 +606,10 @@ def _details(response: Response) -> tuple[str, str | None]:
 
 class GitHub(Client):
     """Client for the GitHub REST and GraphQL APIs.
+
+    On the command line::
+
+        socialreaper github repo python/cpython issues --limit 20
 
     :param token: A personal access token, or any other GitHub token. Without
         one the client reads public data at 60 requests an hour, and the
@@ -1005,18 +1011,17 @@ class GitHub(Client):
         page by page and its nodes are the items. For that the query must
         declare ``$cursor: String``, pass it as the connection's ``after``,
         and select ``pageInfo { hasNextPage endCursor }``. A ``cursor`` in
-        ``variables`` starts the connection after that cursor::
+        ``variables`` starts the connection after that cursor. This query goes
+        with the path ``repository.discussions``::
 
-            query = '''
-              query($owner: String!, $name: String!, $cursor: String) {
-                repository(owner: $owner, name: $name) {
-                  discussions(first: 100, after: $cursor) {
-                    nodes { title url comments { totalCount } }
-                    pageInfo { hasNextPage endCursor }
-                  }
+            query($owner: String!, $name: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                discussions(first: 100, after: $cursor) {
+                  nodes { title url comments { totalCount } }
+                  pageInfo { hasNextPage endCursor }
                 }
-              }'''
-            github.graphql(query, {"owner": "cli", "name": "cli"}, path="repository.discussions")
+              }
+            }
 
         :param query: The query document.
         :param variables: Its variables.

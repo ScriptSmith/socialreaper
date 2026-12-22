@@ -364,6 +364,10 @@ def _clip_options(
 class Twitch(Client):
     """Client for the Twitch Helix API.
 
+    On the command line::
+
+        socialreaper twitch user twitchdev videos --limit 20
+
     :param client_id: The application's client id.
     :param client_secret: The application's client secret. The client uses it
         to get an app access token, and a new one whenever that expires.

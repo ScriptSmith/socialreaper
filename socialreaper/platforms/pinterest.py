@@ -167,6 +167,10 @@ def _number(value: str | None) -> float | None:
 class Pinterest(Client):
     """Client for Pinterest API v5. Reads the account that owns the token.
 
+    On the command line::
+
+        socialreaper pinterest boards pins --limit 20
+
     :param access_token: An access token for an approved application, with
         the ``user_accounts:read``, ``boards:read`` and ``pins:read`` scopes.
         It is used as it is and not renewed.

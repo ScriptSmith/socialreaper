@@ -424,6 +424,26 @@ since it could be either. An argument whose type is a `Literal`, such as
 `sort: Literal["new", "top"] = "new"`, takes only those values on the command
 line, and its help lists the ones that the docstring does not name.
 
+Help prints the first paragraph of the class docstring, and as an example the
+first indented line in it that starts with `socialreaper`:
+
+```python
+class Forum(Client):
+    """Client for the forum's API.
+
+    On the command line::
+
+        socialreaper forum posts --limit 20
+
+    :param api_key: A key from the forum's settings page.
+    """
+```
+
+In the docstring of a step, ``` :meth:`posts` ``` and ``` ``.posts()`` ``` are
+shown as the name the step has on the command line. The text of an argument is
+printed as it is, so words such as "only posts with this tag" suit both places
+better than "pass `tag="x"`".
+
 The names of the options that go anywhere on the line, such as `--format`,
 `--load`, `--select` and `--version`, are taken. On the command line, a
 constructor argument or a step's argument with one of those names can be read

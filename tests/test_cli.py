@@ -452,7 +452,7 @@ def test_help_shows_which_steps_take_several_values():
     for step, line in usage.items():
         assert run("toy", step, "--help", platforms=several)[1].splitlines()[0] == line
     _, out, _ = run("toy", "items", "1", "2", "--help", platforms=several)
-    assert "can be followed by: comments" in out
+    assert "can be followed by:\n  comments\n" in out
 
 
 class Described(CliToy):
@@ -477,8 +477,7 @@ class Described(CliToy):
 def test_help_describes_every_argument_once():
     described: dict[str, type[CliToy]] = {"toy": Described}
     _, out, _ = run("toy", "ranked", "--help", platforms=described)
-    help_text = out.partition("\nglobal options")[0]
-    assert help_text == (
+    assert out == (
         "usage: ... ranked POST [REGION] [MORE ...] [options]\n"
         "\n"
         "Posts by rank.\n"
@@ -488,14 +487,21 @@ def test_help_describes_every_argument_once():
         "  REGION    Where to look. Default: US.\n"
         "  MORE ...  Other places.\n"
         "\n"
+        "Put -- before a word that starts with - or names a step: ranked -- WORD\n"
+        "\n"
         "options:\n"
         "  --size SIZE    How many. Required.\n"
         "  --least LEAST  Lowest rank. Default: 0.\n"
         "  --tag TAG      Only this tag.\n"
+        "\n"
+        "can be followed by:\n"
+        "  comments\n"
+        "\n"
+        "socialreaper --help lists the options that go anywhere, such as -o and --total.\n"
     )
     # An argument without a description is there too, and a step without any has no table.
     _, out, _ = run("toy", "tagged", "--help", platforms={"toy": Several})
-    assert "arguments (or as options, such as --sort SORT):\n  SORT\n  TAGS ...\n\nglobal" in out
+    assert "arguments (or as options, such as --sort SORT):\n  SORT\n  TAGS ...\n\nPut" in out
     _, out, _ = run("toy", "posts", "--help")
     assert "arguments" not in out
 
@@ -585,7 +591,8 @@ def test_help_offers_no_option_for_an_argument_without_a_name():
     platforms: dict[str, type[CliToy]] = {"toy": ByPosition}
     _, out, _ = run("toy", "items", "--help", platforms=platforms)
     assert out.startswith("usage: ... items IDS ... [options]\n")
-    assert "\narguments:\n  IDS ...\n\noptions:\n  --limit LIMIT\n" in out
+    assert "\narguments:\n  IDS ...\n\nPut --" in out
+    assert "\n\noptions:\n  --limit LIMIT\n" in out
     assert "--ids" not in out
     _, out, _ = run("toy", "nearest", "--help", platforms=platforms)
     assert "\narguments (also as --region REGION):\n  PLACE\n  REGION  Default: US.\n" in out
@@ -1337,7 +1344,7 @@ def test_help_at_every_level():
     assert "toy" in out
     assert "--checkpoint FILE" in out
     assert "exit status: 0 success, 1 failed, 2 wrong command line" in out
-    assert f"Default: {CliToy().max_wait:.0f}, which is 15 minutes." in out
+    assert f"Default: {CliToy().max_wait:.0f}, which is 15 minutes." in " ".join(out.split())
     assert run("--help")[1] == out
 
     _, out, _ = run("toy", "--help")
@@ -1350,31 +1357,134 @@ def test_help_at_every_level():
     assert "user-posts" in out
     assert "refresh" not in out
     assert "call OPERATION" in out
-    assert "--checkpoint FILE" in out
     assert run("toy")[1] == out
 
     _, out, _ = run("toy", "search", "--help")
     assert "usage: ... search QUERY [TAGS ...] [options]" in out
     assert "--limit LIMIT" in out
-    assert "Most posts to return, which can be written over two lines." in out
-    assert out.count("written over two lines") == 1
+    assert "Most posts to return, which can be written over two lines." in " ".join(out.split())
     assert "--exact " in out
     assert "--sort SORT" in out
     assert "Default: new." in out
     assert "-P name=value" in out
-    assert "can be followed by: comments" in out
+    assert "can be followed by:\n  comments\n" in out
     assert ":param" not in out
-    assert "global options (anywhere on the line):" in out
-    assert out.index("global options") < out.index("can be followed by")
-    assert "-o, --output FILE" in out
     _, out, _ = run("toy", "user-posts", "--help")
     assert "usage: ... user-posts USER_ID [options]" in out
     assert "inspect._empty" not in out
 
     _, out, _ = run("toy", "posts", "--limit", "1", "--help")
-    assert "can be followed by: comments" in out
+    assert "can be followed by:\n  comments\n" in out
     _, out, _ = run("toy", "posts", "comments", "--help")
     assert "usage: ... comments [options]" in out
+
+
+@pytest.mark.parametrize("words", ["", "posts", "search x", "fetch", "call", "operations"])
+def test_only_the_general_help_has_the_options_that_go_anywhere(words):
+    _, out, _ = run("toy", *words.split(), "--help")
+    assert out.endswith(
+        "\nsocialreaper --help lists the options that go anywhere, such as -o and --total.\n"
+    )
+    assert "--checkpoint" not in out
+    assert "--checkpoint FILE" in run("--help")[1]
+
+
+def test_help_says_when_a_word_needs_a_double_dash():
+    class Numbered(Several):
+        def numbered(self, id: int | str, /) -> Posts:
+            return Posts(self, Paged(Request.get(f"posts/{id}"), self._page))
+
+    platforms: dict[str, type[CliToy]] = {"toy": Numbered}
+    for step, said in [
+        ("search", "starts with - or names a step: search -- WORD"),
+        ("listed", "starts with - or names a step: listed -- WORD"),
+        # The one word of this step is required, so it is never read as a step.
+        ("item", "Put -- before a word that starts with -: item -- WORD"),
+    ]:
+        assert said in run("toy", step, "--help", platforms=platforms)[1], step
+    # A number that starts with a dash is a value as it is.
+    assert "Put --" not in run("toy", "numbered", "--help", platforms=platforms)[1]
+    assert "Put --" not in run("toy", "user-posts", "--help")[1]
+    assert "Put --" not in run("toy", "posts", "--help")[1]
+
+
+def test_help_shows_how_to_turn_an_option_off():
+    class Switches(CliToy):
+        def found(
+            self, *, drafts: bool = True, answered: bool | None = None, exact: bool = False
+        ) -> Users:
+            """Posts, found by :meth:`user_posts`, ``.posts()`` and :meth:`~x.Query.with_parent`.
+
+            :param drafts: Include drafts.
+            :param answered: Only answered posts (true) or only the others (false).
+            :param exact: Match the whole phrase.
+            """
+            return Users(self, Paged(Request.get("posts"), self._page))
+
+    _, out, _ = run("toy", "found", "--help", platforms={"toy": Switches})
+    assert "\nPosts, found by user-posts, posts and --with-parent.\n" in out
+    assert (
+        "options:\n"
+        "  --drafts                   Include drafts. On by default; --no-drafts turns\n"
+        "                             it off.\n"
+        "  --answered, --no-answered  Only answered posts (true) or only the others\n"
+        "                             (false).\n"
+        "  --exact                    Match the whole phrase.\n"
+        "\n"
+        "can be followed by:\n"
+        "  posts  Posts by each user.\n"
+    ) in out
+
+
+def test_help_wraps_to_the_terminal(monkeypatch):
+    words = ["toy", "search", "--help"]
+    # Where there is no terminal, the size of the one around it does not count.
+    monkeypatch.setenv("COLUMNS", "200")
+    piped = run(*words)[1]
+    assert max(map(len, piped.splitlines())) == 79
+    for columns in (60, 200):
+        monkeypatch.setenv("COLUMNS", str(columns))
+        shown = run_on_terminal(*words)
+        assert max(map(len, shown.splitlines())) < columns
+        assert shown.split() == piped.split()
+    assert "Most posts to return, which can be written over two lines.\n" in shown
+
+
+def test_help_gives_a_long_name_a_line_of_its_own():
+    rows = [
+        ("--short", "What it does."),
+        ("--a-name-that-is-very-long NAME", "What it does."),
+        ("--x", ""),
+    ]
+    assert cli._table(rows, width=40) == [
+        "  --short  What it does.",
+        "  --a-name-that-is-very-long NAME",
+        "           What it does.",
+        "  --x",
+    ]
+    assert cli._usage("... step ONE [TWO ...] [options]", 25) == [
+        "usage: ... step ONE",
+        "       [TWO ...]",
+        "       [options]",
+    ]
+
+
+def test_help_of_a_platform_shows_the_example_in_its_docstring():
+    class Shown(CliToy):
+        """Toy API client.
+
+        On the command line::
+
+            socialreaper toy posts --limit 2
+
+        :param region: Where the made-up API lives.
+        """
+
+    _, out, _ = run("toy", "--help", platforms={"toy": Shown})
+    assert "\n\nToy API client.\n\nexample:\n  socialreaper toy posts --limit 2\n\n" in out
+    # Only the built-in platforms have a page in the documentation.
+    assert "readthedocs" not in out
+    assert "example:" not in run("toy", "--help")[1]
 
 
 def test_step_help_wraps_prose_again_once_markup_is_gone():
@@ -1651,11 +1761,6 @@ def test_help_on_any_endpoint_command_sends_nothing(command, monkeypatch):
     status, out, _ = run("toy", command, "--help")
     assert status == 0
     assert out.startswith(f"usage: socialreaper [options] toy {command}")
-    assert "--env-file FILE" in out
-    # Each lists only the options it has a use for.
-    assert ("-o, --output FILE" in out) == (command != "operations")
-    assert ("--checkpoint FILE" in out) == (command in ("paginate", "call"))
-    assert "--page-size" not in out
 
 
 def test_call_sends_api_parameters_named_like_its_own_arguments(monkeypatch):

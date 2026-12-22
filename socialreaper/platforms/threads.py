@@ -169,9 +169,8 @@ class Users(_Query):
         """The user's posts, newest first. Their replies are under :meth:`replies`.
 
         :param limit: Most posts to return.
-        :param since: Only posts made at or after this time: a ``datetime``, a
-            ``date``, a ``YYYY-MM-DD`` string or Unix seconds. Threads opened
-            on 2023-07-05 and the API rejects anything earlier.
+        :param since: Only posts made at or after this date or time. Threads
+            opened on 2023-07-05 and the API rejects anything earlier.
         :param until: Only posts made before this time.
         :param fields: Fields to ask for instead of :data:`POST_FIELDS`.
         """
@@ -408,8 +407,12 @@ def _regain(response: Response) -> float | None:
 class Threads(Client):
     """Client for the Threads API.
 
-    :param access_token: A Threads user access token. A long-lived one lasts
-        60 days; :meth:`refresh_token` extends it.
+    On the command line::
+
+        socialreaper threads me posts --limit 20
+
+    :param access_token: A Threads user access token. A long-lived one lasts 60
+        days, and ``refresh_token()`` in Python extends it.
     :param api_version: API version, which goes in the path after the host.
     :param options: See :class:`~socialreaper.ClientOptions`. ``base_url`` is
         the address without the version; Meta serves the same API at
@@ -559,7 +562,8 @@ class Threads(Client):
 
         The API does not serve any other user this way; for a public profile
         see :meth:`profile`. Edges such as ``.posts()`` skip the profile
-        request, so ``with_parent()`` on them adds ``"me"``, not the user's id.
+        request, so :meth:`~socialreaper.Query.with_parent` on them adds
+        ``me``, not the user's id.
 
         :param fields: Fields to ask for instead of :data:`USER_FIELDS`.
         """

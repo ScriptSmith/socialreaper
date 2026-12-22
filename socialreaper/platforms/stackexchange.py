@@ -332,8 +332,10 @@ class Users(_Query):
         :param limit: Most badges per user.
         :param sort: ``rank``, ``name``, ``type`` or ``awarded``.
         :param order: ``desc`` or ``asc``.
-        :param since: With ``sort="awarded"``, only badges earned at or after this time.
-        :param until: With ``sort="awarded"``, only badges earned at or before this time.
+        :param since: Only badges earned at or after this time, when sorting by
+            ``awarded``.
+        :param until: Only badges earned at or before this time, when sorting
+            by ``awarded``.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/badges", Query, limit, options)
@@ -437,11 +439,15 @@ class StackExchange(Client):
     fields that come back for that call. After a response, ``quota_max`` and
     ``quota_remaining`` hold the day's allowance and what is left of it.
 
+    On the command line::
+
+        socialreaper stackexchange questions --tagged python --limit 20
+
     :param key: An application's API key. Without one the API allows 300
         requests a day and 25 pages per query.
     :param site: The site to ask, by its API name (``stackoverflow``,
-        ``superuser``, ``math``) or its domain. Starting points take
-        ``site=`` to ask another one; :meth:`sites` lists them.
+        ``superuser``, ``math``) or its domain. Starting points take a ``site``
+        of their own to ask another one, and :meth:`sites` lists them.
     :param filter: The filter for every request that does not name one:
         ``withbody`` (bodies as HTML), ``default`` (no bodies), or the id of
         a filter made with the API's ``filters/create`` method. ``None``
@@ -678,8 +684,7 @@ class StackExchange(Client):
     ) -> Questions:
         """Questions on a site, or the questions with the given ids.
 
-        Times are a ``datetime``, a ``date``, an ISO 8601 string or seconds
-        since 1970.
+        ``since`` and ``until`` take a date or a time.
 
         :param ids: Fetch these questions instead of listing the site's.
             Unknown ids are left out.
@@ -1010,7 +1015,7 @@ class StackExchange(Client):
         return self._start(Questions, self._list("similar", limit, site, options), site)
 
     def sites(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
-        """Every site in the network, with the name to pass as ``site`` in ``api_site_parameter``.
+        """Every site in the network, with the name that ``site`` takes in ``api_site_parameter``.
 
         :param limit: Most sites to return.
         """

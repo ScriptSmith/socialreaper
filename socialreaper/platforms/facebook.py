@@ -185,9 +185,7 @@ class Pages(Nodes):
             too: ``"shares"``, ``"reactions.summary(total_count)"``,
             ``"comments.summary(true)"``.
         :param limit: Most posts per Page.
-        :param since: Only posts made at or after this time: a ``datetime``,
-            a ``date``, Unix seconds, or a string the API understands such as
-            ``"2026-01-31"``.
+        :param since: Only posts made at or after this date or time.
         :param until: Only posts made before this time.
         """
         return _posts_of(self, "posts", fields, limit, since, until, params)
@@ -283,8 +281,8 @@ class Pages(Nodes):
             list is in its Page Insights reference.
         :param period: ``day``, ``week``, ``days_28``, ``month``, ``lifetime`` or
             ``total_over_range``. All of those a metric has, if not given.
-        :param since: Start of the time range. See :meth:`posts`.
-        :param until: End of the time range.
+        :param since: Start of the time range, a date or time.
+        :param until: End of the time range, a date or time.
         """
         return _insights_of(self, metrics, period, since, until, params)
 
@@ -316,7 +314,7 @@ class Posts(Nodes):
             ``reverse_chronological``, work too.
         :param filter: ``toplevel`` for comments made on the post itself (the
             API's default) or ``stream`` for those and every reply, in one list.
-        :param since: Only comments made at or after this time. See :meth:`Pages.posts`.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -559,6 +557,10 @@ def _percent(usage: Any) -> float:
 class Facebook(Client):
     """Client for the Facebook Graph API.
 
+    On the command line::
+
+        socialreaper facebook my-pages posts --limit 20
+
     :param access_token: A user, Page, system user or app access token.
     :param api_version: The Graph API version to call. Meta retires a version
         about two years after the next one comes out and then answers with
@@ -786,8 +788,8 @@ class Facebook(Client):
         """One Page, by id or by username (the name in its ``facebook.com`` address).
 
         Edges such as ``.posts()`` go straight to their own request without
-        fetching the Page first, so ``with_parent()`` on them adds ``id`` as
-        it is given here.
+        fetching the Page first, so :meth:`~socialreaper.Query.with_parent` on
+        them adds ``id`` as it is given here.
 
         :param fields: Fields to return, such as ``about``, ``category``,
             ``fan_count``, ``followers_count``, ``link`` and ``website``.

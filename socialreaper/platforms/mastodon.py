@@ -364,6 +364,10 @@ def _status_id(path: str) -> str | None:
 class Mastodon(Client):
     """Client for one Mastodon instance.
 
+    On the command line::
+
+        socialreaper mastodon hashtag chess --limit 20
+
     :param instance_url: The instance to ask, such as ``https://mastodon.social``.
     :param access_token: A user's access token for that instance. Optional:
         most public data is readable without one.
@@ -565,10 +569,10 @@ class Mastodon(Client):
         """One account, by name or by id.
 
         A name is ``user`` for an account on this instance and ``user@host``
-        for one on another server, with or without a leading ``@``. The
-        address of a profile page works too. The instance does not go looking
-        for an account on another server that it has never seen:
-        :meth:`search_accounts` with ``resolve=True`` does.
+        for one on another server, with or without a leading ``@``. The address
+        of a profile page works too. The instance does not go looking for an
+        account on another server that it has never seen:
+        :meth:`search_accounts` with ``resolve`` does.
 
         An ``id`` is the instance's own: the same account has a different id
         on every instance. With ``id``, edges such as ``.statuses()`` skip
@@ -660,11 +664,11 @@ class Mastodon(Client):
     ) -> Statuses:
         """The instance's public timeline, newest first.
 
-        An instance can close this timeline to visitors, or to everyone but
-        its moderators. Then the request fails with
+        An instance can close this timeline to visitors, or to everyone but its
+        moderators. Then the request fails with
         :class:`~socialreaper.AuthenticationError`, or returns nothing even
-        with a token. The setting is under
-        ``configuration.timelines_access`` in ``fetch("api/v2/instance")``.
+        with a token. The setting is under ``configuration.timelines_access``
+        in what ``api/v2/instance`` answers.
 
         :param limit: Most statuses to return.
         :param local: Only statuses posted on this instance.

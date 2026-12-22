@@ -316,7 +316,8 @@ class Videos(_Query):
 
         :param limit: Most threads per video.
         :param sort: ``time`` (newest first) or ``relevance``.
-        :param search_terms: Only threads that contain this text. Not with ``sort="relevance"``.
+        :param search_terms: Only threads that contain this text. Not when
+            sorting by relevance.
         :param text_format: ``html`` (the API's default) or ``plainText``, for
             each comment's ``textDisplay``.
         """
@@ -373,9 +374,9 @@ class CommentThreads(_Query):
         """All the replies to each thread's top-level comment.
 
         A thread already holds up to five replies. When those are all there
-        are, they are used as they are and no request is made. Replies that
-        had to be fetched do not carry ``snippet.videoId``;
-        ``with_parent()`` adds the thread's id to each.
+        are, they are used as they are and no request is made. Replies that had
+        to be fetched do not carry ``snippet.videoId``;
+        :meth:`~socialreaper.Query.with_parent` adds the thread's id to each.
 
         :param limit: Most replies per thread.
         :param text_format: ``html`` or ``plainText``. The default is what the
@@ -585,6 +586,10 @@ def _playlist_id(playlist: str) -> str:
 class YouTube(Client):
     """Client for the YouTube Data API v3.
 
+    On the command line::
+
+        socialreaper youtube channel @BBCNews videos --limit 10
+
     :param api_key: An API key from a Google Cloud project with the YouTube
         Data API v3 enabled. It is sent in the ``X-Goog-Api-Key`` header.
     :param options: See :class:`~socialreaper.ClientOptions`.
@@ -774,7 +779,8 @@ class YouTube(Client):
 
         :param limit: Most videos to return.
         :param region_code: The country, as an ISO 3166-1 alpha-2 code.
-        :param category_id: Only this video category. ``fetch("videoCategories", ...)`` lists them.
+        :param category_id: Only this video category. The ``videoCategories``
+            endpoint lists them.
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
         options = compact(
@@ -857,7 +863,7 @@ class YouTube(Client):
         quota, 100 requests a day unless the project has been given more. A
         result holds an id and a snippet; ``.videos()`` gets the full
         resources. The filters that start with ``video`` and ``event_type``
-        only work with ``type="video"``.
+        only work when ``type`` is ``video``.
 
         :param query: Text to search for. ``-word`` excludes and ``a|b`` matches either.
         :param limit: Most results to return.

@@ -25,6 +25,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import sys
 import textwrap
@@ -93,7 +94,12 @@ _PARAM = re.compile(r"^\s*:param (\w+):\s*(.*)$")
 _TRUE = ("true", "yes", "1")
 _FALSE = ("false", "no", "0")
 
-USAGE = "usage: socialreaper [options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
+USAGE = "socialreaper [options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
+
+DOCUMENTATION = "https://socialreaper.readthedocs.io/en/latest"
+
+#: The columns of a line of help where there is no terminal.
+WIDTH = 79
 
 #: The exit statuses of a run that did not succeed, which scripts depend on. The
 #: guide lists them.
@@ -459,12 +465,18 @@ def _next_steps(method: Callable[..., Any]) -> list[str]:
 
 
 def _plain(text: str) -> str:
-    """Docstring markup as plain text for a terminal."""
+    """Docstring markup as plain text for a terminal, with methods called what the line does."""
+
+    def method(match: re.Match[str]) -> str:
+        name = _command(match[1] or match[2])
+        return f"--{name}" if any(f"--{name}" in names for names, _, _ in OPTIONS) else name
+
+    text = re.sub(r":meth:`~?(?:[\w.]*\.)?(\w+)`|``\.(\w+)\(\)``", method, text)
     text = re.sub(r":\w+:`~?(?:[\w.]*\.)?([^`]+)`", r"\1", text)
     return text.replace("``", "")
 
 
-def _prose(text: str, width: int = 79) -> list[str]:
+def _prose(text: str, width: int = WIDTH) -> list[str]:
     """Docstring prose as lines for a terminal.
 
     Paragraphs are wrapped again, as removing markup shortens their lines,
@@ -477,14 +489,25 @@ def _prose(text: str, width: int = 79) -> list[str]:
         if any(line.startswith(" ") for line in block.splitlines()):
             lines += block.splitlines()
             continue
-        paragraph = re.sub(r"::$", ":", " ".join(block.split()))
-        lines += textwrap.wrap(paragraph, width, break_long_words=False, break_on_hyphens=False)
+        lines += _wrapped(re.sub(r"::$", ":", " ".join(block.split())), width)
     return lines
+
+
+def _wrapped(text: str, width: int, indent: str = "") -> list[str]:
+    """``text`` as lines of at most ``width``, those after the first with ``indent``."""
+    return textwrap.wrap(
+        text, width, subsequent_indent=indent, break_long_words=False, break_on_hyphens=False
+    )
 
 
 def _summary(obj: object) -> str:
     text = inspect.getdoc(obj) or ""
     return _plain(text.split("\n\n", 1)[0].replace("\n", " ").strip())
+
+
+def _summaries(cls: type) -> list[tuple[str, str]]:
+    """The steps of a client or query class, each with the first sentence about it."""
+    return [(_command(name), _summary(getattr(cls, name))) for name in _step_names(cls)]
 
 
 def _param_docs(obj: object) -> dict[str, str]:
@@ -1004,9 +1027,41 @@ def _option_hint(
 # -- help ------------------------------------------------------------------------
 
 
-def _table(rows: Sequence[tuple[str, str]], indent: str = "  ") -> list[str]:
-    width = max((len(left) for left, _ in rows), default=0)
-    return [f"{indent}{left.ljust(width)}  {right}".rstrip() for left, right in rows]
+def _usage(text: str, width: int) -> list[str]:
+    """A usage line, wrapped without parting a name from the ``...`` after it."""
+    lines = _wrapped(f"usage: {text}".replace(" ...", "\xa0..."), width, " " * 7)
+    return [line.replace("\xa0", " ") for line in lines]
+
+
+def _width(stream: IO[str]) -> int:
+    """The most columns that a line of help on ``stream`` can have."""
+    if not _is_terminal(stream):
+        return WIDTH
+    return max(shutil.get_terminal_size((WIDTH + 1, 24)).columns - 1, 40)
+
+
+def _table(
+    rows: Sequence[tuple[str, str]], indent: str = "  ", width: int | None = None
+) -> list[str]:
+    """Rows of two columns. With ``width``, the second one is wrapped to fit in it.
+
+    A first column that is too long for that has a line of its own.
+    """
+    longest = max((len(left) for left, _ in rows), default=0)
+    if width is None:
+        return [f"{indent}{left.ljust(longest)}  {right}".rstrip() for left, right in rows]
+    most = min(32, width // 2)
+    column = max((len(left) for left, _ in rows if len(left) <= most), default=2)
+    margin = " " * (len(indent) + column + 2)
+    lines: list[str] = []
+    for left, right in rows:
+        first, *others = _wrapped(right, width - len(margin)) or [""]
+        if len(left) > column and first:
+            lines.append(f"{indent}{left}")
+            left = ""
+        lines.append(f"{indent}{left.ljust(column)}  {first}".rstrip())
+        lines += [f"{margin}{other}" for other in others]
+    return lines
 
 
 def _described(parameter: inspect.Parameter, docs: Mapping[str, str], module: object) -> str:
@@ -1020,42 +1075,59 @@ def _described(parameter: inspect.Parameter, docs: Mapping[str, str], module: ob
     return f"{text} One of {', '.join(choices)}.".strip()
 
 
-def _global_options(only: Collection[str] | None = None) -> list[str]:
-    """The table of run-wide options, or of those whose long names are in ``only``."""
-    return _table(
-        [
-            (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
-            for names, placeholder, text in OPTIONS
-            if only is None or names[-1] in only
-        ]
+def _where_options_are(width: int) -> list[str]:
+    """The end of every page but the general one, which has the run-wide options."""
+    return _wrapped(
+        "socialreaper --help lists the options that go anywhere, such as -o and --total.", width
     )
 
 
-def _general_help(platforms: Mapping[str, type[Client]]) -> list[str]:
+def _general_help(platforms: Mapping[str, type[Client]], width: int = WIDTH) -> list[str]:
+    options = [
+        (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
+        for names, placeholder, text in OPTIONS
+    ]
+    ending = (
+        "exit status: 0 success, 1 failed, 2 wrong command line, 3 stopped but the same command "
+        "can continue later, 4 credentials missing or refused, 130 interrupted.",
+        "A value that starts with - goes after --, as in: youtube video -- -kJQP7kiw5Fk",
+        "Run 'socialreaper PLATFORM --help' for a platform's steps and credentials, and add "
+        "--help after any step for its options and what can follow it.",
+    )
     return [
-        USAGE,
+        *_usage(USAGE, width),
         "",
-        "Collect public data from social media platforms. Steps chain like the Python API:",
+        *_wrapped(
+            "Collect public data from social media platforms. Steps chain like the Python API:",
+            width,
+        ),
         "",
         "  socialreaper twitch user twitchdev videos --limit 20 -o videos.csv",
         "",
         "platforms:",
-        *_table([(name, cls.title) for name, cls in platforms.items()]),
+        *_table([(name, cls.title) for name, cls in platforms.items()], width=width),
         "",
         "options (anywhere on the line):",
-        *_global_options(),
+        *_table(options, width=width),
+        *(line for text in ending for line in ("", *_wrapped(text, width))),
         "",
-        "exit status: 0 success, 1 failed, 2 wrong command line, 3 stopped but the same",
-        "command can continue later, 4 credentials missing or refused, 130 interrupted.",
-        "",
-        "Run 'socialreaper PLATFORM --help' for a platform's steps and credentials,",
-        "and add --help after any step for its options and what can follow it.",
+        "documentation:",
+        f"  {DOCUMENTATION}/guide/cli.html",
     ]
 
 
-def _platform_help(cls: type[Client]) -> list[str]:
-    lines = [f"usage: socialreaper [options] {cls.name} [settings] STEP [arguments] [STEP ...]", ""]
-    lines.append(_summary(cls) or cls.title)
+def _example(cls: type[Client]) -> str | None:
+    """The command in the docstring of a client class: an indented line that starts with it."""
+    found = re.search(r"^ +(socialreaper .+)$", inspect.getdoc(cls) or "", re.MULTILINE)
+    return found.group(1) if found else None
+
+
+def _platform_help(cls: type[Client], width: int = WIDTH) -> list[str]:
+    usage = f"socialreaper [options] {cls.name} [settings] STEP [arguments] [STEP ...]"
+    lines = [*_usage(usage, width), "", *_wrapped(_summary(cls) or cls.title, width)]
+    example = _example(cls)
+    if example:
+        lines += ["", "example:", f"  {example}"]
     variables = [(credentials.env_name(cls.name, field), "") for field in cls.env]
     if variables:
         lines += ["", "credentials (environment variables, or lines in a .env file):"]
@@ -1071,11 +1143,10 @@ def _platform_help(cls: type[Client]) -> list[str]:
                     _described(p, docs, module),
                 )
                 for p in settings
-            ]
+            ],
+            width=width,
         )
-    blank = object.__new__(cls)
-    lines += ["", "starting points:"]
-    lines += _table([(name, _summary(method)) for name, method in _steps(blank).items()])
+    lines += ["", "starting points:", *_table(_summaries(cls), width=width)]
     generic = [
         ("fetch PATH [name=value ...]", "Call any endpoint once and print its JSON."),
         ("paginate PATH [name=value ...]", "Follow any list endpoint page by page."),
@@ -1085,9 +1156,11 @@ def _platform_help(cls: type[Client]) -> list[str]:
             ("operations [SEARCH]", "List the operations in the API's OpenAPI description."),
             ("call OPERATION [name=value ...]", "Call one of them by its id."),
         ]
-    lines += ["", "any endpoint:", *_table(generic)]
-    lines += ["", "global options (anywhere on the line):", *_global_options()]
-    lines += ["", "Add --help after any step to see its options and what can follow it."]
+    lines += ["", "any endpoint:", *_table(generic, width=width)]
+    if cls.__module__.startswith(f"{__package__}.platforms."):
+        lines += ["", "documentation:", f"  {DOCUMENTATION}/platforms/{cls.name}.html"]
+    more = "Add --help after any step to see its options and what can follow it."
+    lines += ["", *_wrapped(more, width), *_where_options_are(width)]
     return lines
 
 
@@ -1095,7 +1168,8 @@ _ENDPOINT_HELP = {
     "fetch": (
         "fetch PATH [name=value ...]",
         "Call any endpoint once and print its JSON. PATH is relative to the API's base "
-        "URL, or a full URL, and each name=value is a query parameter.",
+        "URL, or a full URL, and each name=value is a query parameter. Of the options for "
+        "output it takes -o, --pretty and --color.",
     ),
     "paginate": (
         "paginate PATH [name=value ...]",
@@ -1132,17 +1206,14 @@ _HARMLESS = {
 }
 
 
-def _endpoint_help(cls: type[Client], command: str) -> list[str]:
+def _endpoint_help(cls: type[Client], command: str, width: int = WIDTH) -> list[str]:
     usage, text = _ENDPOINT_HELP[command]
-    every = [names[-1] for names, _, _ in OPTIONS if names[-1] != "--page-size"]
-    used = (*_RUN_ONCE[command], *_ANY_COMMAND) if command in _RUN_ONCE else every
     return [
-        f"usage: socialreaper [options] {cls.name} {usage}",
+        *_usage(f"socialreaper [options] {cls.name} {usage}", width),
         "",
-        *textwrap.wrap(text, 79),
+        *_wrapped(text, min(width, WIDTH)),
         "",
-        "global options (anywhere on the line):",
-        *_global_options(used),
+        *_where_options_are(width),
     ]
 
 
@@ -1174,7 +1245,7 @@ def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
     return [p for p in parameters if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)]
 
 
-def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
+def _method_help(name: str, method: Callable[..., Any], width: int = WIDTH) -> list[str]:
     docs, module = _param_docs(method), _module(method)
     usage = [name]
     arguments: list[tuple[str, str]] = []
@@ -1190,11 +1261,15 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
         if parameter.kind == parameter.VAR_KEYWORD:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))
             continue
-        flag = f"--{_command(parameter.name)}" + ("" if _is_flag(parameter) else f" {label}")
-        default = parameter.default
+        option, default = _command(parameter.name), parameter.default
+        flag = f"--{option} {label}"
+        if _is_flag(parameter):
+            flag = f"--{option}, --no-{option}" if default is None else f"--{option}"
         required = default is parameter.empty and parameter.kind != parameter.VAR_POSITIONAL
         if required and parameter.kind == parameter.KEYWORD_ONLY:
             described = f"{described} Required.".strip()
+        elif default is True:
+            described = f"{described} On by default; --no-{option} turns it off.".strip()
         elif default is not False and default not in (parameter.empty, None, ()):
             described = f"{described} Default: {default}.".strip()
         if parameter.kind == parameter.KEYWORD_ONLY:
@@ -1207,21 +1282,30 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     text = inspect.getdoc(method) or ""
     fields = re.search(r"^\s*:(param|raises|returns?|rtype|type)\b", text, re.MULTILINE)
     prose = text[: fields.start()] if fields else text
-    lines = [f"usage: ... {' '.join(usage)} [options]"]
-    about = _prose(prose)
+    lines = _usage(f"... {' '.join(usage)} [options]", width)
+    about = _prose(prose, min(width, WIDTH))
     if about:
         lines += ["", *about]
     if arguments:
         named = f" (or as options, such as {flags[0]})" if flags else ""
         if flags and any(p.kind == p.POSITIONAL_ONLY for p in _positional(method)):
             named = f" (also as {', '.join(flags)})"
-        lines += ["", f"arguments{named}:", *_table(arguments)]
+        lines += ["", *_wrapped(f"arguments{named}:", width), *_table(arguments, width=width)]
+    cls, positional = _query_class(method), _positional(method)
+    following = _summaries(cls) if cls is not None else []
+    kinds = [_kinds(p, module) for p in positional if p.annotation is not p.empty]
+    # An id that can be an int is a number, also where it is given as text.
+    if len(kinds) < len(positional) or any(str in kind and int not in kind for kind in kinds):
+        # A required word is never taken for a step.
+        more = rest or any(p.default is not p.empty for p in positional)
+        step = " or names a step" if following and more else ""
+        dashes = f"Put -- before a word that starts with -{step}: {name} -- WORD"
+        lines += ["", *_wrapped(dashes, width)]
     if options:
-        lines += ["", "options:", *_table(options)]
-    lines += ["", "global options (anywhere on the line):", *_global_options()]
-    following = _next_steps(method)
+        lines += ["", "options:", *_table(options, width=width)]
     if following:
-        lines += ["", "can be followed by: " + ", ".join(following)]
+        lines += ["", "can be followed by:", *_table(following, width=width)]
+    lines += ["", *_where_options_are(width)]
     return lines
 
 
@@ -2631,19 +2715,19 @@ def _main(
             return 0
         return _run(query, settings, query_words, out, err, client, signals, handler)
     except _Help as request:
-        target = request.target
+        target, width = request.target, _width(out)
         if target is None:
-            lines = _general_help(platforms or {})
+            lines = _general_help(platforms or {}, width)
         elif isinstance(target, tuple):
-            lines = _endpoint_help(*target)
+            lines = _endpoint_help(*target, width)
         elif isinstance(target, type) and issubclass(target, Client):
-            lines = _platform_help(target)
+            lines = _platform_help(target, width)
         elif inspect.ismethod(target) or inspect.isfunction(target):
-            lines = _method_help(request.name, target)
+            lines = _method_help(request.name, target, width)
         else:
             rows = [(step, _summary(method)) for step, method in _steps(target).items()]
             lines = (
-                ["steps that can follow:", *_table(rows)]
+                ["steps that can follow:", *_table(rows, width=width)]
                 if rows
                 else ["nothing can follow this step"]
             )

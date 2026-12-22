@@ -184,8 +184,12 @@ is final. The old names are gone without aliases.
   holds the progress of `.resumable()`, which it used to show as a garbled
   command.
 - `--load` says so when it is given a path or an empty name.
-- Help lists the options that go anywhere after every subcommand, and is no
-  longer wrapped or read as markup.
+- Only `socialreaper --help` lists the options that go anywhere. The help of a
+  step says what each step that can follow gives, and the help of a platform has
+  an example and a link to its page in the documentation.
+- Help fits the width of the terminal, or 79 columns where there is none. Its
+  tables used to run past the edge. Square brackets in it are no longer read as
+  markup.
 
 ### Fixed: resuming
 

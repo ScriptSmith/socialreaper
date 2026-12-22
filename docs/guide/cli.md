@@ -28,13 +28,16 @@ dashes for underscores.
 ## Finding your way
 
 ```sh
-socialreaper --help                          # options and the list of platforms
-socialreaper twitch --help                   # credentials and starting points
+socialreaper --help                          # the list of platforms, and the options that go anywhere
+socialreaper twitch --help                   # credentials and starting points, with an example
 socialreaper twitch user --help              # a step's arguments and options, and what can follow
 socialreaper twitch user twitchdev --help    # the same, part way along a chain
 ```
 
-Help needs no credentials and sends no requests.
+Help needs no credentials and sends no requests. It is wrapped to the width of
+the terminal, or to 79 columns when it goes to a file or a pipe. The options
+that go anywhere on the line, such as `-o` and `--total`, are only in the
+first of these.
 
 `--load MODULE` adds the platforms a module of your own defines, and the
 `SOCIALREAPER_PLATFORMS` environment variable names modules to load on every

@@ -104,12 +104,12 @@ class Blogs(_Query):
     ) -> Posts:
         """Each blog's published posts, newest first.
 
-        Posts come in the Neue Post Format: ``type`` is always ``blocks``,
-        the content is a list of blocks under ``content``, the reblog trail
-        is under ``trail``, and ``original_type`` says what kind of post it
-        was. ``npf=False`` gives the older format instead, with HTML in
-        fields that depend on the post's type (``body``, ``caption``, ...).
-        In that format Tumblr shows nearly every recent post as a text post.
+        Posts come in the Neue Post Format: ``type`` is always ``blocks``, the
+        content is a list of blocks under ``content``, the reblog trail is
+        under ``trail``, and ``original_type`` says what kind of post it was.
+        The legacy format, without ``npf``, has HTML instead, in fields that
+        depend on the post's type (``body``, ``caption``, ...). In that format
+        Tumblr shows nearly every recent post as a text post.
 
         Tumblr pages by publish time, to the second, and can skip a post
         published in the same second as the last post of a page.
@@ -118,15 +118,17 @@ class Blogs(_Query):
         :param type: Only posts of this kind: ``text``, ``photo``, ``quote``,
             ``link``, ``chat``, ``audio``, ``video`` or ``answer``.
         :param tag: Only posts with this tag, or with all of up to four tags.
-        :param since: Only posts published after this time. Best with ``order="asc"``.
+        :param since: Only posts published after this time. Best with the order
+            ``asc``.
         :param until: Only posts published before this time.
         :param order: ``desc`` (newest first, the default) or ``asc`` (oldest first).
-        :param npf: Return the Neue Post Format. False returns the legacy format.
+        :param npf: Return posts in the Neue Post Format rather than the legacy
+            one.
         :param notes_info: Include the first 50 or so notes of each post under
             ``notes``. :meth:`Posts.notes` gets all of them.
         :param reblog_info: Include the ``reblogged_from_*`` and ``reblogged_root_*`` fields.
-        :param filter: With ``npf=False``, return ``text`` (plain text) or
-            ``raw`` (as the author typed it) instead of HTML.
+        :param filter: For the legacy format, ``text`` (plain text) or ``raw``
+            (as the author typed it) instead of HTML.
         """
         client = self._client
         options = {
@@ -155,14 +157,15 @@ class Blogs(_Query):
         """The posts each blog has liked, most recently liked first.
 
         Only blogs that share their likes allow this (``share_likes`` in the
-        blog's information). The others raise
+        blog's information). The others fail with
         :class:`~socialreaper.ForbiddenError`. Each post has a
         ``liked_timestamp``.
 
         :param limit: Most posts per blog.
         :param since: Only posts liked after this time.
         :param until: Only posts liked before this time.
-        :param npf: Return the Neue Post Format. False returns the legacy format.
+        :param npf: Return posts in the Neue Post Format rather than the legacy
+            one.
         """
         client = self._client
         options = {
@@ -410,6 +413,10 @@ def _windows(response: Response) -> dict[str, tuple[int, float]]:
 class Tumblr(Client):
     """Client for the Tumblr API, version 2.
 
+    On the command line::
+
+        socialreaper tumblr blog staff posts --limit 20
+
     :param api_key: The OAuth consumer key of a registered application.
     :param options: See :class:`~socialreaper.ClientOptions`.
     """
@@ -631,8 +638,10 @@ class Tumblr(Client):
 
         :param limit: Most posts to return.
         :param until: Only posts published (or featured) before this time.
-        :param npf: Return the Neue Post Format. False returns the legacy format.
-        :param filter: With ``npf=False``, ``text`` or ``raw`` instead of HTML.
+        :param npf: Return posts in the Neue Post Format rather than the legacy
+            one.
+        :param filter: For the legacy format, ``text`` (plain text) or ``raw``
+            (as the author typed it) instead of HTML.
         """
         options = {
             "tag": tag,
