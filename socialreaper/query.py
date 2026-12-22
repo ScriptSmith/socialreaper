@@ -148,7 +148,7 @@ State: TypeAlias = dict[str, Any]
 DONE: Final[State] = {"done": True}
 
 # The keys each kind of node puts in its checkpoints.
-_PAGED = frozenset({"request", "given", "carry"})
+_PAGED = frozenset({"request", "given", "carry", "refused"})
 _NESTED = frozenset({"parent", "child", "key", "waiting", "cut"})
 _LOOKUP = frozenset({"parent", "left", "asked"})
 _CUSTOM = frozenset({"skip"})
@@ -341,6 +341,12 @@ def _name(item: Any, key: Callable[[Any], Any]) -> Any:
     return None
 
 
+def _item_name(item: Any, key: Callable[[Any], Any] | None) -> Any:
+    """The id of an item, or else what ``key`` finds."""
+    name = _name(item, _id)
+    return _name(item, key) if name is None and key is not None else name
+
+
 #: What a checkpoint holds in place of the value of a credential parameter.
 _WITHHELD = "REDACTED"
 
@@ -451,6 +457,44 @@ def _at(body: Any, place: Sequence[Any]) -> Any:
     return body
 
 
+def _mark(data: Any) -> str:
+    """A short hash that tells an item, or the dictionary of a request, from others."""
+    text = json.dumps(data, sort_keys=True, default=str)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _marks(items: Sequence[Any], key: Callable[[Any], Any] | None) -> Counter[Any] | None:
+    """The name and the mark of each item of a page, or ``None`` if an item has no name."""
+    with contextlib.suppress(Exception):
+        marks = Counter((_item_name(item, key), _mark(item)) for item in items)
+        return None if any(name is None for name, _ in marks) else marks
+    return None
+
+
+def _alike(page: Counter[Any] | None, before: Counter[Any] | None) -> bool:
+    """Whether two pages have the same items, going by their :func:`_marks`.
+
+    The names have to be the same, and more than half of the items unchanged.
+    Rows about one thing can share an id, such as a count for each day. And the
+    counts of a few items can change between two requests for the same page.
+    """
+    if not page or not before:
+        return False
+    names, earlier = (Counter(name for name, _ in each.elements()) for each in (page, before))
+    return names == earlier and 2 * (page & before).total() > page.total()
+
+
+#: How many pages in a row may have the same items as the page before each of them. On a busy
+#: list that is paged by number, new items can move a whole page down, so one or two mean nothing.
+_SAME_PAGES = 3
+
+_CIRCLE = (
+    "the next page would have the items of an earlier one again, and the list would never end. "
+    "The API may have no more items, or may ignore what asks for the next page. "
+    "A limit stops the query before this error."
+)
+
+
 class Node(Generic[T]):
     """One step of a query: something that can produce a flow of items."""
 
@@ -494,6 +538,16 @@ class Paged(Node[T]):
     moved to a later page is left out there. ``key`` finds an id for an item
     without an ``id``, and a :class:`Query` sets it to its own. Items that
     have neither are counted.
+
+    A page whose next request is the one that got it ends the list. A list that
+    goes round in circles raises :class:`~socialreaper.SchemaError` in the
+    same way as a :attr:`Page.problem`: when the next request is one that this
+    run has sent before, when three pages in a row have had the same items as
+    the page before them, or when a page that ends the list has the same items
+    as the page before. Two pages have the same items if they have the same
+    ids and more than half of the items are unchanged. A later run starts with
+    no memory of the requests, so it can go round once more, but it does not
+    send the request that this one refused.
     """
 
     request: Request
@@ -508,30 +562,62 @@ class Paged(Node[T]):
         request: Request | None = self.request
         given: list[Any] = []
         carry = self.carry
+        refused: str | None = None
         if state:
             if "request" in state:
                 request = _restored(state["request"], self.request)
             given, carry = list(state["given"]), state.get("carry", carry)
+            refused = state.get("refused")
+        sent: set[str] = set()
+        before: Counter[Any] | None = None
+        same = 0
         while request is not None:
+            sent.add(_mark(request.to_dict()))
             response = yield from client._exchange(request)
             page = self.parse(response) if self.carry is None else self.parse(response, carry)
-            following = page.next if page.next != request else None
             items, moved = _ungiven(page.items, given, self.key)
+            # A consumer can change the items once it has them.
+            marks = _marks(page.items, self.key)
+            same = same + 1 if _alike(marks, before) else 0
+            before = marks
+            following, problem = page.next, page.problem
+            stop: str | None = None
+            if following is not None and problem is None:
+                # A checkpoint holds this one, so it is made without credentials.
+                mark = _mark(_saved(following, self.request))
+                ends = following == request
+                circles = (
+                    same > 0 if ends else _mark(following.to_dict()) in sent or same >= _SAME_PAGES
+                )
+                if circles or (mark == refused and not moved):
+                    stop, problem = mark, client._failure(response, SchemaError, message=_CIRCLE)
+                elif ends:
+                    following = None
             after = DONE if following is None else self._place(following, moved, page.carry)
             for position, (item, name) in enumerate(items, 1):
                 given = [*given, name]
-                last = position == len(items) and page.problem is None
-                yield Emit(item, after if last else self._place(request, given, carry))
-            if page.problem is not None:
-                raise page.problem
+                last = position == len(items) and problem is None
+                yield Emit(item, after if last else self._place(request, given, carry, stop))
+            if problem is not None:
+                if stop is not None and not items:
+                    yield Place(self._place(request, given, carry, stop))
+                raise problem
             if not items and following is not None:
                 yield Place(after)
-            given, request, carry = moved, following, page.carry
+            given, request, carry, refused = moved, following, page.carry, None
         return None
 
-    def _place(self, request: Request, given: list[Any], carry: Any) -> State:
+    def _place(
+        self, request: Request, given: list[Any], carry: Any, refused: str | None = None
+    ) -> State:
+        """The checkpoint for a place in a page.
+
+        :param refused: The mark of the request for the page after it, if that is not to be sent.
+        """
         place: State = {"request": _saved(request, self.request), "given": given}
-        return place if self.carry is None else {**place, "carry": carry}
+        if self.carry is not None:
+            place["carry"] = carry
+        return place if refused is None else {**place, "refused": refused}
 
 
 def _ungiven(
@@ -545,9 +631,7 @@ def _ungiven(
     left = Counter(given)
     found = []
     for item in items:
-        name = _name(item, _id)
-        if name is None and key is not None:
-            name = _name(item, key)
+        name = _item_name(item, key)
         if left[name] > 0:
             left[name] -= 1
         else:

@@ -110,6 +110,13 @@ is final. The old names are gone without aliases.
   `ConfigurationError` after the first. One that declares it and does not pass
   it to the connection raises `SchemaError`. Both used to give the first page
   twice and end as if they were complete.
+- A list whose pages lead round in a circle raises `SchemaError` after the items
+  of the page that closes it, and so does one that gives the same items on four
+  pages in a row, as from an API that ignores the page number. Both used to go on
+  for ever, at the cost of a request a page. An API that ignores the cursor and
+  answers with the first page again raises it too, where the query ended as if it
+  were complete. Pages have the same items if the ids are the same and more than
+  half of the items have not changed.
 - `with_parent()` and `--with-parent` raise `ConfigurationError` on a query with
   no parents to name, such as `posts().with_parent("post_id").comments()`, where
   they did nothing. They also raise it when an item already has something else

@@ -26,6 +26,7 @@ from socialreaper import (
     Request,
     Response,
     Retry,
+    SchemaError,
     ServerError,
     StackExchange,
 )
@@ -440,6 +441,285 @@ def test_a_problem_with_the_next_page_ends_one_parent_after_its_items(collect):
     assert ids(collect(comments().skip_errors())) == ["p0c0", "p0c1", "p1c0", "p1c1"]
     # A step that reaches its own limit first goes on to the next parent.
     assert ids(collect(comments(limit=2))) == ["p0c0", "p0c1", "p1c0", "p1c1"]
+
+
+def book(**pages: tuple[list[Any], str | None]) -> tuple[Toy, list[str]]:
+    """A client of an API that answers each cursor with some items and the next cursor.
+
+    The first page is called ``start``. Also the list of the cursors asked for.
+    """
+    asked: list[str] = []
+
+    def answer(request: Request) -> Any:
+        asked.append(str(request.params.get("cursor", "start")))
+        assert len(asked) < 1000, "the list does not end"
+        items, following = pages[asked[-1]]
+        body = {"items": [{"id": item} if isinstance(item, str) else item for item in items]}
+        return json_response(body if following is None else {**body, "next": following})
+
+    client = Toy(transport=MockTransport(answer))
+    instant(client)
+    return client, asked
+
+
+def until_circle(collect: Any, query: Query[Any]) -> tuple[list[Any], Any]:
+    """The items before a query finds that its list goes in circles, and where it had got to."""
+    got: list[Any] = []
+
+    def keep(item: Any) -> Any:
+        got.append(item)
+        assert len(got) < 1000, "the list does not end"
+        return item
+
+    with pytest.raises(SchemaError, match="the list would never end") as caught:
+        collect(query.map(keep))
+    return got, json.loads(json.dumps(caught.value.checkpoint))
+
+
+@pytest.mark.parametrize("last", ["start", "b", "c"])
+def test_cursors_that_come_round_again_end_with_an_error(collect, last):
+    pages: dict[str, Any] = {
+        "start": (["p0", "p1"], "b"),
+        "b": (["p2"], "c"),
+        "c": ([], "d"),
+        "d": (["p3", "p4"], None if last == "start" else last),
+    }
+    client, asked = book(**pages)
+    if last == "start":
+        assert ids(collect(client.posts())) == ["p0", "p1", "p2", "p3", "p4"]
+        return
+    got, checkpoint = until_circle(collect, client.posts())
+    assert ids(got) == ["p0", "p1", "p2", "p3", "p4"]
+    assert asked == ["start", "b", "c", "d"]
+    # Later runs ask for the last page again, to see whether it leads on now.
+    for _ in range(2):
+        asked.clear()
+        got, checkpoint = until_circle(collect, client.posts().resume(checkpoint))
+        assert (got, asked) == ([], ["d"])
+    pages["d"] = (["p3", "p4"], "e")
+    client, _ = book(**pages, e=(["p5"], None))
+    assert ids(collect(client.posts().resume(checkpoint))) == ["p5"]
+
+
+def test_a_cursor_with_the_name_of_a_credential_is_told_apart(collect):
+    class Tokens(Toy):
+        def _page(self, response: Response) -> Page[Item]:
+            page = super()._page(response)
+            following = page.next and Request.get("posts", token=page.next.params["cursor"])
+            return Page(page.items, following)
+
+    def answer(request: Request) -> Any:
+        number = int(str(request.params.get("token", 0)))
+        return json_response({"items": [{"id": number}], "next": (number + 1) % 5})
+
+    client = Tokens(transport=MockTransport(answer))
+    instant(client)
+    assert until_circle(collect, client.posts())[0] == [{"id": n} for n in (0, 1, 2, 3, 4, 0)]
+
+
+@pytest.mark.parametrize("first", [{}, {"token": "0"}])
+def test_a_circle_is_found_in_a_list_whose_cursor_is_in_the_body(collect, first):
+    class Posted(Toy):
+        def _page(self, response: Response) -> Page[Item]:
+            body = response.json()
+            sent = response.request.json
+            return Page(
+                body["items"], response.request.replace(json={**sent, "token": body["next"]})
+            )
+
+    asked: list[str] = []
+
+    def answer(request: Request) -> Any:
+        asked.append(request.json.get("token", "0"))
+        number = int(asked[-1])
+        after = leads.get(number, number + 1)
+        return json_response({"items": [{"id": number}], "next": str(after)})
+
+    client = Posted(transport=MockTransport(answer))
+    instant(client)
+
+    def posts() -> Query[Item]:
+        request = Request("POST", "posts", json={"q": "cats", **first})
+        return Query(client, Paged(request, client._page))
+
+    # The first request is sent again only if it had the cursor.
+    for back in (0, 2):
+        leads = {4: back}
+        asked.clear()
+        got, checkpoint = until_circle(collect, posts())
+        again = [0] if back == 0 and not first else []
+        assert [item["id"] for item in got] == [0, 1, 2, 3, 4, *again]
+        last = asked[-1]
+        for _ in range(2):
+            asked.clear()
+            got, checkpoint = until_circle(collect, posts().resume(checkpoint))
+            assert (got, asked) == ([], [last])
+    leads = {6: 6}
+    got = collect(posts().resume(checkpoint))
+    assert [item["id"] for item in got] == [5, 6]
+
+
+def test_a_circle_is_found_in_a_later_run_from_wherever_it_starts(collect):
+    client, asked = book(start=(["p0"], "a"), a=(["p1", "p2"], "b"), b=(["p3", "p4"], "a"))
+    for taken in range(1, 6):
+        iterator = iter(client.posts())
+        first = [next(iterator) for _ in range(taken)]
+        asked.clear()
+        got, checkpoint = until_circle(collect, client.posts().resume(iterator.checkpoint))
+        assert ids(first + got)[:5] == ["p0", "p1", "p2", "p3", "p4"]
+        assert len(asked) <= 3
+        assert until_circle(collect, client.posts().resume(checkpoint))[0] == []
+
+
+def test_an_empty_page_can_close_a_circle(collect):
+    client, asked = book(start=(["p0"], "a"), a=([], "b"), b=([], "a"))
+    got, checkpoint = until_circle(collect, client.posts())
+    assert (ids(got), asked) == (["p0"], ["start", "a", "b"])
+    asked.clear()
+    assert until_circle(collect, client.posts().resume(checkpoint))[0] == []
+    assert asked == ["b"]
+
+
+def test_a_circle_comes_after_the_items_of_its_page_and_a_limit_before_it(collect):
+    client, _ = book(start=(["p0"], "a"), a=(["p1"], "b"), b=(["p2"], "a"))
+    assert ids(collect(client.posts(limit=3))) == ["p0", "p1", "p2"]
+    assert ids(collect(client.posts().limit(3))) == ["p0", "p1", "p2"]
+
+
+class Numbered(Toy):
+    """Asks for pages by number, up to the first without items."""
+
+    def _page(self, response: Response) -> Page[Item]:
+        items = response.json()["items"]
+        number = int(str(response.request.params.get("page", 1))) + 1
+        return Page(items, response.request.with_params(page=number) if items else None)
+
+
+def test_an_api_that_ignores_the_page_number_ends_with_an_error(collect):
+    served = [["p0", "p1"]] * 100
+    asked: list[int] = []
+
+    def answer(request: Request) -> Any:
+        asked.append(int(str(request.params.get("page", 1))))
+        items = served[asked[-1] - 1] if asked[-1] <= len(served) else []
+        return json_response({"items": [{"id": item} for item in items]})
+
+    client = Numbered(transport=MockTransport(answer))
+    instant(client)
+    got, checkpoint = until_circle(collect, client.posts())
+    assert asked == [1, 2, 3, 4]
+    assert ids(got) == ["p0", "p1"] * 4
+    for _ in range(2):
+        asked.clear()
+        got, checkpoint = until_circle(collect, client.posts().resume(checkpoint))
+        assert (got, asked) == ([], [4])
+    # Once the API goes by the number, so does the query.
+    served[:] = [[f"q{n}", f"r{n}"] for n in range(6)]
+    assert ids(collect(client.posts().resume(checkpoint))) == ["q3", "r3", "q4", "r4", "q5", "r5"]
+
+
+@pytest.mark.parametrize(
+    "served",
+    [
+        # New items can move everything down by a page or two between two requests.
+        [["p0", "p1"]] * 3 + [["p2", "p3"]] * 3 + [["p4"]],
+        # Another item is enough.
+        [["p0", "p1"], ["p0", "p1"], ["p0", "p1"], ["p1"], ["p0", "p1"], ["p0", "p1"]],
+        # Without ids there is no telling.
+        [[{"name": "ada"}, "p0"]] * 9,
+    ],
+)
+def test_pages_that_only_look_alike_do_not_end_a_list(collect, served):
+    def answer(request: Request) -> Any:
+        number = int(str(request.params.get("page", 1)))
+        items = served[number - 1] if number <= len(served) else []
+        return json_response({"items": [{"id": i} if isinstance(i, str) else i for i in items]})
+
+    client = Numbered(transport=MockTransport(answer))
+    instant(client)
+    assert len(collect(client.posts())) == sum(map(len, served))
+
+
+def day(number: int, rows: int = 1, constant: int = 0) -> list[Item]:
+    """Rows for a day that have the ids of what they count, some with a count of the day."""
+    counts = [{"id": f"views{n}", "day": number} for n in range(rows)]
+    return [*counts, *({"id": f"total{n}", "count": 5} for n in range(constant))]
+
+
+@pytest.mark.parametrize(("rows", "constant"), [(1, 0), (3, 1), (2, 2)])
+@pytest.mark.parametrize("itself", [False, True])
+def test_rows_that_share_an_id_are_not_the_same_items(collect, rows, constant, itself):
+    pages: dict[str, Any] = {
+        f"d{n}": (day(n, rows, constant), f"d{n + 1}" if n < 7 else "d7" if itself else None)
+        for n in range(1, 8)
+    }
+    client, asked = book(start=(day(0, rows, constant), "d1"), **pages)
+    want = [row for n in range(8) for row in day(n, rows, constant)]
+    assert collect(client.posts()) == want
+    assert asked == ["start", *pages]
+
+
+def test_an_api_that_ignores_the_page_number_is_found_while_counts_change(collect):
+    asked: list[Any] = []
+
+    def answer(request: Request) -> Any:
+        asked.append(request.params.get("page"))
+        # The views of two of the five go up with every request.
+        views = [len(asked), len(asked), 0, 0, 0]
+        return json_response(
+            {"items": [{"id": n, "views": count} for n, count in enumerate(views)]}
+        )
+
+    client = Numbered(transport=MockTransport(answer))
+    instant(client)
+    got, checkpoint = until_circle(collect, client.posts())
+    assert (len(got), len(asked)) == (20, 4)
+    assert until_circle(collect, client.posts().resume(checkpoint))[0] == []
+    assert len(asked) == 5
+
+
+def test_what_a_consumer_does_to_the_items_does_not_count(collect):
+    def label(item: Item) -> Item:
+        labels.append(item)
+        item["label"] = len(labels)
+        return item
+
+    def forget(item: Item) -> Item:
+        del item["day"]
+        return item
+
+    labels: list[Item] = []
+    client = Numbered(transport=MockTransport(lambda _: json_response({"items": day(1, 2)})))
+    instant(client)
+    assert len(until_circle(collect, client.posts().map(label))[0]) == 8
+
+    pages: dict[str, Any] = {f"d{n}": (day(n), f"d{n + 1}") for n in range(1, 8)}
+    client, _ = book(start=(day(0), "d1"), **pages, d8=(day(8), None))
+    assert collect(client.posts().map(forget)) == [{"id": "views0"}] * 9
+
+
+def test_a_page_that_leads_to_itself_ends_a_list_unless_its_items_came_before(collect):
+    # Some APIs give the same cursor again when there is no more.
+    for last in (["p2"], []):
+        client, asked = book(start=(["p0", "p1"], "a"), a=(last, "a"))
+        assert ids(collect(client.posts())) == ["p0", "p1", *last]
+        assert asked == ["start", "a"]
+    # One that ignores the cursor gives the first page again, and has more.
+    client, asked = book(start=(["p0", "p1"], "a"), a=(["p0", "p1"], "a"))
+    got, checkpoint = until_circle(collect, client.posts())
+    assert (ids(got), asked) == (["p0", "p1"] * 2, ["start", "a"])
+    asked.clear()
+    assert until_circle(collect, client.posts().resume(checkpoint))[0] == []
+    assert asked == ["a"]
+
+
+def test_a_checkpoint_does_not_grow_with_the_list():
+    pages: dict[str, Any] = {f"c{n}": ([f"p{n}"], f"c{n + 1}") for n in range(300)}
+    client, _ = book(start=(["first"], "c0"), **pages, c300=(["last"], None))
+    iterator = iter(client.posts())
+    sizes = [len(json.dumps(iterator.checkpoint)) for _ in iterator]
+    assert len(sizes) == 302
+    assert max(sizes) <= sizes[0] + 10
 
 
 def test_with_parent_reaches_through_a_total_limit(collect):

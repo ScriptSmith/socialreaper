@@ -126,7 +126,9 @@ class SchemaError(ResponseError):
 
     The API has changed in a way the client does not know about. Skipping
     parents would not help, since every response would lack it, so
-    :meth:`~socialreaper.Query.skip_errors` never skips this error.
+    :meth:`~socialreaper.Query.skip_errors` never skips this error. It is also
+    raised for a list that leads back to pages it has given already, and so
+    would never end.
     """
 
 

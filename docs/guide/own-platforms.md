@@ -383,6 +383,16 @@ says there are more and gives no cursor, return the error with the items:
 error, and a query whose limit is reached by then never sees it. An error
 raised while the page is read loses the items.
 
+A page whose next request is the one that got it ends the list, since some APIs
+give the last cursor again when there is no more. A list that goes round in
+circles raises `SchemaError` after the items of the page: when it leads back to
+an earlier request, when it gives the same items again and the same cursor with
+them, or when four pages in a row have the same items, as from an API that
+ignores the page number. Two pages count as having the same items if they have the
+same ids and more than half of the items are unchanged. Rows that share an id,
+such as one for each day, are not taken for one another, and a few view counts can
+change between two requests. Pages with an item that has no id are not compared.
+
 {class}`~socialreaper.query.Limited` stops another step after a number of
 items, and {class}`~socialreaper.query.Ending` ends one at an error that means
 the list is over.

@@ -870,10 +870,13 @@ def test_a_malformed_link_is_an_error_after_the_items_of_its_page():
 
 def test_search_stops_quietly_at_the_first_thousand_results():
     link = f'<{API}/search/repositories?q=stars%3A%3E1&per_page=100&page=11>; rel="next"'
-    page = {"total_count": 5892, "incomplete_results": False, "items": [{"id": 1}] * 100}
+    page = {"total_count": 5892, "incomplete_results": False}
     client, transport = offline(
         *[
-            json_response(page, headers={"link": link.replace("page=11", f"page={n}")})
+            json_response(
+                {**page, "items": [{"id": 100 * n + place} for place in range(100)]},
+                headers={"link": link.replace("page=11", f"page={n}")},
+            )
             for n in range(2, 12)
         ]
     )
