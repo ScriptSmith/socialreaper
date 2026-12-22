@@ -205,7 +205,8 @@ usual.
   not lose it. From 1,000 rows on, a line on standard error says that the file
   is being written. On standard output each run prints a CSV of its own, with a
   header row.
-- JSON output cannot be added to, so it does not work with `--checkpoint`.
+- A JSON array in a file cannot be added to, so `--checkpoint` refuses `-o` with
+  JSON. On standard output each run prints an array of its own.
 - The file belongs to one command, and any other command refuses it. What
   counts is the platform, the steps and their arguments, however they are
   written: `--limit 12` is `--limit=12`, and options can come in another order.
@@ -355,9 +356,9 @@ with `-`.
 only once, as after a step, and it works like `--total`: with both, the run
 stops at the smaller.
 
-`fetch` prints one response, or writes it to the file `-o` names, and takes
-`--pretty` and `--color` but none of the other output options. `paginate` and
-`call` follow pages and take all of them. `operations` takes none. Options that
+`fetch` prints one response as JSON, or writes it to the file `-o` names. Of the
+other output options it takes `--pretty`, `--color` and `-f json` or `-f jsonl`,
+which come to the same. `paginate` and `call` follow pages and take all of them. `operations` takes none. Options that
 would change nothing are not refused: `--progress` and `--skip-errors` for
 `fetch`, and those two, `--pretty` and `--color` for `operations`. None of the
 four commands takes `--page-size`, since each API has a name of its own for it:

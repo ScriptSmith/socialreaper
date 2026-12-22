@@ -33,9 +33,10 @@ logging.getLogger("socialreaper").setLevel(logging.INFO)
 ```
 
 Setting the level of the `socialreaper` logger alone keeps out the HTTP
-library's own log, which lists every URL. socialreaper's log never contains
-credentials. It also hides keys and passwords in the URLs the HTTP library
-logs, but other libraries' logs are out of its reach.
+library's own log, which lists every URL. Neither log shows the credentials that
+you give to a client, or the value of a parameter with the name of a credential,
+such as `access_token`. The logs of other libraries are out of socialreaper's
+reach.
 
 For a progress display of your own, `client.stats` counts the requests and
 retries so far and says what the client is waiting for, and until when:
@@ -139,11 +140,16 @@ Everything socialreaper raises derives from
 | {class}`~socialreaper.ForbiddenError` | Credentials are fine but may not do this. | No |
 | {class}`~socialreaper.NotFoundError` | The thing asked for does not exist or is hidden. | No |
 | {class}`~socialreaper.BadRequestError` | The API rejected a parameter. | No |
+| {class}`~socialreaper.BlockedError` | The service refuses the client as a whole, for example its network address, and would refuse any other request too. | No |
 | {class}`~socialreaper.ResponseError` | The API answered with something unreadable. | Maybe |
+| {class}`~socialreaper.SchemaError` | An answer lacks something the client depends on, such as the cursor of the next page, or a list leads back to pages that it has given. The API has changed, or a GraphQL query does not ask for what is needed. A kind of `ResponseError`. | No, look for a newer version of socialreaper or correct the query |
 
-The last four of the "no" rows share the base class
-{class}`~socialreaper.FatalApiError`. Problems found before any request, such
-as a missing credential, raise {class}`~socialreaper.ConfigurationError`.
+The rows from `AuthenticationError` to `BlockedError` share the base class
+{class}`~socialreaper.FatalApiError`. A mistake in the arguments or the
+settings, such as a missing credential, raises
+{class}`~socialreaper.ConfigurationError`, which is no `ApiError`. Nearly all
+are found before any request. A few show only while a query runs, such as a
+function given to `where` that returns something to await.
 The command line has an exit status for each kind, listed in [](cli.md).
 
 An `ApiError` carries what you need to act on it:
@@ -157,8 +163,12 @@ except RateLimitError as error:
     print("try again in", error.retry_after, "seconds")
 except ApiError as error:
     print(error.platform, error.status, error.code, error.message)
-    print(error.request.describe())  # the request, without credentials
+    if error.request is not None:
+        print(error.request.describe())  # the request, without credentials
 ```
+
+`error.request` and `error.response` are `None` where there was none, as in the
+`NotFoundError` of `one()` on a query without items.
 
 Error messages, logs and `error.request` never contain the credentials the
 client adds. If the API repeats one in its answer, `error.message` and

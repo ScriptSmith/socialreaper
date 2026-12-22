@@ -250,8 +250,9 @@ for comment in comments:
 
 A number in a path is a position in a list, counted from 0, so
 `"snippet.tags.0"` is the first tag. A path that an item does not have gives
-`None`, so every result has the same keys. Keep an id among the values: a
-resumed collection can deliver an item twice, and the id is how to tell.
+`None`, so every result has the same keys. Keep an id among the values. A
+resumed collection can give an item again, after a crash or where a list with
+numbered pages has changed, and the id is how to tell. See [](resuming.md).
 
 To read one value in code of your own, {func}`socialreaper.tools.get` takes
 the same paths, and returns `None`, or a default you give, where there is

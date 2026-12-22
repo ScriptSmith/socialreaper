@@ -6,10 +6,14 @@ start again from one instead of from the beginning.
 
 A checkpoint is a small dictionary of plain data that says where the query
 had got to: which page of which step, for which parent, and the ids of the
-items it gave from that page. It can be stored as JSON. It never contains
-credentials. A parameter with a credential's name, such as `access_token` or
-`key`, is kept out of it even when you put one in a path or in `params=`, and
-is taken from the query again when it resumes.
+items it gave from that page. It can be stored as JSON.
+
+The credentials that you give to the client of a built-in platform are not in a
+checkpoint. If you put one into a request yourself, it goes by the name: the
+value of `access_token`, `key` or an `Authorization` header is left out, and is
+taken from the query again when it resumes. A token with another name, such as
+`auth_token`, and a password in a URL that you give to `paginate()` are kept in
+it. Keep the checkpoints of such a query as safe as the token.
 
 ## Starting the same script again
 
@@ -180,7 +184,8 @@ the checkpoint.
 
 The resumed query continues with the item after the last one you received.
 It fetches the page it stopped on again and leaves out the items it has
-given, going by their ids, so nothing is repeated and nothing is lost.
+given, going by their ids. If the list has not changed since, you get every item
+once. [](#when-a-list-changes-between-runs) says what happens if it has.
 
 ## In the same process
 
