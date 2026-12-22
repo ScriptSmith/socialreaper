@@ -83,7 +83,7 @@ Override on the client:
 | --- | --- |
 | `_page(response)` | Splits a list response into its items and the request for the next page. |
 | `_paged(request, limit)` | Returns the node that `paginate()` and `call()` follow a list with. By default a `Paged` that reads pages with `_page`. |
-| `_error(response)` | Returns the error a response amounts to, or `None`. |
+| `_error(response)` | Returns the error a response amounts to, or `None`. See below. |
 | `_rate_limit(response)` | Reads rate-limit headers. |
 | `_bucket(request)` | Names the rate limit a request counts against. |
 | `_prepare(request)` | Adds defaults every request needs, without credentials. |
@@ -99,6 +99,13 @@ pipeline), `_follow(request, ...)` (from an auth, see below), `_fail(...)`
 Everything in {mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`,
 the effects in {mod}`socialreaper.http` and {mod}`socialreaper.testing` are part
 of it too.
+
+A response with a status of 400 or more is always an error. If `_error` returns
+`None` for one, such as a 500 in an override that only looks for a 404, the
+client raises the error that `Client._error` makes of it: a `ServerError` for a
+500, with the message found in the response. So a step never takes a failed
+request for an empty page. An API that answers 404 for a list with nothing in
+it needs an {class}`~socialreaper.query.Ending` around the step.
 
 An API can repeat a credential in the text of an error. `_fail` hides it, and so
 does the client for any error that `_error` returns or an auth's `acquire`

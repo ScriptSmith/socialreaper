@@ -295,6 +295,9 @@ is final. The old names are gone without aliases.
   and `call()` follow a list with.
 - `Response.credentials_sent` says whether the client added its credentials to
   the request.
+- A response with a status of 400 or more is an error also when `Client._error`
+  returns `None` for it. An override that only knew a 404 used to turn a 500
+  into an empty list. `Ending` is for a list that the API ends with an error.
 - `Auth.invalidate()` is called only when the refused request carried
   credentials.
 - `Client._credential_hosts()` includes the base URL's port by default when it

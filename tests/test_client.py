@@ -40,6 +40,7 @@ from socialreaper import (
     YouTube,
 )
 from socialreaper.auth import Auth, BearerAuth, ClientCredentialsAuth, HeaderAuth, QueryAuth
+from socialreaper.query import Page
 from socialreaper.ratelimit import RateLimit, RateLimiter
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import AsyncHttpxTransport, HttpxTransport, TransportError
@@ -186,6 +187,36 @@ def test_client_errors_are_raised_at_once(status, error):
     assert caught.value.platform == "toy"
     assert len(server.paths) == 1
     assert clock.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (400, BadRequestError),
+        (401, AuthenticationError),
+        (404, NotFoundError),
+        (429, RateLimitError),
+        (500, ServerError),
+    ],
+)
+def test_a_failure_that_the_platforms_error_hook_lets_through_is_still_an_error(
+    collect, status, error
+):
+    class Tolerant(Toy):
+        def _error(self, response):
+            if response.status == 404:
+                return self._fail(response, message="no such list")
+            return None
+
+        def _page(self, response):
+            return Page(response.json().get("items", []))
+
+    answer = json_response({"error": {"message": f"failed with {status}"}}, status)
+    client = Tolerant(transport=MockTransport([answer]), retry=lambda error, attempt: None)
+    with pytest.raises(error) as caught:
+        collect(client.paginate("posts"))
+    message = "no such list" if status == 404 else f"failed with {status}"
+    assert (caught.value.status, caught.value.message) == (status, message)
 
 
 def test_paginate_uses_the_platforms_paging(collect):

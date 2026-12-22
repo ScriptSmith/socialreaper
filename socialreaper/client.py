@@ -468,7 +468,12 @@ class Client:
         return Limited(Paged(request, self._page), limit)
 
     def _error(self, response: Response) -> ApiError | None:
-        """The error a response amounts to, or ``None`` if it succeeded."""
+        """The error a response amounts to, or ``None`` if it succeeded.
+
+        An override need not know every failure. When it gives ``None`` for a
+        status of 400 or more, the client raises the error that this method
+        makes of the response.
+        """
         if response.ok:
             return None
         code, message = self._error_details(response)
@@ -734,6 +739,9 @@ class Client:
                     self.stats.remaining = limit.remaining
                 self._limiter.update(limit, now)
                 error = self._error(response)
+                if error is None and response.status >= 400:
+                    # An override may know only some failures. The others are no pages either.
+                    error = Client._error(self, response)
                 if error is None:
                     return response
                 error = _censored(error, self._auth, request)
