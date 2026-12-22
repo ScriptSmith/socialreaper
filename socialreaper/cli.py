@@ -30,7 +30,7 @@ import threading
 import time
 import types
 from collections import deque
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
@@ -285,9 +285,14 @@ def _command(name: str) -> str:
     return name.replace("_", "-")
 
 
+def _module(function: Callable[..., Any]) -> types.ModuleType | None:
+    """The module a method was written in, where the names in its annotations are found."""
+    return sys.modules.get(getattr(function, "__module__", "") or "")
+
+
 def _query_class(function: Callable[..., Any]) -> type[Query[Any]] | None:
     """The query class a method returns, read from its return annotation."""
-    module = sys.modules.get(getattr(function, "__module__", "") or "")
+    module = _module(function)
     annotation = inspect.signature(function).return_annotation
     name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
     name = str(name).split("[", 1)[0].rsplit(".", 1)[-1]
@@ -389,26 +394,67 @@ _SINGLE: dict[str, type] = {
     "date": date,
 }
 
+#: The types that a parameter that takes any number of values can be annotated with.
+_SEVERAL: dict[str, type] = {
+    kind.__name__: kind for kind in (Iterable, Collection, Sequence, list, tuple, set, frozenset)
+}
+
+
+def _kinds(parameter: inspect.Parameter, module: object) -> list[object]:
+    """The types a parameter can take, without what they hold: ``Iterable`` for ``Iterable[str]``.
+
+    Annotations are text, so a type alias such as a platform's ``When`` is
+    looked up in ``module``, where the method was written. One that is not
+    found is ``None``.
+    """
+    annotation = parameter.annotation
+    if isinstance(annotation, str):
+        # The bars inside brackets are between the types that something holds.
+        parts = re.split(r"\|(?![^\[]*\])", annotation)
+        names = [part.partition("[")[0].strip() for part in parts]
+        found = [
+            _SINGLE.get(name)
+            or getattr(module, name, None)
+            or _SEVERAL.get(name.rpartition(".")[-1])
+            for name in names
+        ]
+    else:
+        found = [annotation]
+    members: list[object] = []
+    for kind in found:
+        members += get_args(kind) if get_origin(kind) in (Union, types.UnionType) else [kind]
+    return [get_origin(member) or member for member in members]
+
 
 def _takes_one(parameter: inspect.Parameter, module: object) -> bool:
     """Whether a parameter takes a single value, so that giving it twice is a mistake.
 
-    Annotations are text, so a type alias such as a platform's ``When`` is
-    looked up in ``module``, where the method was written. A parameter not
-    known to take a single value may take several.
+    A parameter not known to take a single value may take several.
     """
-    annotation = parameter.annotation
-    if annotation is inspect.Parameter.empty:
-        return False
-    if isinstance(annotation, str):
-        names = [name.strip() for name in annotation.split("|")]
-        kinds = [_SINGLE.get(name) or getattr(module, name, None) for name in names]
-    else:
-        kinds = [annotation]
-    members: list[object] = []
-    for kind in kinds:
-        members += get_args(kind) if get_origin(kind) in (Union, types.UnionType) else [kind]
-    return all(member in _SINGLE.values() for member in members)
+    return all(kind in _SINGLE.values() for kind in _kinds(parameter, module))
+
+
+def _positional(method: Callable[..., Any]) -> list[inspect.Parameter]:
+    """The parameters that take the words of a step which are not options."""
+    return [
+        p
+        for p in inspect.signature(method).parameters.values()
+        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+    ]
+
+
+def _takes_rest(method: Callable[..., Any]) -> str | None:
+    """The name of the last positional parameter, if it takes every word up to the next step.
+
+    That is ``*args``, or a parameter annotated to take any number of
+    values, as ``str | Iterable[str]`` is.
+    """
+    positional = _positional(method)
+    if not positional:
+        return None
+    last = positional[-1]
+    several = any(kind in _SEVERAL.values() for kind in _kinds(last, _module(method)))
+    return last.name if several or last.kind == last.VAR_POSITIONAL else None
 
 
 def _convert(text: str, parameter: inspect.Parameter | None) -> Any:
@@ -471,17 +517,14 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     """
     signature = inspect.signature(method)
     parameters = list(signature.parameters.values())
-    positional = [
-        p
-        for p in parameters
-        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
-    ]
+    positional = _positional(method)
     variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
+    takes_rest = _takes_rest(method) is not None
     by_option = {_command(p.name): p for p in parameters if p.kind != p.VAR_KEYWORD}
     takes_extra = any(p.kind == p.VAR_KEYWORD for p in parameters)
     known = {"-P", "--param", *_option_names(by_option)}
     following = _next_steps(method)
-    module = sys.modules.get(getattr(method, "__module__", "") or "")
+    module = _module(method)
     args: list[Any] = []
     kwargs: dict[str, Any] = {}
 
@@ -551,10 +594,14 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
         )
         if not forced and _command(word) in following and not required_left:
             break
-        if filled >= len(positional) and not variadic:
+        if filled >= len(positional) and not takes_rest:
             choices = f"; a step would be one of: {', '.join(following)}" if following else ""
             raise UsageError(f"{name} has no place for {word!r}{choices}")
-        args.append(_convert(words.take(), positional[min(filled, len(positional) - 1)]))
+        value = _convert(words.take(), positional[min(filled, len(positional) - 1)])
+        if filled < len(positional) or variadic:
+            args.append(value)
+        else:
+            args[-1] = [*args[-1], value] if isinstance(args[-1], list) else [args[-1], value]
     try:
         signature.bind(*args, **kwargs)
     except TypeError as exc:
@@ -724,18 +771,20 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     docs = _param_docs(method)
     usage = [name]
     options: list[tuple[str, str]] = []
+    rest = _takes_rest(method)
     for parameter in inspect.signature(method).parameters.values():
         label = parameter.name.upper()
+        words = f"{label} ..." if parameter.name == rest else label
         described = docs.get(parameter.name, "")
         if parameter.kind == parameter.VAR_KEYWORD:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))
         elif parameter.kind == parameter.VAR_POSITIONAL:
-            usage.append(f"[{label} ...]")
+            usage.append(f"[{words}]")
         elif parameter.kind != parameter.KEYWORD_ONLY and parameter.default is parameter.empty:
-            usage.append(label)
+            usage.append(words)
         else:
             if parameter.kind != parameter.KEYWORD_ONLY:
-                usage.append(f"[{label}]")
+                usage.append(f"[{words}]")
             flag = f"--{_command(parameter.name)}" + ("" if _is_flag(parameter) else f" {label}")
             default = parameter.default
             if default is parameter.empty:

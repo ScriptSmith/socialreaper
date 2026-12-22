@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import inspect
 import re
+from collections.abc import Iterable
 from pathlib import Path
+from typing import get_args, get_origin
 
 import pytest
 
@@ -98,6 +100,58 @@ def test_no_setting_or_step_option_has_a_run_wide_name(name):
         for step, method in public_steps(owner).items():
             used |= {f"{step} --{cli._command(p)}" for p in inspect.signature(method).parameters}
     assert {option for option in used if option.split(" --")[1] in taken} == set()
+
+
+def test_steps_that_take_several_values_take_them_as_words():
+    several = set()
+    for name, cls in PLATFORMS.items():
+        module = inspect.getmodule(cls)
+        for owner in (cls, *query_classes(module)):
+            for step, method in public_steps(owner).items():
+                signature = inspect.signature(method)
+                parameters = list(signature.parameters.values())[1:]
+                positional = [p for p in parameters if p.kind == p.POSITIONAL_OR_KEYWORD]
+                if not positional:
+                    continue
+                calls = []
+
+                def record(*args, calls=calls, **kwargs):
+                    calls.append((args, kwargs))
+
+                record.__module__ = method.__module__
+                record.__signature__ = signature.replace(parameters=parameters)  # ty: ignore[unresolved-attribute]
+                words = [str(number) for number in range(len(positional) + 2)]
+                line, last = cli._Words(words), positional[-1]
+                kinds = eval(last.annotation, vars(module))  # noqa: S307 - the platform's own code
+                if any(get_origin(kind) is Iterable for kind in get_args(kinds)):
+                    several.add(f"{name} {step}")
+                    cli._call_step(step, record, line)
+                    [(args, kwargs)] = calls
+                    assert (args[-1], kwargs) == (words[-3:], {}), step
+                    usage = cli._method_help(step, record)[0]
+                    assert f"{last.name.upper()} ..." in usage, step
+                else:
+                    with pytest.raises(cli.UsageError, match="has no place for"):
+                        cli._call_step(step, record, line)
+    assert several >= {
+        "bluesky posts",
+        "bluesky profiles",
+        "facebook insights",
+        "hackernews items",
+        "kick categories",
+        "kick channels",
+        "kick users",
+        "stackexchange answers",
+        "stackexchange questions",
+        "stackexchange users",
+        "twitch clips",
+        "twitch games",
+        "twitch users",
+        "twitch videos",
+        "x posts",
+        "x users",
+        "youtube videos",
+    }
 
 
 @pytest.mark.parametrize("name", list(PLATFORMS))

@@ -175,11 +175,15 @@ output stopped early, as `head` does. That last stop is silent, and with
 ## Arguments
 
 - A step's required arguments are positional: `user twitchdev`.
+- A step that takes several values, such as ids, takes every word up to the
+  next step, and its help shows it as `IDS ...`:
+  `socialreaper hackernews items 8863 121003 comments` gives the comments on
+  two items. Any other step refuses a word too many.
 - A positional value that starts with `-` goes after `--`, which makes the
   next word a value whatever it looks like:
   `socialreaper youtube video -- -kJQP7kiw5Fk comments`.
 - A word that names a step that can follow starts that step, unless the step
-  before it still needs a required value. So
+  before it still needs a required value (one is enough for `IDS ...`). So
   `socialreaper stackexchange questions answers` gives the answers to every
   question, and `socialreaper youtube search comments` gives the comments on
   every video a search with no words finds. To search for "comments", put
@@ -190,6 +194,8 @@ output stopped early, as `head` does. That last stop is silent, and with
 - An option that takes several values, such as the languages of Twitch's
   `streams`, can be given more than once: `--language en --language de`. One
   that takes a single value, such as `--limit`, can be given only once.
+- A positional argument can be written as an option too, as in
+  `--ids 8863 --ids 121003`, but not both ways in one step.
 - `-P name=value` passes any other parameter straight to the API:
   `-P first=50`. A name the step has an option for, such as `limit`, is
   refused: use the option.

@@ -381,7 +381,10 @@ not from the current directory, so that a file in whatever directory the
 command runs in cannot take their place.
 
 The command line reads the client's constructor arguments, methods and
-docstrings as it does for the built-in platforms, `--help` included.
+docstrings as it does for the built-in platforms, `--help` included. A step's
+last positional argument takes every word up to the next step if it is
+`*args` or its annotation has a type for several values, such as
+`str | Iterable[str]`, and one word if not.
 
 The names of the options that go anywhere on the line, such as `--format`,
 `--load`, `--select` and `--version`, are taken. On the command line, a

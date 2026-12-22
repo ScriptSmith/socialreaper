@@ -341,6 +341,117 @@ def test_only_an_option_that_takes_several_values_can_be_repeated(monkeypatch):
     assert clients[-1].server.paths == []
 
 
+class Several(CliToy):
+    """Toy API client with steps whose last argument takes any number of values."""
+
+    def items(self, ids: Many, *, limit: int | None = None) -> Posts:
+        """Posts by id.
+
+        :param ids: One id or more.
+        """
+        self.searched = {"ids": ids}
+        return self.posts(limit=limit)
+
+    def tagged(self, sort: str, tags: Iterable[str | int] | str | None = None) -> Posts:
+        """Posts with a tag."""
+        self.searched = {"sort": sort, "tags": tags}
+        return self.posts()
+
+    def item(self, post_id) -> Posts:
+        """One post."""
+        self.searched = {"post_id": post_id}
+        return self.posts(limit=1)
+
+
+@pytest.mark.parametrize(
+    ("words", "searched", "expected"),
+    [
+        (["items", "1"], {"ids": "1"}, "p0"),
+        (["items", "1", "2", "3"], {"ids": ["1", "2", "3"]}, "p0"),
+        (["items", "1", "2", "comments"], {"ids": ["1", "2"]}, "p0c0"),
+        (["items", "1", "--limit", "2", "2", "comments"], {"ids": ["1", "2"]}, "p0c0"),
+        # The first is required, so it is not read as a step.
+        (["items", "comments", "comments"], {"ids": "comments"}, "p0c0"),
+        (["items", "1", "--", "comments", "--", "-2"], {"ids": ["1", "comments", "-2"]}, "p0"),
+        (["items", "1,2", "3"], {"ids": ["1,2", "3"]}, "p0"),
+        (["items", "--ids", "1", "--ids", "2"], {"ids": ["1", "2"]}, "p0"),
+        (["tagged", "new"], {"sort": "new", "tags": None}, "p0"),
+        (["tagged", "new", "a", "b"], {"sort": "new", "tags": ["a", "b"]}, "p0"),
+        (["tagged", "new", "comments"], {"sort": "new", "tags": None}, "p0c0"),
+        (["tagged", "new", "--tags", "a", "comments"], {"sort": "new", "tags": "a"}, "p0c0"),
+    ],
+)
+def test_a_step_takes_several_values_as_words(monkeypatch, words, searched, expected):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, out, err = run("toy", *words, platforms={"toy": Several})
+    assert status == 0, err
+    assert clients[-1].searched == searched
+    assert lines(out)[0]["id"] == expected
+
+
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        (["items", "1", "--ids", "2"], "items: multiple values for argument 'ids'"),
+        (["items", "--ids", "1", "2", "3"], "items: multiple values for argument 'ids'"),
+        (["items"], "items: missing a required argument: 'ids'"),
+        (["item", "1", "2"], "item has no place for '2'; a step would be one of: comments"),
+        (["user-posts", "1", "2"], "user-posts has no place for '2'"),
+    ],
+)
+def test_words_a_step_has_no_place_for_are_refused(words, message):
+    status, out, err = run("toy", *words, platforms={"toy": Several})
+    assert (status, out) == (2, "")
+    assert message in err
+    assert SERVERS[-1].paths == []
+
+
+def test_help_shows_which_steps_take_several_values():
+    several: dict[str, type[CliToy]] = {"toy": Several}
+    usage = {
+        "items": "usage: ... items IDS ... [options]",
+        "tagged": "usage: ... tagged SORT [TAGS ...] [options]",
+        "item": "usage: ... item POST_ID [options]",
+    }
+    for step, line in usage.items():
+        assert run("toy", step, "--help", platforms=several)[1].splitlines()[0] == line
+    _, out, _ = run("toy", "items", "1", "2", "--help", platforms=several)
+    assert "can be followed by: comments" in out
+
+
+@pytest.mark.parametrize(
+    ("annotation", "several"),
+    [
+        ("Many", True),
+        ("Many | None", True),
+        ("str | Iterable[str]", True),
+        ("Iterable[str | int] | None", True),
+        ("list[str]", True),
+        # Names that this module does not have, as when they are imported for a type checker only.
+        ("Sequence[str]", True),
+        ("collections.abc.Iterable[str]", True),
+        (Many, True),
+        (list[str], True),
+        ("str", False),
+        ("int | str | None", False),
+        ("When", False),
+        ("Mapping[str, list[str] | None]", False),
+        ("Unheard", False),
+        (str, False),
+        (inspect.Parameter.empty, False),
+    ],
+)
+def test_annotations_say_whether_a_step_takes_several_values(annotation, several):
+    def step(*args: Any) -> None:
+        """Stands in for a method with the annotation."""
+
+    kind = inspect.Parameter.POSITIONAL_OR_KEYWORD
+    parameter = inspect.Parameter("ids", kind, annotation=annotation)
+    step.__signature__ = inspect.Signature([parameter])  # ty: ignore[unresolved-attribute]
+    assert cli._takes_rest(step) == ("ids" if several else None)
+
+
 def test_a_positional_that_looks_like_a_step_is_an_argument_when_one_is_required():
     status, out, _ = run("toy", "search", "comments", "--limit", "1")
     assert status == 0
