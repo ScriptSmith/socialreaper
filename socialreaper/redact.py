@@ -21,7 +21,7 @@ import re
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from typing import Any
-from urllib.parse import quote, quote_plus, unquote_plus
+from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 REDACTED = "REDACTED"
 
@@ -179,6 +179,13 @@ def hide_url(url: str) -> str:
     return Hidden(userinfo, f"{scheme}{REDACTED}@{host}{rest}") if userinfo else url
 
 
+def url_secrets(url: str) -> tuple[str, ...]:
+    """The password in ``url``, or the user name if that is all there is, as many APIs take a key."""
+    user, _, password = _take_apart(url)[1].partition(":")
+    secret = password or user
+    return (secret, unquote(secret)) if secret else ()
+
+
 _PLAIN = re.compile(r"[A-Za-z0-9_.~-]*")
 
 #: What an HTTP library leaves as it is in a URL that it was given.
@@ -295,6 +302,18 @@ class Redactor:
         if isinstance(body, (list, tuple)):
             return [self.body(item) for item in body]
         return body
+
+    def credentials(self, values: Any, *, header: bool = False) -> Iterator[str]:
+        """The credentials in ``values``, such as parameters or a body, at any depth."""
+        if isinstance(values, Mapping):
+            for name, value in values.items():
+                if self.hides(name, value, header=header):
+                    yield from _strings(value)
+                else:
+                    yield from self.credentials(value)
+        elif isinstance(values, (list, tuple)):
+            for value in values:
+                yield from self.credentials(value)
 
     # -- in a text --------------------------------------------------------
 
@@ -432,6 +451,17 @@ class Redactor:
 
 def _hidden(value: Any) -> Hidden:
     return value if isinstance(value, Hidden) else Hidden(value)
+
+
+def _strings(value: Any) -> Iterator[str]:
+    """Each text and number in ``value``, as text."""
+    if isinstance(value, Mapping):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _strings(item)
+    elif value is not None and not isinstance(value, bool):
+        yield str(value)
 
 
 #: Hides what goes by its name alone, for a request that no client has sent.

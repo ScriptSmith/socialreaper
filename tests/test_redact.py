@@ -14,6 +14,8 @@ from urllib.parse import quote
 import pytest
 
 from socialreaper import (
+    ApiError,
+    BadRequestError,
     Client,
     ConfigurationError,
     Item,
@@ -461,6 +463,55 @@ def test_a_cassette_has_no_credential_in_any_form(text, shown):
     shown = shown or "https://api.test/x?auth-token=REDACTED&page_token=2"
     assert Scrubber([SECRET]).text(text) == shown
     assert Scrubber([SECRET]).response(json_response({"next": text}))["json"] == {"next": shown}
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"params": {"client_secret": SECRET}},
+        {"headers": {"Authorization": f"Bearer {SECRET}"}},
+        {"json": {"client_secret": SECRET}},
+        {"json": {"auth": [{"password": SECRET}]}},
+        {"json": {"token": {"value": SECRET}}},
+        {"data": {"client_secret": SECRET}},
+        {"data": {"token": ["other", SECRET]}},
+        {"url": f"https://me:{quote(SECRET, safe='')}@listed.test/x"},
+        {"url": f"https://{quote(SECRET, safe='')}@listed.test/x"},
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("answer", [SECRET, quote(SECRET, safe="")])
+def test_a_credential_that_the_api_repeats_is_hidden_wherever_it_was_given(given, answer):
+    body = {"message": f"me: bad secret {answer}", "code": answer}
+
+    class Refuses(Client):
+        base_url = "https://listed.test"
+
+        def _error(self, response: Response) -> ApiError | None:
+            if response.ok:
+                return None
+            said = response.json()
+            return self._failure(response, message=said["message"], code=said["code"])
+
+    client = Refuses(transport=MockTransport(lambda _: json_response(body, status=400)))
+    with pytest.raises(BadRequestError) as caught:
+        client.send(Request("POST", **{"url": "x", **given}))
+    error = caught.value
+    assert (error.message, error.code) == ("me: bad secret REDACTED", "REDACTED")
+    assert "s3cret" not in f"{error} {error!r} {error.request!r} {error.response!r}"
+
+
+def test_a_password_in_the_base_url_is_hidden_where_the_api_repeats_it():
+    class Refuses(Client):
+        def _page(self, response: Response) -> Page[Item]:
+            raise self._failure(response, BadRequestError, message=f"me: bad password {RENEWED}")
+
+    client = Refuses(
+        base_url="https://me:n3w%2FPass%2B2@listed.test",
+        transport=MockTransport(lambda _: json_response({})),
+    )
+    with pytest.raises(BadRequestError, match=r"^me: bad password REDACTED \("):
+        client.paginate("x").collect()
 
 
 def test_the_repr_of_a_response_has_its_size_and_no_credentials():

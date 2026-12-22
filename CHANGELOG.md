@@ -412,6 +412,8 @@ is final. The old names are gone without aliases.
   refused with a message that says so and does not show the URL. The start of the
   password was in the message as an invalid port, and the URL was in it as given.
   A `base_url` or `proxy` like that raises `ConfigurationError` at once.
+- A credential in the body of a request or in a URL is hidden in the error if the
+  API repeats it, as one in the parameters or headers was.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that

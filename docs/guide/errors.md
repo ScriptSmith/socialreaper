@@ -174,11 +174,10 @@ Error messages and logs never contain the credentials the client adds. Nor does
 `error.request`, unless the API put one into its link to the next page, and then
 its text hides it. If the API repeats one in its answer, `error.message` and
 `error.code` have `REDACTED` in its place, while `error.response` holds the
-answer as it came. A credential you pass as a parameter yourself stays in
-`error.request` as you gave it, but messages and logs hide the values of
-parameters with names such as `access_token`, `key` and `input_token`,
-whether you gave them in `params` or wrote them into the URL, also where the
-API repeats them.
+answer as it came. A credential that you put into a request yourself stays in
+`error.request` as you gave it, but messages and logs hide passwords in URLs and
+the values of parameters, headers and fields of a body with names such as
+`access_token`, `key` and `input_token`, also where the API repeats them.
 
 A password in a URL has to be percent-encoded: `/` is `%2F`, `?` is `%3F` and `#`
 is `%23`. Without that the URL ends in the middle of the password. If its port is

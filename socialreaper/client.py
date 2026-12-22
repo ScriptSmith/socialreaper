@@ -15,7 +15,7 @@ import logging
 import re
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -62,7 +62,7 @@ from .query import (
     run_sync,
 )
 from .ratelimit import RateLimit, RateLimiter
-from .redact import Redactor, hide_url
+from .redact import Redactor, hide_url, url_secrets
 from .retry import Retry, RetryPolicy
 from .transport import (
     AsyncHttpxTransport,
@@ -734,7 +734,12 @@ class Client:
     @property
     def _redactor(self) -> Redactor:
         """What hides this client's credentials, and those of its callers, in text and checkpoints."""
-        return Redactor(self._auth.credential_params(), self._auth.secrets)
+
+        def held() -> Iterator[str]:
+            yield from self._auth.secrets()
+            yield from url_secrets(self._base_url)
+
+        return Redactor(self._auth.credential_params(), held)
 
     def _exchange(self, request: Request) -> Generator[Effect, Any, Response]:
         """Send one request and return its successful response.

@@ -21,7 +21,7 @@ from typing import Any, TypeAlias, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .exceptions import ResponseError, SchemaError
-from .redact import BY_NAME, Redactor, bad_port, hide_url
+from .redact import BY_NAME, Redactor, bad_port, hide_url, url_secrets
 
 __all__ = ["Call", "Effect", "Headers", "Request", "Response", "Send", "Sleep"]
 
@@ -187,16 +187,18 @@ class Request:
         return hiding
 
     def _secrets(self) -> list[str]:
-        """The credentials that the caller put in the parameters and headers, going by their names."""
-        found: list[str] = []
-        for name, value in self.params.items():
-            if self._redactor.named(name):
-                found += value if isinstance(value, list) else [value]
-        for name, value in self.headers.items():
-            if self._redactor.named(name, header=True):
-                # An API may repeat the token of "Bearer <token>" alone.
-                found += [value, value.rpartition(" ")[2]]
-        return found
+        """The credentials that the caller put in it, going by their names, and any in the URL."""
+        find = self._redactor.credentials
+        headers = list(find(self.headers, header=True))
+        return [
+            *url_secrets(self.url),
+            *find(self.params),
+            *headers,
+            # An API may repeat the token of "Bearer <token>" alone.
+            *(value.rpartition(" ")[2] for value in headers),
+            *find(self.json),
+            *find(self.data),
+        ]
 
     def _shown_params(self) -> dict[str, Any]:
         """The parameters for a text, with credentials hidden.
