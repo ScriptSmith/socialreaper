@@ -563,6 +563,15 @@ def test_an_argument_without_a_name_has_no_option(words, message):
     assert SERVERS[-1].paths == []
 
 
+@pytest.mark.parametrize("words", [["--tags", "a"], ["a", "--tags=b"], ["--tags", "a", "comments"]])
+def test_an_option_named_like_more_words_does_not_go_to_the_api(words):
+    # Python would put tags= among the **params of a step with *tags.
+    status, out, err = run("toy", "search", "x", *words)
+    assert (status, out) == (2, "")
+    assert "search has no option --tags: TAGS is given as a word" in err
+    assert SERVERS[-1].paths == []
+
+
 def test_help_offers_no_option_for_an_argument_without_a_name():
     platforms: dict[str, type[CliToy]] = {"toy": ByPosition}
     _, out, _ = run("toy", "items", "--help", platforms=platforms)
