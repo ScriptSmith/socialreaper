@@ -37,6 +37,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Common,
     Fixed,
     Item,
     Limited,
@@ -119,6 +120,8 @@ _NARROWING = ("fromdate", "todate", "min", "max")
 _ID = re.compile(r"-?\d+")
 _IDS = re.compile(r"-?\d+(;-?\d+)*")
 _SECONDS = re.compile(r"(\d+) seconds?")
+#: The sites with a domain of their own. The others are at NAME.stackexchange.com.
+_OWN_DOMAINS = frozenset({"askubuntu", "serverfault", "stackapps", "stackoverflow", "superuser"})
 
 
 class _Query(Query[Item]):
@@ -134,6 +137,15 @@ class _Query(Query[Item]):
 
 class Questions(_Query):
     """Questions. Also what the searches return."""
+
+    _common = Common(
+        id="question_id",
+        url="link",
+        author="owner.display_name",
+        created_at="creation_date",
+        title="title",
+        text="body",
+    )
 
     def _key(self, item: Item) -> Any:
         return item.get("question_id")
@@ -173,7 +185,7 @@ class Questions(_Query):
         since: When = None,
         until: When = None,
         **params: Any,
-    ) -> Query[Item]:
+    ) -> Comments:
         """The comments on each question, not those on its answers.
 
         Batched like :meth:`answers`. Each comment names its question in
@@ -186,7 +198,7 @@ class Questions(_Query):
         :param until: Only comments posted at or before this time.
         """
         options = {**_window(sort, order, since, until), **params}
-        return _edge(self, "questions/{ids}/comments", Query, limit, options)
+        return _edge(self, "questions/{ids}/comments", Comments, limit, options)
 
     def revisions(
         self,
@@ -208,6 +220,20 @@ class Questions(_Query):
 class Answers(_Query):
     """Answers."""
 
+    # Answers have no address unless the filter asks for it, and only the query knows their site.
+    @property
+    def _common(self) -> Common:  # ty: ignore[incompatible-property-override]
+        return Common(
+            id="answer_id",
+            url=[
+                "link",
+                lambda answer: f"https://{_host(self._site)}/a/{segment(answer['answer_id'])}",
+            ],
+            author="owner.display_name",
+            created_at="creation_date",
+            text="body",
+        )
+
     def _key(self, item: Item) -> Any:
         return item.get("answer_id")
 
@@ -220,7 +246,7 @@ class Answers(_Query):
         since: When = None,
         until: When = None,
         **params: Any,
-    ) -> Query[Item]:
+    ) -> Comments:
         """The comments on each answer.
 
         Batched like :meth:`Questions.answers`. Each comment names its answer
@@ -233,7 +259,7 @@ class Answers(_Query):
         :param until: Only comments posted at or before this time.
         """
         options = {**_window(sort, order, since, until), **params}
-        return _edge(self, "answers/{ids}/comments", Query, limit, options)
+        return _edge(self, "answers/{ids}/comments", Comments, limit, options)
 
     def revisions(
         self,
@@ -250,6 +276,18 @@ class Answers(_Query):
         :param until: Only revisions made at or before this time.
         """
         return _revisions(self, limit, since, until, params)
+
+
+class Comments(_Query):
+    """Comments on questions and answers."""
+
+    _common = Common(
+        id="comment_id",
+        url="link",
+        author="owner.display_name",
+        created_at="creation_date",
+        text="body",
+    )
 
 
 class Users(_Query):
@@ -315,7 +353,7 @@ class Users(_Query):
         since: When = None,
         until: When = None,
         **params: Any,
-    ) -> Query[Item]:
+    ) -> Comments:
         """The comments each user posted.
 
         Batched like :meth:`Questions.answers`. Each comment names its user
@@ -328,7 +366,7 @@ class Users(_Query):
         :param until: Only comments posted at or before this time.
         """
         options = {**_window(sort, order, since, until), **params}
-        return _edge(self, "users/{ids}/comments", Query, limit, options)
+        return _edge(self, "users/{ids}/comments", Comments, limit, options)
 
     def badges(
         self,
@@ -458,6 +496,15 @@ def _site_name(site: str) -> str:
         if name.endswith(end):
             return name.removesuffix(end)
     return name
+
+
+def _host(site: str) -> str:
+    """The host of ``site``, from any form of its name."""
+    name = _site_name(site)
+    last = name.rpartition(".")[2]
+    if last == "mathoverflow":
+        return f"{name}.net"
+    return f"{name}.com" if last in _OWN_DOMAINS else f"{name}.stackexchange.com"
 
 
 def _typed_id(value: Any, what: str, site: str) -> Any:

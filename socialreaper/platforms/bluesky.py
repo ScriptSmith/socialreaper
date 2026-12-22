@@ -43,6 +43,7 @@ from ..http import Effect, Request, Response, Send
 from ..openapi import OpenAPI, Operation
 from ..query import (
     DONE,
+    Common,
     Concat,
     Emit,
     Fixed,
@@ -363,6 +364,12 @@ def _record(value: str, collection: str) -> tuple[str, str]:
     return parts[0], parts[2]
 
 
+def _page_url(post: Item) -> str:
+    """The bsky.app address of a post. It has the DID, since the handle can change."""
+    actor, key = _record(post["uri"], POST)
+    return f"https://bsky.app/profile/{actor}/post/{key}"
+
+
 def _nsid(url: str) -> str:
     """The method name at the end of a request's URL or path."""
     return url.rstrip("/").rsplit("/", 1)[-1]
@@ -485,6 +492,14 @@ class Profiles(_Query):
 
 class Posts(_Query):
     """Bluesky posts, bare or wrapped as feeds and threads return them."""
+
+    _common = Common(
+        id=["post.uri", "uri"],
+        url=lambda item: _page_url(item.get("post") or item),
+        author=["post.author.handle", "author.handle"],
+        created_at=["post.record.createdAt", "record.createdAt"],
+        text=["post.record.text", "record.text"],
+    )
 
     def _key(self, item: Item) -> Any:
         # Feed items and thread nodes hold the post under ``post``.

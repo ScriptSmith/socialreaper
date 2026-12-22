@@ -1397,7 +1397,7 @@ def test_the_guide_promises_only_names_that_exist():
 
     _, own, effects, *_ = re.split(r"^- ", rest.partition("- everything in")[2], flags=re.MULTILINE)
     classes = re.findall(r"`([A-Z]\w+)`", own)
-    assert len(classes) == 16
+    assert len(classes) == 17
     assert [name for name in classes if name not in query.__all__] == []
     assert re.findall(r"`([A-Z]\w+)`", effects) == ["Call", "Effect"]
     assert {"Call", "Effect"} <= set(http.__all__)

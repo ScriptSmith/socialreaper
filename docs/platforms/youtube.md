@@ -255,7 +255,15 @@ body was captured on 2026-12-16 from a project that had no quota.
    :members:
    :member-order: bysource
 
+.. autoclass:: socialreaper.platforms.youtube.Comments
+   :members:
+   :member-order: bysource
+
 .. autoclass:: socialreaper.platforms.youtube.Playlists
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.youtube.PlaylistItems
    :members:
    :member-order: bysource
 

@@ -47,6 +47,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
 from ..query import (
+    Common,
     Custom,
     Fixed,
     Item,
@@ -160,6 +161,16 @@ class Sections(_Query):
 
 class Pins(_Query):
     """Pins."""
+
+    _common = Common(
+        id="id",
+        # A pin's own ``link`` is what it links to.
+        url=lambda pin: f"https://www.pinterest.com/pin/{segment(pin['id'])}/",
+        author="board_owner.username",
+        created_at="created_at",
+        title="title",
+        text="description",
+    )
 
 
 def _pin_id(value: Any) -> Any:

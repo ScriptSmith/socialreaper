@@ -32,6 +32,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Common,
     Concat,
     Fixed,
     Item,
@@ -345,6 +346,15 @@ class Streams(_Query):
 class Videos(_Query):
     """Videos: past broadcasts, highlights and uploads."""
 
+    _common = Common(
+        id="id",
+        url="url",
+        author="user_login",
+        created_at="created_at",
+        title="title",
+        text="description",
+    )
+
     def users(self, **params: Any) -> Users:
         """The user who owns each video."""
         return _users_of(self, "user_id", params)
@@ -352,6 +362,16 @@ class Videos(_Query):
 
 class Clips(_Query):
     """Clips: short excerpts that viewers cut from streams."""
+
+    # The API has the login of neither the viewer nor the broadcaster.
+    _common = Common(
+        id="id",
+        url="url",
+        author="creator_name",
+        created_at="created_at",
+        title="title",
+        text=None,
+    )
 
     def broadcasters(self, **params: Any) -> Users:
         """The user whose stream each clip was cut from."""

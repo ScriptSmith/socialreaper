@@ -45,6 +45,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Common,
     Fixed,
     Item,
     Limited,
@@ -305,6 +306,10 @@ class Users(_Query):
 
 class Posts(_Query):
     """Posts and replies. The API calls both media objects."""
+
+    _common = Common(
+        id="id", url="permalink", author="username", created_at="timestamp", text="text"
+    )
 
     @own_words("reverse")
     def replies(

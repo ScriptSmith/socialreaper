@@ -36,6 +36,7 @@ from ..exceptions import (
 from ..graphql import GraphQL, graphql_errors
 from ..http import Request, Response
 from ..query import (
+    Common,
     Ending,
     Filtered,
     Fixed,
@@ -449,7 +450,7 @@ class Repos(_Query):
         sort: Literal["created", "updated"] = "created",
         order: Order | None = None,
         **params: Any,
-    ) -> Query[Item]:
+    ) -> Comments:
         """Every comment on each repository's issues and pull requests.
 
         One request returns 100 comments from across the repository, which
@@ -463,7 +464,7 @@ class Repos(_Query):
         :param order: ``asc`` or ``desc``.
         """
         options = compact({"since": rfc3339(since), "sort": sort, "direction": order})
-        return self._edge("issues/comments", Query, limit, {**options, **params})
+        return self._edge("issues/comments", Comments, limit, {**options, **params})
 
     def commits(
         self,
@@ -557,7 +558,7 @@ class Repos(_Query):
         """
         return self._edge("contributors", Users, limit, params)
 
-    def discussions(self, *, limit: int | None = None, answered: bool | None = None) -> Query[Item]:
+    def discussions(self, *, limit: int | None = None, answered: bool | None = None) -> Discussions:
         """Each repository's discussions, newest first. Needs a token.
 
         Discussions exist only in GitHub's GraphQL API, so the items have
@@ -585,15 +586,22 @@ class Repos(_Query):
                 client._graphql_url, _DISCUSSIONS, variables, "repository.discussions", limit
             )
 
-        return self._each(child, Query)
+        return self._each(child, Discussions)
 
 
 class Issues(_Query):
     """Issues and pull requests."""
 
-    def comments(
-        self, *, limit: int | None = None, since: When = None, **params: Any
-    ) -> Query[Item]:
+    _common = Common(
+        id="id",
+        url="html_url",
+        author="user.login",
+        created_at="created_at",
+        title="title",
+        text="body",
+    )
+
+    def comments(self, *, limit: int | None = None, since: When = None, **params: Any) -> Comments:
         """The comments on each issue or pull request, oldest first.
 
         For a pull request these are the comments of its conversation, not
@@ -612,7 +620,28 @@ class Issues(_Query):
                 return Fixed([])
             return client._list(client._rebased(url), limit, options)
 
-        return self._each(child, Query)
+        return self._each(child, Comments)
+
+
+class Comments(_Query):
+    """Comments on issues and pull requests."""
+
+    _common = Common(
+        id="id", url="html_url", author="user.login", created_at="created_at", text="body"
+    )
+
+
+class Discussions(_Query):
+    """Discussions, with the field names of the GraphQL API."""
+
+    _common = Common(
+        id="id",
+        url="url",
+        author="author.login",
+        created_at="createdAt",
+        title="title",
+        text="body",
+    )
 
 
 def _is_issue(item: Item) -> bool:

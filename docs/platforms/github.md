@@ -245,4 +245,12 @@ GraphQL's rate-limit error.
 .. autoclass:: socialreaper.platforms.github.Issues
    :members:
    :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.github.Comments
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.github.Discussions
+   :members:
+   :member-order: bysource
 ```

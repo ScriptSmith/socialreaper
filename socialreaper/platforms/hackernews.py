@@ -28,6 +28,7 @@ from ..exceptions import ApiError, ConfigurationError, NotFoundError, RateLimitE
 from ..http import Request, Response
 from ..query import (
     DONE,
+    Common,
     Concat,
     Emit,
     Fixed,
@@ -102,6 +103,16 @@ class Items(_Query):
     have its fields instead: ``objectID`` or ``id``, ``author``,
     ``created_at_i``, and others. Every edge works from either kind.
     """
+
+    _common = Common(
+        id=["id", "objectID"],
+        # A story's own ``url`` is what it links to.
+        url=lambda item: f"https://{SITE}/item?id={segment(_item_id(item))}",
+        author=["by", "author"],
+        created_at=["time", "created_at_i"],
+        title="title",
+        text=["text", "story_text", "comment_text"],
+    )
 
     def _key(self, item: Item) -> Any:
         return _item_id(item)

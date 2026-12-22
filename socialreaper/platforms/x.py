@@ -38,6 +38,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Common,
     Concat,
     Fixed,
     Item,
@@ -56,6 +57,7 @@ from ..util import (
     When,
     address,
     filled,
+    get,
     handle,
     listify,
     own_words,
@@ -226,6 +228,21 @@ class Users(_Query):
 
 class Posts(_Query):
     """Posts. The replies to one are a search for ``conversation_id:<id>``."""
+
+    _common = Common(
+        id="id",
+        url=lambda post: f"https://x.com/i/web/status/{segment(post['id'])}",
+        author=[lambda post: _username_of(post), "author_id"],
+        created_at="created_at",
+        # A long post is cut in ``text``.
+        text=["note_tweet.text", "text"],
+    )
+
+
+def _username_of(post: Item) -> str | None:
+    """The username of a post's author, if the ``author_id`` expansion was asked for."""
+    users = get(post, "includes.users") or ()
+    return next((user["username"] for user in users if user["id"] == post["author_id"]), None)
 
 
 def _strings(value: Any) -> Iterator[str]:

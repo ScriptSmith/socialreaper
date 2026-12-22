@@ -52,7 +52,7 @@ The hooks a platform overrides, for platforms of your own
 
 ```{eval-rst}
 .. autoclass:: socialreaper.Query
-   :members: collect, acollect, first, afirst, one, aone, limit, select, map, where, take_while, resume, resumable, continuing, skip_errors, raise_errors, with_parent
+   :members: collect, acollect, first, afirst, one, aone, limit, select, common, map, where, take_while, resume, resumable, continuing, skip_errors, raise_errors, with_parent
 
 .. autoclass:: socialreaper.QueryIterator
    :members: checkpoint, save_checkpoint, close
@@ -69,6 +69,7 @@ of, for platforms of your own:
 .. automethod:: socialreaper.Query._each
 .. automethod:: socialreaper.Query._look_up
 
+.. autoclass:: socialreaper.query.Common
 .. autoclass:: socialreaper.query.Node
    :members: flow
 .. autoclass:: socialreaper.query.Paged

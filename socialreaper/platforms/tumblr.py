@@ -31,6 +31,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response, split_query
 from ..query import (
+    Common,
     Fixed,
     Item,
     Limited,
@@ -196,6 +197,15 @@ class Blogs(_Query):
 
 class Posts(_Query):
     """Tumblr posts."""
+
+    _common = Common(
+        id=lambda post: _post_id(post),
+        url="post_url",
+        author=["blog_name", "blog.name"],
+        created_at="timestamp",
+        title=["title", "question"],
+        text=lambda post: _said(post),
+    )
 
     def _key(self, item: Item) -> Any:
         return _post_id(item) or None
@@ -364,6 +374,16 @@ def _blog_name(blog: str) -> str:
     if text in ("", ".", ".."):
         raise ConfigurationError(f"{blog!r} does not name a blog")
     return text
+
+
+def _said(post: Item) -> Any:
+    """What a post says itself, without what it reblogs, in either format."""
+    if isinstance(post.get("content"), list):
+        texts = [block.get("text") for block in post["content"] if isinstance(block, dict)]
+        return "\n\n".join(text for text in texts if isinstance(text, str) and text)
+    # The older format has a key for each kind of post.
+    kinds = ("body", "caption", "text", "description", "answer")
+    return next((post[kind] for kind in kinds if post.get(kind)), None)
 
 
 def _same_blog(identifier: str) -> str:

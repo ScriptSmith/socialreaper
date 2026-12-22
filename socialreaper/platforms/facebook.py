@@ -36,7 +36,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from typing import Any, ClassVar, Literal, TypeVar, Unpack
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from ..auth import Auth, BearerAuth, clean_credential
 from ..client import Client, ClientOptions
@@ -53,6 +53,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Common,
     Ending,
     Fixed,
     Item,
@@ -134,6 +135,19 @@ def _listing(node: Node[Item], limit: int | None) -> Node[Item]:
         "the API pages no further into this list",
     )
     return Limited(listing, limit)
+
+
+def _said_in(text: str, page: str = "permalink_url", title: str | None = None) -> Common:
+    """Where a post or the like has its common values: what it says and the address of its page."""
+    return Common(
+        id="id",
+        # Videos have their address without the site.
+        url=lambda item: urljoin("https://www.facebook.com", item[page]),
+        author="from.name",
+        created_at="created_time",
+        title=title,
+        text=text,
+    )
 
 
 class Nodes(Query[Item]):
@@ -314,6 +328,8 @@ class Pages(Nodes):
 class Posts(Nodes):
     """Posts on a Page."""
 
+    _common = _said_in("message")
+
     def comments(
         self,
         *,
@@ -393,6 +409,8 @@ class Posts(Nodes):
 class Comments(Nodes):
     """Comments on posts, photos, videos and albums, and replies to comments."""
 
+    _common = _said_in("message")
+
     def _key(self, item: Item) -> Any:
         # Comments read through Page Public Content Access come without one, and have no edges.
         return item.get("id")
@@ -441,6 +459,8 @@ class Comments(Nodes):
 class Photos(Nodes):
     """Photos."""
 
+    _common = _said_in("name", page="link")
+
     def comments(
         self,
         *,
@@ -470,6 +490,8 @@ class Photos(Nodes):
 
 class Videos(Nodes):
     """Videos."""
+
+    _common = _said_in("description", title="title")
 
     def comments(
         self,

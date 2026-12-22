@@ -51,6 +51,7 @@ from typing import (
     cast,
 )
 
+from ._common import KEYS, Common, refusal
 from .exceptions import (
     ApiError,
     AuthenticationError,
@@ -89,6 +90,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DONE",
     "AsyncQueryIterator",
+    "Common",
     "Concat",
     "Custom",
     "Emit",
@@ -1509,6 +1511,19 @@ def _without_shaping(node: Node[Any]) -> Node[Any]:
     return node.node if isinstance(node, (Mapped, Filtered, TakeWhile, Skippable)) else node
 
 
+def _is_shaped(node: Node[Any]) -> bool:
+    """Whether :meth:`Query.map` or :meth:`Query.select` made the items of ``node``."""
+    found = False
+
+    def look(inner: Node[Any]) -> Node[Any]:
+        nonlocal found
+        found = found or (isinstance(inner, Mapped) and not inner.keeps_keys)
+        return inner
+
+    node.rewrite(look)
+    return found
+
+
 def _check_function(method: str, fn: Any, takes: str = "a function", each: str = "item") -> None:
     """Refuse ``fn`` for ``method`` unless it is an ordinary function to call on each item.
 
@@ -1776,6 +1791,9 @@ class Query(Generic[T]):
         ``Fixed([{"id": id}])`` for a user asked for by id.
     """
 
+    #: Where the items have what :meth:`common` gives, on a class of posts or the like.
+    _common: Common | None = None
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         check_extra_keywords(cls)
@@ -1788,8 +1806,8 @@ class Query(Generic[T]):
         self._known = known
         # What skip_errors() was given, for the steps that follow.
         self._skip: tuple[SkipRule, ...] = ()
-        # Whether with_parent() was called, so that no step may follow.
-        self._with_parent = False
+        # The key that with_parent() was given, if it was called, so that no step may follow.
+        self._with_parent: str | None = None
         # The steps this query was built from, as the caller asked for them,
         # or None if it was built some other way.
         self._steps: tuple[_Step, ...] | None = None
@@ -2112,10 +2130,10 @@ class Query(Generic[T]):
             the step whose results are to have the key. If the last step
             looks up its items for many parents in one request, which leaves
             no way to tell which parent an item came from. Such items usually
-            name their parent already. Also if it comes after :meth:`map` or
-            :meth:`select`, whose results need not keep the key: call it
-            before them. When iterated, if a result has something else under
-            ``key``, such as its own id under ``"id"``.
+            name their parent already. Also if it comes after :meth:`map`,
+            :meth:`select` or :meth:`common`, whose results need not keep the
+            key: call it before them. When iterated, if a result has something
+            else under ``key``, such as its own id under ``"id"``.
         """
         found = False
 
@@ -2123,8 +2141,8 @@ class Query(Generic[T]):
             nonlocal found
             if isinstance(node, Mapped) and not node.keeps_keys:
                 raise ConfigurationError(
-                    "with_parent() cannot follow map() or select(): their results need not "
-                    "keep the key it adds. Call with_parent() before them."
+                    "with_parent() cannot follow map(), select() or common(): their results need "
+                    "not keep the key it adds. Call with_parent() before them."
                 )
             if isinstance(node, (Nested, Lookup)):
                 if isinstance(node, Lookup) or node.batch:
@@ -2148,7 +2166,7 @@ class Query(Generic[T]):
                 "on posts. The items of this query come from no other item."
             )
         query = self._copy(node)
-        query._with_parent = True
+        query._with_parent = key
         return query
 
     def where(self, keep: Callable[[T], bool]) -> Self:
@@ -2291,6 +2309,62 @@ class Query(Generic[T]):
 
         return self.map(pick)
 
+    def common(self) -> Query[Item]:
+        """Each post, comment or the like as the same few values on every platform.
+
+        The API's own objects have a shape for each platform. This gives a
+        dictionary with these keys in their place, for putting the posts of
+        several platforms into one table::
+
+            posts = bluesky.search("solar eclipse", limit=100).common()
+            stories = hackernews.search("solar eclipse", limit=100).common()
+            write_csv(itertools.chain(posts, stories), "eclipse.csv")
+
+        - ``platform``: the name of the platform, such as ``bluesky``.
+        - ``id``: the item's id, as text.
+        - ``url``: the address of its page.
+        - ``author``: the name that the platform tells accounts apart by, or
+          the name it shows where the item has no other.
+        - ``created_at``: when it was posted, in UTC and to the second:
+          ``2026-01-31T09:30:00Z``.
+        - ``text``: what it says, as the API has it, which is HTML on some
+          platforms. A title comes first, then an empty line and the text
+          under it.
+
+        A value that an item does not have is ``None``. Nothing more is
+        requested for it, and an item of an unexpected shape does not stop
+        the query. The guide says what is particular about each platform.
+
+        The key of a :meth:`with_parent` that comes before is kept. As with
+        :meth:`map`, the result is a plain :class:`Query`, so put the steps
+        that follow from items before this one.
+
+        :raises ConfigurationError: If the items are something else, such as
+            users or tags. If it comes after :meth:`map` or :meth:`select`,
+            whose results need not have the values. If :meth:`with_parent`
+            was given one of the keys above.
+        """
+        table, key = self._common, self._with_parent
+        if table is None:
+            if _is_shaped(self._node):
+                raise ConfigurationError(
+                    "common() reads items as the API returned them. Call it before map() and "
+                    "select()."
+                )
+            raise ConfigurationError(refusal(self))
+        if key in KEYS:
+            raise ConfigurationError(
+                f"common() has a value of its own for {key!r}, which with_parent() was given. "
+                f"Choose another key, such as {'parent_' + key!r}."
+            )
+        platform = self._client.name or None
+
+        def read(item: T) -> Item:
+            values = table.read(item, platform)
+            return values if key is None else {**values, key: get(item, (key,))}
+
+        return self.map(read)
+
     def _copy(self, node: Node[Any]) -> Self:
         """This query with another node, keeping whatever else it holds."""
         query = copy.copy(self)
@@ -2364,7 +2438,7 @@ class Query(Generic[T]):
 
     def _step(self, cls: type[Q], node: Node[Any]) -> Q:
         """The query of a step from this one, whose items ``node`` gives."""
-        if self._with_parent:
+        if self._with_parent is not None:
             raise ConfigurationError(
                 "with_parent() goes after the last step: the items of a step that follows it "
                 "would not have the key it adds"

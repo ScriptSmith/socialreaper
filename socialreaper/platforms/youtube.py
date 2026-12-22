@@ -48,6 +48,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import (
     DONE,
+    Common,
     Concat,
     Emit,
     Fixed,
@@ -76,6 +77,7 @@ from ..util import (
     own_words,
     refuse_empty,
     rfc3339,
+    segment,
     split_list,
     unique,
 )
@@ -197,7 +199,7 @@ class Channels(_Query):
         listing: Query[Item] = self.uploads(limit=limit)
         return listing._look_up(client._videos(parts, params), Videos, size=BATCH, wants=_video_of)
 
-    def uploads(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def uploads(self, *, limit: int | None = None, **params: Any) -> PlaylistItems:
         """The items of each channel's uploads playlist.
 
         The playlist is newest first, except that a broadcast that is live
@@ -226,7 +228,7 @@ class Channels(_Query):
             return Nested(lookup, items)
 
         # The uploads playlist of a channel that has never uploaded may not exist.
-        return self._each(child, Query, skip=(ResourceNotFoundError,))
+        return self._each(child, PlaylistItems, skip=(ResourceNotFoundError,))
 
     @own_words("order")
     def comments(
@@ -320,6 +322,15 @@ class Channels(_Query):
 class Videos(_Query):
     """YouTube videos."""
 
+    _common = Common(
+        id="id",
+        url=lambda video: _watch_url(video["id"]),
+        author="snippet.channelTitle",
+        created_at="snippet.publishedAt",
+        title="snippet.title",
+        text="snippet.description",
+    )
+
     @own_words("order")
     def comments(
         self,
@@ -349,6 +360,15 @@ class Videos(_Query):
 
 class SearchResults(_Query):
     """Search results: references to videos, channels or playlists with a snippet of each."""
+
+    _common = Common(
+        id=["id.videoId", "id.channelId", "id.playlistId"],
+        url=lambda result: _result_url(result["id"]),
+        author="snippet.channelTitle",
+        created_at="snippet.publishedAt",
+        title="snippet.title",
+        text="snippet.description",
+    )
 
     def _key(self, item: Item) -> Any:
         # A result's id is an object: {"kind": "youtube#video", "videoId": ...}.
@@ -389,6 +409,17 @@ class SearchResults(_Query):
 class CommentThreads(_Query):
     """Comment threads: a top-level comment and the first few replies to it."""
 
+    _common = Common(
+        id="id",
+        url=lambda thread: _comment_url(thread["snippet"], thread["id"]),
+        author="snippet.topLevelComment.snippet.authorDisplayName",
+        created_at="snippet.topLevelComment.snippet.publishedAt",
+        text=[
+            "snippet.topLevelComment.snippet.textOriginal",
+            "snippet.topLevelComment.snippet.textDisplay",
+        ],
+    )
+
     # The textFormat the threads were asked for, so that replies match them.
     _text_format: str | None = None
 
@@ -399,7 +430,7 @@ class CommentThreads(_Query):
 
     def replies(
         self, *, limit: int | None = None, text_format: TextFormat | None = None, **params: Any
-    ) -> Query[Item]:
+    ) -> Comments:
         """All the replies to each thread's top-level comment.
 
         A thread already holds up to five replies. When those are all there
@@ -435,13 +466,39 @@ class CommentThreads(_Query):
             replies = _Replies(Request("GET", "comments", options), client._page, held=held)
             return Limited(replies, limit)
 
-        return self._each(child, Query, skip=(ResourceNotFoundError,))
+        return self._each(child, Comments, skip=(ResourceNotFoundError,))
+
+
+class Comments(_Query):
+    """Replies to comments."""
+
+    _common = Common(
+        id="id",
+        url=lambda comment: _comment_url(comment["snippet"], comment["id"]),
+        author="snippet.authorDisplayName",
+        created_at="snippet.publishedAt",
+        text=["snippet.textOriginal", "snippet.textDisplay"],
+    )
+
+
+class PlaylistItems(_Query):
+    """The entries of playlists, each of which names a video."""
+
+    # Of the video. The entry has an id, a time and a channel of its own, those of the playlist.
+    _common = Common(
+        id=lambda item: _video_of(item),
+        url=lambda item: _watch_url(_video_of(item)),
+        author="snippet.videoOwnerChannelTitle",
+        created_at="contentDetails.videoPublishedAt",
+        title="snippet.title",
+        text="snippet.description",
+    )
 
 
 class Playlists(_Query):
     """YouTube playlists."""
 
-    def items(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def items(self, *, limit: int | None = None, **params: Any) -> PlaylistItems:
         """The items of each playlist, in playlist order.
 
         A playlist item names its video in ``contentDetails.videoId``. Videos
@@ -452,7 +509,8 @@ class Playlists(_Query):
         """
         client = self._client
         return self._each(
-            lambda playlist: client._playlist_items(self._key(playlist), limit, params), Query
+            lambda playlist: client._playlist_items(self._key(playlist), limit, params),
+            PlaylistItems,
         )
 
     def videos(self, *, limit: int | None = None, parts: Many = None, **params: Any) -> Videos:
@@ -549,6 +607,26 @@ def _kind(reason: Any) -> type[ApiError] | None:
     if kind is None and text.endswith("NotFound"):
         kind = ResourceNotFoundError
     return kind
+
+
+def _watch_url(video: Any) -> str | None:
+    """The address of a video."""
+    return f"https://www.youtube.com/watch?v={segment(video)}" if video else None
+
+
+def _comment_url(snippet: Mapping[str, Any], id: str) -> str | None:
+    """The address that opens a video at one comment. Some comments do not name their video."""
+    watch = _watch_url(snippet.get("videoId"))
+    return f"{watch}&lc={segment(id)}" if watch else None
+
+
+def _result_url(id: Mapping[str, Any]) -> str | None:
+    """The address of what a search result is about."""
+    if id.get("channelId"):
+        return f"https://www.youtube.com/channel/{segment(id['channelId'])}"
+    if id.get("playlistId"):
+        return f"https://www.youtube.com/playlist?list={segment(id['playlistId'])}"
+    return _watch_url(id.get("videoId"))
 
 
 def _until_reset(now: float) -> float:

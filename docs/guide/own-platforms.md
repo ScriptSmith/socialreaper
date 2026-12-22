@@ -105,7 +105,8 @@ Override on the client:
 | `_new_transport()`, `_new_async_transport()` | Make the transports. See below. |
 
 Override on a query class: `_key(item)`, which reads the id that the next step
-needs from an item. By default it is `item["id"]`.
+needs from an item. By default it is `item["id"]`. Set `_common` on a class of
+posts, comments or the like for `common()` to work on it. See below.
 
 Call on the client:
 
@@ -128,8 +129,8 @@ From the modules:
 - `RateLimit`, `Request` and `Response`, from `socialreaper` itself;
 - everything in {mod}`socialreaper.auth` and {mod}`socialreaper.testing`;
 - `Paged`, `Page`, `Fixed`, `Nested`, `Lookup`, `Concat`, `Limited`, `Ending`,
-  `Skippable` and `Custom` from {mod}`socialreaper.query`, and for steps of your
-  own `Node`, `Emit`, `Place`, `DONE`, `State` and `Flow`;
+  `Skippable`, `Custom` and `Common` from {mod}`socialreaper.query`, and for steps
+  of your own `Node`, `Emit`, `Place`, `DONE`, `State` and `Flow`;
 - `Call` and `Effect` from {mod}`socialreaper.http`;
 - what a transport has to do, and `TransportError`. See below.
 
@@ -230,6 +231,33 @@ def user(self, id: str, /) -> Users:
 
 `forum.user("7").posts()` then sends the request for the posts and no other, and
 `forum.user("7")` on its own still gets the user.
+
+### The same values as other platforms
+
+{meth}`~socialreaper.Query.common` gives an item's id, address, author, time and
+text under the names they have for every platform. It works on a query class
+that says where they are:
+
+```python
+from socialreaper.query import Common
+
+
+class Posts(Query[Item]):
+    _common = Common(
+        id="id",
+        url=lambda post: f"https://forum.example/posts/{post['id']}",
+        author=["user.login", "user.name"],
+        created_at="created",
+        title="title",
+        text="body",
+    )
+```
+
+Each value is a path as `select()` takes it, a function that takes the item, or a
+list of these of which the first that has a value counts. Give `None` for what
+the items never have. The client makes the id text, brings the time into one
+form whatever the API's is, and puts the title before the text. An item that a
+path or a function cannot read has `None` there.
 
 ### Errors
 

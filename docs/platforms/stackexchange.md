@@ -223,6 +223,10 @@ from them, tags, sites, `similar()`, and resuming.
    :members:
    :member-order: bysource
 
+.. autoclass:: socialreaper.platforms.stackexchange.Comments
+   :members:
+   :member-order: bysource
+
 .. autoclass:: socialreaper.platforms.stackexchange.Users
    :members:
    :member-order: bysource

@@ -141,6 +141,14 @@ twitch.top_games(limit=5).streams(limit=20).users()
   so that a small limit does not fetch a large page and the client's
   `page_size` option applies.
 - Items are the API's own JSON objects. Do not rename or reshape fields.
+- A query class whose items are posts, comments or the like has a table named
+  `_common` that says where `common()` finds its values. `author` is the name that
+  is unique on the platform, if the item has it, and `text` is left as the API
+  gives it. Return a class with a table of its own from a step whose items are of
+  another shape, also if nothing follows from them. Add examples to
+  `tests/test_common.py`, which fails for a class that has neither a table nor a
+  place in its list of the others, and a row to the table in
+  [](../guide/queries.md).
 - Give every public method a return annotation and a docstring with a
   `:param name:` line per parameter. The reference documentation and the
   command-line help are both generated from them.

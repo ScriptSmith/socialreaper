@@ -358,6 +358,63 @@ earlier run (see [](resuming.md)).
   comes back to the same item. Let the function cope with missing data
   itself, as `select` does.
 
+## The same values on every platform
+
+Every platform has its own names for things: a post's author is
+`author.handle` on Bluesky and `snippet.channelTitle` on a YouTube video.
+{meth}`~socialreaper.Query.common` turns posts, comments and the like into
+dictionaries with the same six keys, so that those of several platforms fit
+into one table:
+
+```python
+import itertools
+
+posts = bluesky.search("solar eclipse", limit=100).common()
+stories = hackernews.search("solar eclipse", limit=100).common()
+write_csv(itertools.chain(posts, stories), "eclipse.csv")
+```
+
+| Key | Value |
+| --- | --- |
+| `platform` | The name of the platform, such as `bluesky`. |
+| `id` | The item's id, as text also where the API has a number. |
+| `url` | The address of its page. |
+| `author` | Who posted it: the name that the platform tells accounts apart by, or the name that is shown where the item has no other. |
+| `created_at` | When it was posted, in UTC and to the second: `2026-01-31T09:30:00Z`. |
+| `text` | What it says. If it has a title, that comes first, then an empty line and the text under it. An item with only a title has that as its text. |
+
+A value that an item does not have is `None`. Nothing more is requested for
+it, so ask for the fields you need in the step before. The text is the API's
+own, and the table says where that is HTML.
+
+| Platform | Items | What to know |
+| --- | --- | --- |
+| Bluesky | posts | A repost in a feed is given as the original post. |
+| Facebook | posts, comments, photos, videos | Only the fields that were asked for are there. `author` needs `from`, `created_at` needs `created_time`, and `url` needs `permalink_url`, or `link` for a photo. |
+| GitHub | issues, pull requests, comments on them, discussions | The text is Markdown. |
+| Hacker News | stories, comments and the rest | `url` is the page on Hacker News. What a story links to is not among the values. The text is HTML. |
+| Mastodon | statuses | A boost is given as the status that was boosted. The text is HTML, without the content warning. |
+| Pinterest | pins | `url` is the pin's own page. `author` is the owner of the board. |
+| Stack Exchange | questions, answers, comments | `author` is the display name, which several users can share. Bodies are HTML, and characters such as `&` are encoded in titles and names too. `url` of a comment needs a [filter](../platforms/stackexchange.md#filters) with `comment.link`. |
+| Threads | posts, replies | `author` is the username. |
+| Tumblr | posts | A reblog is a post of its own, and its text is what the blog added. With `npf=False` the text is HTML. |
+| Twitch | videos, clips | `author` of a clip is the display name of who made it. |
+| X | posts | `author` is the username with `expansions="author_id"`, which can cost more, and otherwise the id. `&`, `<` and `>` are encoded in the text. A repost is a post of its own. |
+| YouTube | videos, search results, uploads, items of playlists, comments, replies | `author` is the name of the channel. An item of a playlist is given as the video. What `replies()` gives does not name the video, so `url` is `None`. |
+
+```python
+fields = ["id", "from", "created_time", "message", "permalink_url"]
+posts = facebook.page("YourPage").posts(limit=100, fields=fields).common()
+```
+
+- Other items, such as users, tags and live streams, raise
+  {class}`~socialreaper.ConfigurationError` before anything is requested. The
+  message names the steps that give items with these values. Kick has none.
+- As with `select`, the result is a plain {class}`~socialreaper.Query`, so
+  other steps go before `common()`, and so does `with_parent()`. Its key is
+  kept next to the six. `common()` itself goes before `map` and `select`.
+- A `.resumable()` query can be continued with `common()` or without it.
+
 ## When one parent fails
 
 In a chain, one parent can fail where the rest are fine: a deleted post, a

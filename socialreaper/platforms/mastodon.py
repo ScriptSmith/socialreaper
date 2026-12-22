@@ -44,6 +44,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
+    Common,
     Concat,
     Fixed,
     Item,
@@ -181,6 +182,15 @@ class Accounts(_Query):
 
 class Statuses(_Query):
     """Statuses: posts, replies and boosts."""
+
+    # A boost stands for the status it boosts, as it does for the steps that follow.
+    _common = Common(
+        id=["reblog.id", "id"],
+        url=["reblog.url", "reblog.uri", "url", "uri"],
+        author=["reblog.account.acct", "account.acct"],
+        created_at=["reblog.created_at", "created_at"],
+        text=["reblog.content", "content"],
+    )
 
     def _key(self, item: Item) -> Any:
         # A boost is a wrapper with an id of its own. Its replies, boosts and
