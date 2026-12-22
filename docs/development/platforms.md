@@ -25,7 +25,9 @@ synchronous and the asynchronous API:
 - Every item a node emits carries a checkpoint, so every query can be resumed.
   All of these give exact checkpoints but `Custom`, which resumes by running
   again and dropping what was already delivered, so prefer the others where
-  they fit.
+  they fit. `tests/test_resuming.py` stops queries after every item, changes
+  the list or a limit, and compares what two runs give with one. A node of
+  your own belongs in its `OWN` table.
 
 ## The client class
 

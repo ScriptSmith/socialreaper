@@ -1,0 +1,710 @@
+"""Stops queries after every item, resumes them, and compares with a run that was never stopped."""
+
+from __future__ import annotations
+
+import io
+import itertools
+import json
+import re
+from collections.abc import Callable
+from typing import Any, Unpack
+
+import pytest
+
+from socialreaper import (
+    Bluesky,
+    Client,
+    ClientOptions,
+    Facebook,
+    GitHub,
+    HackerNews,
+    Item,
+    Query,
+    Request,
+    Response,
+    Tumblr,
+    Twitch,
+    X,
+    YouTube,
+)
+from socialreaper.cli import main
+from socialreaper.exceptions import ApiError, ConfigurationError, NotFoundError
+from socialreaper.platforms import hackernews as hackernews_module
+from socialreaper.query import Fixed, Limited, Lookup, Node, Page, Paged
+from socialreaper.testing import MockTransport, instant, json_response
+from socialreaper.util import listify
+
+
+class Library:
+    """Serves posts, newest first, and what hangs off them.
+
+    A cursor is the position of the last post in time, as in most APIs, so it
+    points to the same place when posts are added or deleted.
+    """
+
+    def __init__(self, posts: int = 7) -> None:
+        self.posts = [self.post(n) for n in range(posts, 0, -1)]
+        self.requests: list[str] = []
+        #: Requests to answer before the quota runs out, if it can.
+        self.quota: int | None = None
+
+    @staticmethod
+    def post(n: int) -> Item:
+        # Two posts in three have an author who is still there, and some authors wrote several.
+        author = None if n % 5 == 0 else f"u{n % 4}"
+        return {"id": f"p{n}", "at": n, "author": author, "comments": n % 4}
+
+    def __call__(self, request: Request) -> Response:
+        path = request.url.removeprefix("https://library.test/")
+        self.requests.append(path)
+        if self.quota is not None:
+            if self.quota == 0:
+                return json_response({"message": "quota used up"}, 403)
+            self.quota -= 1
+        params = request.params
+        if path == "posts":
+            return self._page(self.posts, params)
+        if path == "users":
+            # In an order of its own, without those it does not know.
+            asked = str(params["ids"]).split(",")
+            return json_response(
+                {"items": [{"id": name} for name in sorted(asked, reverse=True) if name != "u1"]}
+            )
+        kind, _, names = path.partition("/")
+        wanted = names.split(";")
+        posts = [post for post in self.posts if post["id"] in wanted]
+        if kind == "comments":
+            found = [self.comment(post, n) for post in posts for n in range(post["comments"])]
+        else:
+            # The tags of many posts in one list, sorted across all of them.
+            found = [
+                {"tag": f"{post['id']}t{n}", "at": 100 * n + post["at"]}
+                for n in (2, 1)
+                for post in posts
+            ]
+        return self._page(found, params)
+
+    @staticmethod
+    def comment(post: Item, n: int) -> Item:
+        return {"id": f"{post['id']}c{n}", "at": 9 - n, "author": f"u{n % 3}"}
+
+    @staticmethod
+    def _page(items: list[Item], params: Any) -> Response:
+        size = int(params.get("size", 100))
+        left = [item for item in items if item["at"] < int(params.get("cursor", 10**6))]
+        body: dict[str, Any] = {"items": left[:size]}
+        if size < len(left):
+            body["next"] = left[size - 1]["at"]
+        return json_response(body)
+
+
+class Things(Query[Item]):
+    _client: Reader
+
+    def _key(self, item: Item) -> Any:
+        return item.get("id") or item.get("tag")
+
+    def comments(self, *, limit: int | None = None) -> Things:
+        client = self._client
+        return self._each(
+            lambda post: client._list(f"comments/{self._key(post)}", limit),
+            Things,
+        )
+
+    def tags(self) -> Things:
+        client = self._client
+        return self._each(
+            lambda posts: client._list("tags/" + ";".join(map(self._key, posts))), Things, batch=3
+        )
+
+    def authors(self) -> Things:
+        client = self._client
+
+        def fetch(ids: list[str]) -> Node[Item]:
+            return Paged(Request.get("users", ids=",".join(ids)), client._page)
+
+        return self._look_up(fetch, Things, size=3, wants=lambda item: item["author"])
+
+
+class Reader(Client):
+    name = "library"
+    title = "Library"
+    base_url = "https://library.test"
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        following = body.get("next")
+        request = response.request.with_params(cursor=following)
+        return Page(body["items"], None if following is None else request)
+
+    def _list(self, path: str, limit: int | None = None) -> Node[Item]:
+        size = self._page_size(limit, 100)
+        return Limited(Paged(Request.get(path, size=size), self._page), limit)
+
+    def posts(self, *, limit: int | None = None) -> Things:
+        return Things(self, self._list("posts", limit))
+
+
+def reader(library: Library, page_size: int | None = 2) -> Reader:
+    client = Reader(transport=MockTransport(library), page_size=page_size)
+    instant(client)
+    return client
+
+
+def quiet(post: Item) -> bool:
+    return post["comments"] != 2
+
+
+CHAINS: dict[str, Callable[..., Things]] = {
+    "list": lambda client, limit: client.posts(limit=limit),
+    "edge": lambda client, limit: client.posts(limit=limit).comments(),
+    "edge with a limit": lambda client, limit: client.posts(limit=limit).comments(limit=2),
+    "filtered edge": lambda client, limit: client.posts(limit=limit).where(quiet).comments(),
+    "lookup": lambda client, limit: client.posts(limit=limit).authors(),
+    "batch": lambda client, limit: client.posts(limit=limit).tags(),
+    "edge of a lookup": lambda client, limit: client.posts(limit=limit).comments().authors(),
+    "batch of an edge": lambda client, limit: client.posts(limit=limit).comments().tags(),
+}
+#: The steps that take several parents to a request, whose items come in another
+#: order when other parents share the request.
+GROUPED = ("lookup", "batch", "edge of a lookup", "batch of an edge")
+
+
+def names(items: Any) -> list[str]:
+    return [item.get("id") or item["tag"] for item in items]
+
+
+def stopped(query: Query[Item], taken: int) -> tuple[list[str], Any]:
+    """The first items of a query, and the checkpoint after them as a file gives it back."""
+    iterator = iter(query)
+    first = names(itertools.islice(iterator, taken))
+    iterator.close()
+    return first, json.loads(json.dumps(iterator.checkpoint))
+
+
+@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({}, {}),
+        ({"limit": 4}, {"limit": 4}),
+        ({"limit": 4}, {"limit": 6}),
+        ({"limit": 1}, {"limit": 6}),
+        ({"page_size": 2}, {"page_size": 3}),
+        ({"page_size": 3}, {"page_size": None}),
+        ({"page_size": None, "limit": 4}, {"page_size": 1, "limit": 6}),
+    ],
+)
+def test_two_runs_give_what_one_gives(chain, before, after):
+    library = Library()
+
+    def query(page_size: int | None = 2, limit: int | None = None) -> Things:
+        return CHAINS[chain](reader(library, page_size), limit)
+
+    want = names(query(**after))
+    for taken in range(len(names(query(**before))) + 2):
+        first, checkpoint = stopped(query(**before), taken)
+        got = first + names(query(**after).resume(checkpoint))
+        if chain in GROUPED and before != after:
+            assert sorted(got) == sorted(want), taken
+        else:
+            assert got == want, taken
+
+
+def drop(*positions: int) -> Callable[[Library], None]:
+    def change(library: Library) -> None:
+        library.posts = [post for n, post in enumerate(library.posts) if n not in positions]
+
+    return change
+
+
+def add(library: Library) -> None:
+    library.posts = [library.post(9), library.post(8), *library.posts]
+
+
+def add_and_drop(library: Library) -> None:
+    drop(1, 2)(library)
+    add(library)
+
+
+@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize(
+    "change",
+    [add, drop(0), drop(1), drop(0, 1), drop(2, 3), drop(4), drop(6), add_and_drop],
+    ids=["add", "drop 0", "drop 1", "drop 0 1", "drop 2 3", "drop 4", "drop 6", "add and drop"],
+)
+@pytest.mark.parametrize("page_size", [2, 3, None])
+def test_a_list_that_changes_between_runs_loses_nothing(chain, change, page_size):
+    changed = Library()
+    change(changed)
+    build = CHAINS[chain]
+    before = names(build(reader(Library(), page_size), None))
+    after = names(build(reader(changed, page_size), None))
+    for taken in range(len(before) + 1):
+        library = Library()
+        query = build(reader(library, page_size), None)
+        first, checkpoint = stopped(query, taken)
+        change(library)
+        rest = names(query.resume(checkpoint))
+        assert set(before) & set(after) <= {*first, *rest}, taken
+        if chain not in GROUPED:
+            assert len({*first, *rest}) == len(first + rest), taken
+
+
+def test_every_place_waits_for_its_parent_while_new_ones_come_first():
+    library = Library(0)
+    library.posts = [library.post(3)]
+    query = CHAINS["edge"](reader(library), None)
+    first, checkpoint = stopped(query, 1)
+    got = [first]
+    # Each day a new post comes first, and the run stops among its comments.
+    for new in (7, 11):
+        library.posts.insert(0, library.post(new))
+        more, checkpoint = stopped(query.resume(checkpoint), 1)
+        got.append(more)
+    assert got == [["p3c0"], ["p7c0"], ["p11c0"]]
+    assert names(query.resume(checkpoint)) == ["p11c1", "p11c2", "p7c1", "p7c2", "p3c1", "p3c2"]
+
+
+def test_a_place_whose_parent_is_gone_is_not_used():
+    library = Library()
+    query = CHAINS["edge"](reader(library), None)
+    first, checkpoint = stopped(query, 1)
+    assert first == ["p7c0"]
+    drop(0)(library)
+    # p6 has comments of its own, and none of them is passed over.
+    assert names(query.resume(checkpoint)) == names(query)
+
+
+def rare(library: Library) -> None:
+    library.posts = [
+        {**library.post(n), "author": "u1", "comments": 1 if n == 3 else 0}
+        for n in range(30, 0, -1)
+    ]
+
+
+#: Queries that need far more requests than they give items.
+RARE: dict[str, Callable[[Reader], Query[Item]]] = {
+    "empty edge": lambda client: client.posts().comments(),
+    "filter": lambda client: client.posts().where(lambda post: post["id"] == "p3"),
+    "filter after an edge": lambda client: client.posts().comments().where(lambda _: False),
+    "edge of a filter": lambda client: client.posts().where(lambda post: False).comments(),
+    "lookup of ids that are gone": lambda client: client.posts().authors(),
+    "lookup after an empty edge": lambda client: client.posts().comments().authors(),
+    "mapped, with a limit": lambda client: client.posts().comments().map(dict).limit(5),
+}
+
+
+@pytest.mark.parametrize("name", RARE)
+def test_runs_that_give_no_items_get_further_each_time(tmp_path, name):
+    library = Library()
+    rare(library)
+    want = names(RARE[name](reader(library)))
+    needed = len(library.requests)
+
+    library.requests.clear()
+    progress = tmp_path / "progress.json"
+    got: list[str] = []
+    for _ in range(needed):
+        library.quota = 4
+        try:
+            for item in RARE[name](reader(library)).resumable(progress):
+                got += names([item])
+            break
+        except ApiError:
+            continue
+    else:
+        pytest.fail("it never finished")
+    assert got == want
+    # A run asks again for the page of posts it stopped in, and for the request that failed.
+    assert len(library.requests) <= needed * 2 + 2
+
+
+@pytest.mark.parametrize("output", ["found.jsonl", "found.csv"])
+def test_the_command_gets_further_without_items_too(tmp_path, output):
+    library = Library()
+    rare(library)
+
+    class Shared(Reader):
+        def __init__(self, **options: Unpack[ClientOptions]) -> None:
+            super().__init__(transport=MockTransport(library), **options)
+            instant(self)
+
+    words = f"library -o {tmp_path / output} --checkpoint {tmp_path / 'state'} posts comments"
+    codes: list[int] = []
+    while not codes or codes[-1]:
+        assert len(codes) < 20, "it never finished"
+        library.quota = 7
+        err = io.StringIO()
+        platforms: dict[str, type[Client]] = {"library": Shared}
+        codes.append(main(words.split(), platforms=platforms, stdout=io.StringIO(), stderr=err))
+    assert len(codes) > 3
+    assert (tmp_path / output).read_text().count("p3c0") == 1
+
+
+def test_a_daily_quota_and_a_daily_post_do_not_keep_a_query_from_finishing(tmp_path):
+    library = Library(0)
+    library.posts = [{**library.post(n), "comments": 9} for n in range(12, 0, -1)]
+    progress = tmp_path / "progress.json"
+    got: list[str] = []
+    for day in range(1, 60):
+        library.quota = 9
+        query = reader(library).posts().comments().resumable(progress)
+        try:
+            for comment in query:
+                got += names([comment])
+            break
+        except ApiError:
+            library.posts.insert(0, {**library.post(12 + day), "comments": 9})
+    else:
+        pytest.fail("it never finished")
+    assert len(got) == len(set(got))
+    assert {f"p{n}c{m}" for n in range(1, 13) for m in range(9)} <= set(got)
+
+
+def test_progress_is_saved_while_no_items_come(tmp_path):
+    library = Library()
+    rare(library)
+    progress = tmp_path / "progress.json"
+    seen: list[Any] = []
+
+    def handle(request: Request) -> Response:
+        if progress.exists():
+            seen.append(json.loads(progress.read_text())["checkpoint"])
+        return library(request)
+
+    client = Reader(transport=MockTransport(handle), page_size=2)
+    instant(client)
+    assert names(client.posts().comments().resumable(progress, every=0)) == ["p3c0"]
+    assert len({json.dumps(checkpoint) for checkpoint in seen}) > 20
+
+
+def test_items_without_an_id_are_counted():
+    def handle(request: Request) -> Response:
+        start = int(request.params.get("cursor", 0))
+        items = [{"text": n % 2} for n in range(start, start + 4)]
+        return json_response({"items": items, **({"next": 4} if start == 0 else {})})
+
+    client = Reader(transport=MockTransport(handle))
+    instant(client)
+    for taken in range(9):
+        iterator = iter(client.posts())
+        first = list(itertools.islice(iterator, taken))
+        rest = client.posts().resume(iterator.checkpoint).collect()
+        assert first + rest == [{"text": n % 2} for n in range(8)]
+
+
+def test_a_key_that_fails_does_not_stop_a_list():
+    class Broken(Query[Item]):
+        def _key(self, item: Item) -> Any:
+            return item["missing"]["id"]
+
+    bare = [{"text": "a"}, {"text": "b"}]
+    client = Reader(transport=MockTransport(lambda _: json_response({"items": bare})))
+    instant(client)
+    query = Broken(client, client._list("posts"))
+    assert query.collect() == bare
+    iterator = iter(query)
+    next(iterator)
+    assert query.resume(iterator.checkpoint).collect() == bare[1:]
+
+
+def test_a_list_of_ids_continues_at_the_same_id():
+    client = reader(Library())
+    iterator = iter(Query(client, Fixed(["a", "b", "c", "d"])))
+    assert [next(iterator), next(iterator)] == ["a", "b"]
+    saved = iterator.checkpoint
+    assert Query(client, Fixed(["b", "c", "d"])).resume(saved).collect() == ["c", "d"]
+    assert Query(client, Fixed(["new", "a", "b", "c", "d"])).resume(saved).collect() == ["c", "d"]
+    # Without that id it goes by the position.
+    assert Query(client, Fixed(["a", "b", "d"])).resume(saved).collect() == ["d"]
+
+
+# -- the lookup step --------------------------------------------------------
+
+
+def looked_up(ids: list[Any], **options: Any) -> tuple[Query[Item], list[list[Any]]]:
+    """A lookup of ``ids``, two to a request, that knows every id but ``"gone"``."""
+    asked: list[list[Any]] = []
+
+    def fetch(part: list[Any]) -> Node[Item]:
+        asked.append(part)
+        return Fixed([{"id": id} for id in reversed(part) if id != "gone"])
+
+    return Query(reader(Library()), Lookup(Fixed(ids), fetch, 2, **options)), asked
+
+
+def test_a_lookup_asks_for_an_id_once_in_a_request():
+    query, asked = looked_up(["a", "a", None, "b", "gone", "c", "a"])
+    assert names(query) == ["a", "b", "c", "a"]
+    assert asked == [["a"], ["b"], ["gone", "c"], ["a"]]
+
+
+def test_a_lookup_resumes_with_the_ids_that_are_left():
+    query, asked = looked_up(["gone", "a", "b", "c"])
+    iterator = iter(query)
+    assert next(iterator) == {"id": "a"}
+    assert iterator.checkpoint == {
+        "parent": {"index": 2, "next": "b"},
+        "left": ["gone"],
+    }
+    asked.clear()
+    assert names(query.resume(iterator.checkpoint)) == ["c", "b"]
+    assert asked == [["gone"], ["b", "c"]]
+
+
+def test_a_lookup_can_compare_names_without_regard_to_case():
+    def fetch(part: list[str]) -> Node[Item]:
+        return Fixed([{"name": name.lower()} for name in part])
+
+    client = reader(Library())
+    node = Lookup(Fixed(["Ada", "Bob"]), fetch, 2, has=lambda item: item["name"], same=str.casefold)
+    iterator = iter(Query(client, node))
+    assert next(iterator) == {"name": "ada"}
+    assert Query(client, node).resume(iterator.checkpoint).collect() == [{"name": "bob"}]
+
+
+def test_errors_in_a_lookup_are_skipped_only_when_asked():
+    library = Library()
+
+    def handle(request: Request) -> Response:
+        if request.url.endswith("/users") and "u0" in str(request.params["ids"]):
+            return json_response({"message": "no such user"}, 404)
+        return library(request)
+
+    client = Reader(transport=MockTransport(handle), page_size=2)
+    instant(client)
+    query = client.posts().authors()
+    with pytest.raises(NotFoundError):
+        query.collect()
+    assert names(query.skip_errors()) == ["u3", "u2"]
+    with pytest.raises(NotFoundError):
+        query.skip_errors().raise_errors().collect()
+
+
+def test_with_parent_is_refused_on_a_lookup():
+    with pytest.raises(ConfigurationError, match="many parents in one request"):
+        reader(Library()).posts().authors().with_parent()
+
+
+# -- steps that platforms define themselves ----------------------------------
+
+
+def paged(items: list[Any], request: Request, size: str, cursor: str) -> tuple[list[Any], str]:
+    """The items that a position cursor points to, and the cursor after them."""
+    start = int(request.params.get(cursor, 0))
+    end = start + int(request.params.get(size, 100))
+    return items[start:end], str(end) if end < len(items) else ""
+
+
+def hackernews(request: Request) -> Response:
+    path = request.url.split("/v0/")[-1]
+    if path.startswith("item/"):
+        # Item 1 has kids 11 and 12, item 11 has 111 and 112, and so on for three levels.
+        number = path.removeprefix("item/").removesuffix(".json")
+        kids = [int(number + end) for end in "12"] if len(number) < 4 else []
+        return json_response(None if number == "112" else {"id": int(number), "kids": kids})
+    hits = [{"objectID": str(n), "created_at_i": 100 + n // 3} for n in range(20, 0, -1)]
+    for name, moment in re.findall(r"created_at_i(<=|<)(\d+)", request.params["numericFilters"]):
+        latest = int(moment) - (name == "<")
+        hits = [hit for hit in hits if hit["created_at_i"] <= latest]
+    reach = hits[: hackernews_module.HITS]
+    size, page = int(request.params["hitsPerPage"]), int(request.params.get("page", 0))
+    pages = -(-len(reach) // size)
+    return json_response(
+        {
+            "hits": reach[page * size : (page + 1) * size],
+            "page": page,
+            "nbHits": len(hits),
+            "nbPages": pages,
+            "hitsPerPage": size,
+        }
+    )
+
+
+def tumblr(request: Request) -> Response:
+    before = int(request.params.get("before", 1000))
+    posts = [{"id_string": str(n), "timestamp": 10 * n} for n in range(12, 0, -1)]
+    left = [post for post in posts if post["timestamp"] < before]
+    # Each page also has a post that belongs further on, as Tumblr's do.
+    page = [*left[4:5], *left[:3]]
+    return json_response({"meta": {"status": 200}, "response": page})
+
+
+def x(request: Request) -> Response:
+    # Two posts fewer than were asked for on every page.
+    start = int(request.params.get("pagination_token", 0))
+    end = start + int(request.params["max_results"]) - 2
+    meta = {"next_token": str(end)} if end < 60 else {}
+    return json_response({"data": [{"id": str(n)} for n in range(start, end)], "meta": meta})
+
+
+def facebook(request: Request) -> Response:
+    if not request.url.endswith("/comments"):
+        return json_response({"id": "1_1"})
+    start = int(request.params.get("after", 0))
+    if start >= 6:
+        message = "The After Cursor specified exceeds the max limit supported by this endpoint"
+        return json_response({"error": {"code": 100, "message": f"(#100) {message}"}}, 400)
+    comments = [{"id": f"c{n}"} for n in range(start, start + 2)]
+    after = {"cursors": {"after": str(start + 2)}, "next": f"{request.url}?after={start + 2}"}
+    return json_response({"data": comments, "paging": after})
+
+
+def github(request: Request) -> Response:
+    path = request.url.removeprefix("https://api.github.com/")
+    if path.startswith("users/"):
+        return json_response([{"full_name": f"a/{name}"} for name in ("one", "empty", "two")])
+    if path == "repos/a/empty/commits":
+        return json_response({"message": "Git Repository is empty."}, 409)
+    commits = [{"sha": f"{path.split('/')[2]}{n}"} for n in range(5)]
+    return json_response(commits[: int(request.params["per_page"])])
+
+
+def youtube(request: Request) -> Response:
+    def replies(thread: str) -> list[Item]:
+        return [{"id": f"{thread}.r{n}"} for n in range(int(thread[1:]))]
+
+    if request.url.endswith("/commentThreads"):
+        threads = [
+            {
+                "id": thread,
+                "snippet": {"totalReplyCount": int(thread[1:])},
+                "replies": {"comments": replies(thread)[:5]},
+            }
+            for thread in ("t3", "t0", "t7", "t5")
+        ]
+        items, following = paged(threads, request, "maxResults", "pageToken")
+    else:
+        items, following = paged(
+            replies(request.params["parentId"]), request, "maxResults", "pageToken"
+        )
+    return json_response({"items": items, **({"nextPageToken": following} if following else {})})
+
+
+#: A client, and a query of it that takes a limit, for each kind of step.
+OWN: dict[str, tuple[Callable[..., Response], Callable[[Any, int | None], Query[Item]]]] = {
+    "comments on Hacker News": (
+        hackernews,
+        lambda transport, limit: HackerNews(transport=transport).item(1).comments(limit=limit),
+    ),
+    "a search by date on Hacker News": (
+        hackernews,
+        lambda transport, limit: HackerNews(transport=transport, page_size=4).search(
+            sort="date", until="2030-01-01", limit=limit
+        ),
+    ),
+    "a tag on Tumblr": (
+        tumblr,
+        lambda transport, limit: Tumblr("the-api-key", transport=transport).tagged(
+            "x", limit=limit
+        ),
+    ),
+    "a search on X": (
+        x,
+        lambda transport, limit: X("the-token", transport=transport).search("q", limit=limit or 60),
+    ),
+    "comments on Facebook": (
+        facebook,
+        lambda transport, limit: (
+            Facebook("the-token", transport=transport, page_size=2)
+            .post("1_1")
+            .comments(limit=limit)
+        ),
+    ),
+    "commits on GitHub": (
+        github,
+        lambda transport, limit: (
+            GitHub("the-token", transport=transport).user("a").repos().commits(limit=limit)
+        ),
+    ),
+    "replies on YouTube": (
+        youtube,
+        lambda transport, limit: (
+            YouTube("the-api-key", transport=transport, page_size=2)
+            .video("v")
+            .comments()
+            .replies(limit=limit)
+        ),
+    ),
+}
+
+
+def own_names(items: Any) -> list[str]:
+    keys = ("sha", "objectID", "id_string", "id")
+    return [str(next(item[key] for key in keys if key in item)) for item in items]
+
+
+@pytest.mark.parametrize("name", OWN)
+@pytest.mark.parametrize("limit", [None, 4])
+@pytest.mark.parametrize("total", [None, 6])
+def test_the_steps_of_platforms_resume_from_every_item(monkeypatch, name, limit, total):
+    monkeypatch.setattr(hackernews_module, "HITS", 8)
+    answer, build = OWN[name]
+
+    def query(total: int | None = total) -> Query[Item]:
+        made = build(MockTransport(answer), limit)
+        instant(made._client)
+        return made if total is None else made.limit(total)
+
+    want = own_names(query())
+    assert len(want) == len(set(want)) >= 4
+    for taken in range(len(want) + 2):
+        iterator = iter(query())
+        first = own_names(itertools.islice(iterator, taken))
+        checkpoint = json.loads(json.dumps(iterator.checkpoint))
+        assert first + own_names(query().resume(checkpoint)) == want, taken
+        if total is not None:
+            higher = query(total + 3)
+            assert first + own_names(higher.resume(checkpoint)) == own_names(higher), taken
+
+
+@pytest.mark.parametrize("taken", [50, 99, 100, 101, 120])
+def test_a_team_that_loses_a_member_loses_no_other(taken):
+    members = [str(n) for n in range(150)]
+
+    def answer(request: Request) -> Response:
+        if request.url.endswith("/teams"):
+            users = [{"user_id": member} for member in members]
+            return json_response({"data": [{"id": "9", "users": users}]})
+        asked = request.params["id"]
+        ids = [asked] if isinstance(asked, str) else asked
+        return json_response({"data": [{"id": id} for id in ids]})
+
+    client = Twitch(access_token="the-token", client_id="the-id", transport=MockTransport(answer))
+    instant(client)
+    query = client.team("x").users()
+    first, checkpoint = stopped(query, taken)
+    del members[0]
+    rest = names(query.resume(checkpoint))
+    assert first + rest == [str(n) for n in range(150)]
+
+    # A team that now fits in one request continues from a checkpoint of one that did not.
+    del members[90:]
+    assert set(names(query.resume(checkpoint))) <= set(rest)
+
+
+def test_posts_on_bluesky_resume_when_a_handle_no_longer_resolves():
+    gone: set[str] = set()
+
+    def answer(request: Request) -> Response:
+        if request.url.endswith("resolveHandle"):
+            handle = request.params["handle"]
+            if handle in gone:
+                return json_response({"error": "InvalidRequest", "message": "Unable"}, 400)
+            return json_response({"did": f"did:plc:{handle}"})
+        uris = request.params["uris"]
+        return json_response({"posts": [{"uri": uri} for uri in listify(uris)]})
+
+    client = Bluesky(transport=MockTransport(answer))
+    urls = [f"https://bsky.app/profile/h{n}.x/post/r" for n in range(30)]
+    query = client.posts(urls)
+    want = [post["uri"] for post in query]
+    assert len(want) == 30
+    iterator = iter(query)
+    first = [next(iterator)["uri"] for _ in range(10)]
+    # Another client, since one keeps the handles it has resolved.
+    gone.add("h3.x")
+    client = Bluesky(transport=MockTransport(answer))
+    rest = [post["uri"] for post in client.posts(urls).resume(iterator.checkpoint)]
+    assert first + rest == want
