@@ -1723,6 +1723,46 @@ def test_version_and_platform_list():
     assert run("platforms")[1].split() == ["toy", "Toy"]
 
 
+class DevTo(CliToy):
+    """Toy API client whose name has capitals."""
+
+    name = "DevTo"
+
+
+@pytest.mark.parametrize("name", ["DevTo", "devto", "DEVTO"])
+def test_a_platform_is_found_by_its_name_in_any_case(name):
+    platforms: dict[str, type[CliToy]] = {"DevTo": DevTo}
+    status, out, err = run(name, "posts", "--limit", "1", platforms=platforms)
+    assert (status, [item["id"] for item in lines(out)]) == (0, ["p0"]), err
+    assert run(name, "--help", platforms=platforms)[1].startswith("usage: socialreaper [options] D")
+    _, _, err = run("--limit", "5", name, "posts", platforms=platforms)
+    assert "it is an option of posts, and goes after it" in err
+    _, _, err = run(f"{name}o", "posts", platforms=platforms)
+    assert err.endswith("choose from: DevTo. Did you mean DevTo?\n")
+    assert run(name.replace("o", "a"), "posts")[0] == 2
+
+
+def test_the_platform_in_another_case_continues_the_same_checkpoint(tmp_path):
+    platforms: dict[str, type[CliToy]] = {"DevTo": DevTo}
+    options = ["posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    assert run("devto", *options, "--total", "1", platforms=platforms)[0] == 0
+    assert json.loads((tmp_path / "state.json").read_text())["command"] == ["DevTo", "posts"]
+    status, _, err = run("DEVTO", *options, "--total", "3", platforms=platforms)
+    assert status == 0
+    assert "continuing from state.json" in err
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2"]
+    status, _, err = run("DevTo", *options, platforms=platforms)
+    assert status == 0
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+
+
+def test_of_two_names_that_differ_only_in_case_each_is_found_as_written():
+    platforms: dict[str, type[CliToy]] = {"DevTo": DevTo, "devto": CliToy}
+    for name, cls in platforms.items():
+        page = run(name, "--help", platforms=platforms)[1]
+        assert page.startswith(f"usage: socialreaper [options] {cls.name} ")
+
+
 def test_max_wait_and_verbose():
     status, _, err = run("toy", "posts", "--limit", "1", "--max-wait", "-1", "-vv")
     assert status == 0

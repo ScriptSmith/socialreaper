@@ -572,6 +572,11 @@ reason the modules it names are imported from the installed packages only,
 not from the current directory, so that a file in whatever directory the
 command runs in cannot take their place.
 
+The command finds a platform by its name in any case: `DevTo`, `devto` and
+`DEVTO` are the same one, and continue the same checkpoint. Loading two
+platforms whose names differ only in case is an error, as it is when they have
+the same name.
+
 The command line reads the client's constructor arguments, methods and
 docstrings as it does for the built-in platforms, `--help` included.
 

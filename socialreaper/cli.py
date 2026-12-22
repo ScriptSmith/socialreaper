@@ -956,8 +956,10 @@ def _shown(word: str) -> str:
 
 
 def _near(word: str, names: Collection[str]) -> str | None:
-    """The one of ``names`` that ``word`` looks like a misspelling of."""
-    return next(iter(difflib.get_close_matches(word.lower(), names, n=1, cutoff=0.7)), None)
+    """The one of ``names`` that ``word`` looks like a misspelling of, in any case."""
+    spelled = {name.lower(): name for name in names}
+    near = difflib.get_close_matches(word.lower(), spelled, n=1, cutoff=0.7)
+    return spelled[near[0]] if near else None
 
 
 def _did_you_mean(word: str, names: Collection[str]) -> str:
@@ -2566,13 +2568,26 @@ def _loaded(variable: Sequence[str], options: Sequence[str]) -> dict[str, type[C
             if not classes:
                 raise UsageError(f"{where}: {module_name} has no client class with a name")
         for cls in classes:
-            other = found.setdefault(cls.name, cls)
+            other = found.setdefault(_find_platform(cls.name, found) or cls.name, cls)
             if other is not cls:
+                called = f"both called {cls.name!r}"
+                if other.name != cls.name:
+                    called = (
+                        f"called {other.name!r} and {cls.name!r}, which differ only in case and "
+                        "so are the same platform to the command"
+                    )
                 raise UsageError(
                     f"{source}: {other.__module__}.{other.__qualname__} and "
-                    f"{cls.__module__}.{cls.__qualname__} are both called {cls.name!r}"
+                    f"{cls.__module__}.{cls.__qualname__} are {called}"
                 )
     return found
+
+
+def _find_platform(word: str, platforms: Mapping[str, type[Client]]) -> str | None:
+    """The name in ``platforms`` that ``word`` is, as written there or else in another case."""
+    if word in platforms:
+        return word
+    return next((name for name in platforms if name.lower() == word.lower()), None)
 
 
 def _import(name: str, where: str, *, here: bool) -> Any:
@@ -2636,9 +2651,10 @@ def _before_platform(
     option: str, words: Sequence[str], platforms: Mapping[str, type[Client]]
 ) -> UsageError:
     """The error for an option before the platform that is not a run-wide one."""
-    place = next((place for place, word in enumerate(words) if word.lower() in platforms), None)
-    cls = platforms[words[place].lower()] if place is not None else None
-    hint = _option_hint(option, (), cls, cls, words[place + 1 :] if place is not None else ())
+    found = ((place, _find_platform(word, platforms)) for place, word in enumerate(words))
+    place, name = next(((place, name) for place, name in found if name), (len(words), None))
+    cls = platforms[name] if name else None
+    hint = _option_hint(option, (), cls, cls, words[place + 1 :])
     listed = "; socialreaper --help lists the options that can"
     return UsageError(f"{option} cannot come before the platform{hint or listed}")
 
@@ -2668,7 +2684,14 @@ def _main(
             platforms = all_platforms()
         variable = os.environ.get(PLATFORMS_VARIABLE, "").replace(",", " ").split()
         if variable or early.load:
-            platforms = {**platforms, **_loaded(variable, early.load)}
+            loaded = _loaded(variable, early.load)
+            # One that is loaded takes the place of the one with its name, in any case.
+            kept = {
+                name: cls
+                for name, cls in platforms.items()
+                if name in loaded or not _find_platform(name, loaded)
+            }
+            platforms = {**kept, **loaded}
         words.skip_globals()
         if not words or words.peek() in ("-h", "--help"):
             raise _Help()
@@ -2678,21 +2701,22 @@ def _main(
                 "\n".join(_table([(n, c.title) for n, c in platforms.items()], indent="")) + "\n"
             )
             return 0
-        cls = platforms.get(name.lower())
-        if cls is None and name.startswith("-"):
+        platform = _find_platform(name, platforms)
+        if platform is None and name.startswith("-"):
             raise _before_platform(name.partition("=")[0], words.remaining(), platforms)
-        if cls is None:
+        if platform is None:
             meant = _did_you_mean(name, platforms)
             raise UsageError(
                 f"no platform called {_shown(name)!r}; choose from: {', '.join(platforms)}{meant}"
             )
+        cls = platforms[platform]
         if wants_help:
             # Help reads the line without calling anything, so it needs no credentials.
             _build(_make_client(cls, words, dry=True), words, out, dry=True)
         client = _make_client(cls, words, env_file=early.env_file)
         # What a checkpoint shows of the command: the platform and the steps, without
         # the settings, which may hold credentials, or the run-wide options.
-        query_words = [name.lower(), *_without_credentials(_query_words(words.remaining()))]
+        query_words = [platform, *_without_credentials(_query_words(words.remaining()))]
         # Starting points build their first request as soon as they are
         # called, so the client needs the page size before any step is read.
         if early.page_size is not None:

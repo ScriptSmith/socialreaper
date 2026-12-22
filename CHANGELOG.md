@@ -459,6 +459,9 @@ is final. The old names are gone without aliases.
   `env` is a string, raises `TypeError` when the class is created. `dev-to`
   asked for a variable that no shell can set, and `env = ("api_key")`, which
   lacks a comma, for one variable for each letter.
+- The command finds a platform whose `name` has capitals, such as `DevTo`, in any
+  case. It used to say that there was no such platform. Loading two platforms
+  whose names differ only in case is an error.
 - The command says which methods of a platform of your own are not offered as
   steps because they have no return annotation: with `--help`, and when a line
   names one.

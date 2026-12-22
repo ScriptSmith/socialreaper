@@ -727,6 +727,38 @@ def test_the_command_line_says_what_it_could_not_load(spec, message):
 
 
 @pytest.mark.usefixtures("mysite")
+def test_a_loaded_platform_is_found_in_any_case(tmp_path):
+    code = _FORUM.replace('name = "forum"', 'name = "DevTo"')
+    (tmp_path / "mysite" / "dev.py").write_text(code)
+    for name in ("DevTo", "devto"):
+        status, out, err = _run("--load", "mysite.dev", name, "posts", "--limit", "1")
+        assert (status, json.loads(out)) == (0, {"id": "p1"}), err
+
+
+@pytest.mark.usefixtures("mysite")
+def test_two_loaded_platforms_cannot_have_names_that_differ_only_in_case(tmp_path):
+    (tmp_path / "mysite" / "loud.py").write_text(_FORUM.replace('name = "forum"', 'name = "Forum"'))
+    status, out, err = _run("--load", "mysite.forum:Forum", "--load=mysite.loud:Forum", "platforms")
+    assert (status, out) == (2, "")
+    assert err == (
+        "socialreaper: --load: mysite.forum.Forum and mysite.loud.Forum are called 'forum' and "
+        "'Forum', which differ only in case and so are the same platform to the command\n"
+    )
+    status, _, err = _run("--load", "mysite.forum:Forum", "--load=mysite.loud:Wiki", "platforms")
+    assert status == 0, err
+    _, _, err = _run("--load", "mysite.forum:Wiki", "--load=mysite.loud:Wiki", "platforms")
+    assert "mysite.forum.Wiki and mysite.loud.Wiki are both called 'wiki'" in err
+
+
+@pytest.mark.usefixtures("mysite")
+def test_a_loaded_platform_takes_the_place_of_one_whose_name_differs_only_in_case():
+    out = io.StringIO()
+    given: dict[str, type[Client]] = {"FORUM": SessionToy, "other": SessionToy}
+    assert main(["--load", "mysite.forum:Forum", "platforms"], platforms=given, stdout=out) == 0
+    assert [line.split()[0] for line in out.getvalue().splitlines()] == ["other", "forum"]
+
+
+@pytest.mark.usefixtures("mysite")
 def test_loading_leaves_the_import_path_as_it_was():
     before = list(sys.path)
     _run("--load", "mysite.forum", "platforms")
