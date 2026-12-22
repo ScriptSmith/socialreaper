@@ -69,7 +69,9 @@ from .http import (
     Request,
     Send,
     Sleep,
+    credential_field,
     credential_header,
+    redact_body,
     redact_headers,
     redact_params,
     without_userinfo,
@@ -342,13 +344,18 @@ def _name(item: Any, key: Callable[[Any], Any]) -> Any:
 _WITHHELD = "REDACTED"
 
 
-def _saved(request: Request) -> dict[str, Any]:
+def _saved(request: Request, origin: Request) -> dict[str, Any]:
     """``request`` as a checkpoint keeps it, without the values of credentials.
 
     A caller can put a credential in a request's parameters, in the query
     string of a URL, or in a header such as ``Authorization`` or ``Cookie``.
     Checkpoints are written to files and printed, so they keep a placeholder
     instead, which :func:`_restored` fills in again.
+
+    A field of a body can have the name of a credential and hold something
+    else, such as a page cursor called ``token``. It is withheld only if
+    ``origin``, the first request of the step, has the same value there. The
+    places of those are kept too, since a body can hold any text itself.
     """
     data = request.to_dict()
     params = data.get("params")
@@ -362,6 +369,16 @@ def _saved(request: Request) -> dict[str, Any]:
         data["headers"] = {
             name: _WITHHELD if credential_header(name) else value for name, value in headers.items()
         }
+    given = origin.to_dict()
+    withheld = [
+        [part, *place]
+        for part in ("json", "data")
+        for place in _shared_credentials(data.get(part), given.get(part))
+    ]
+    if withheld:
+        data = {**copy.deepcopy(data), "withheld": withheld}
+        for *place, name in withheld:
+            _at(data, place)[name] = _WITHHELD
     return data
 
 
@@ -371,6 +388,15 @@ def _restored(data: Mapping[str, Any], origin: Request) -> Request:
     ``origin`` is the first request of the step as it was built for this
     run. A credential it does not have is left out.
     """
+    places = data.get("withheld")
+    if places:
+        data, given = copy.deepcopy(data), origin.to_dict()
+        for *place, name in places:
+            value = _at(given, [*place, name])
+            if value is None:
+                del _at(data, place)[name]
+            else:
+                _at(data, place)[name] = value
     request = Request.from_dict(data)
     withheld = [
         name
@@ -392,6 +418,36 @@ def _restored(data: Mapping[str, Any], origin: Request) -> Request:
             headers[name] = value
         request = request.replace(headers=headers)
     return request
+
+
+def _shared_credentials(body: Any, origin: Any, place: tuple[Any, ...] = ()) -> Iterator[Any]:
+    """The place of each credential that two bodies have in common, going by the names of fields.
+
+    A place is the names and list positions that lead to the field.
+    """
+    if isinstance(body, Mapping):
+        for name, value in body.items():
+            there = _at(origin, [name])
+            if credential_field(name, value) and value == there:
+                yield (*place, name)
+            else:
+                yield from _shared_credentials(value, there, (*place, name))
+    elif isinstance(body, (list, tuple)) and isinstance(origin, (list, tuple)):
+        for index, pair in enumerate(zip(body, origin, strict=False)):
+            yield from _shared_credentials(*pair, (*place, index))
+
+
+def _at(body: Any, place: Sequence[Any]) -> Any:
+    """What ``body`` has at ``place``, or ``None`` if there is nothing."""
+    for step in place:
+        if isinstance(body, Mapping):
+            # JSON turns names that are numbers into strings.
+            body = {str(name): value for name, value in body.items()}.get(str(step))
+        elif isinstance(body, (list, tuple)) and isinstance(step, int) and step < len(body):
+            body = body[step]
+        else:
+            return None
+    return body
 
 
 class Node(Generic[T]):
@@ -473,7 +529,7 @@ class Paged(Node[T]):
         return None
 
     def _place(self, request: Request, given: list[Any], carry: Any) -> State:
-        place: State = {"request": _saved(request), "given": given}
+        place: State = {"request": _saved(request, self.request), "given": given}
         return place if self.carry is None else {**place, "carry": carry}
 
 
@@ -1315,7 +1371,9 @@ def _traces(query: Query[Any]) -> dict[str, str]:
 
     def look_in(node: Node[Any]) -> Node[Any]:
         if isinstance(node, Paged):
-            look("", [redact_params(node.request.params), redact_headers(node.request.headers)])
+            request = node.request
+            look("", [redact_params(request.params), redact_headers(request.headers)])
+            look("", [redact_body(request.json), redact_body(request.data)])
         return node
 
     if query._steps is None:

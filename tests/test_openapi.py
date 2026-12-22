@@ -506,6 +506,38 @@ def test_graphql_resumes_from_a_checkpoint():
     assert taken + rest == [{"n": n} for n in range(1, 5)]
 
 
+@pytest.mark.parametrize("cursor", ["cursor", "token", "key"])
+@pytest.mark.parametrize("start", [None, "c0"])
+def test_graphql_continues_whatever_its_cursor_is_called(tmp_path, collect, cursor, start):
+    pages = [connection([1, 2], "c1"), connection([3, 4], "c2"), connection([5], None)]
+
+    def query(secret: str, *answers: dict[str, Any]) -> tuple[Query[Any], MockTransport]:
+        client, transport = graphql_client(list(answers))
+        variables = {"secret": secret, cursor: start}
+        text = QUERY.replace("$cursor", f"${cursor}")
+        node = GraphQL(
+            "https://toy.test/graphql", text, variables, "repo.issues", cursor_variable=cursor
+        )
+        return Query(client, node), transport
+
+    progress = tmp_path / "issues.progress"
+    iterator = iter(query("OLD", *pages)[0].resumable(progress, every=0))
+    taken = [next(iterator) for _ in range(3)]
+    iterator.save_progress()
+    saved = json.loads(progress.read_text())["checkpoint"]
+    assert "OLD" not in progress.read_text()
+    same, renewed = query("OLD", *pages[1:]), query("NEW", *pages[1:])
+    for (again, transport), secret in [
+        ((same[0].resumable(progress), same[1]), "OLD"),
+        ((renewed[0].resume(saved), renewed[1]), "NEW"),
+    ]:
+        assert taken + collect(again) == [{"n": n} for n in range(1, 6)]
+        assert [request.json["variables"] for request in transport.requests] == [
+            {"secret": secret, cursor: "c1"},
+            {"secret": secret, cursor: "c2"},
+        ]
+
+
 def test_graphql_errors_without_data_raise():
     body = {"errors": [{"type": "NOT_FOUND", "message": "Could not resolve to a Repository"}]}
     client, _ = graphql_client([body])

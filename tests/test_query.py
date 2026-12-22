@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import functools
 import gc
+import itertools
 import json
 import os
 import subprocess
@@ -23,6 +24,7 @@ from socialreaper import (
     Query,
     RateLimitError,
     Request,
+    Response,
     Retry,
     ServerError,
     StackExchange,
@@ -1185,6 +1187,11 @@ def test_a_credentials_value_does_not_tell_queries_apart():
         request = Request("GET", f"https://me:{token}@toy.test/api/posts", {"key": token}, headers)
         return Query(client, Paged(request, client._page))
 
+    def in_a_body(token: str) -> Query[Any]:
+        json = {"auth": [{"password": token}], "token": token}
+        request = Request("POST", "posts", json=json, data={"client_secret": token})
+        return Query(client, Paged(request, client._page))
+
     def at(token: str) -> Query[Any]:
         return Searchable(base_url=f"https://me:{token}@toy.test/api").search("cats")
 
@@ -1202,6 +1209,7 @@ def test_a_credentials_value_does_not_tell_queries_apart():
         lambda token: client.search("cats", access_token=token),
         lambda token: client.search("cats", access_token=token).comments(),
         by_hand,
+        in_a_body,
         at,
     ]
     assert_told_apart([ways[0]("A1"), ways[0]("B2")], [way("A1") for way in ways[1:5]])
@@ -1232,6 +1240,83 @@ def test_a_query_continues_with_a_renewed_credential(tmp_path, collect):
     assert ids(collect(posts("B2"))) == ["p3", "p4"]
     for request in transport.requests[asked:]:
         assert (request.params["access_token"], request.headers["X-Api-Key"]) == ("B2", "B2")
+
+
+#: The cursors of the pages of a :func:`posted` list. One is the text that stands for a credential.
+CURSORS = ["c0", "REDACTED", "c2", "c3"]
+
+
+def posted(part: str, first: dict[str, Any], cursor: str, sent: list[Any]) -> Query[Item]:
+    """A list read by POST, two items a page, with its credential and ``cursor`` in the body.
+
+    ``first`` is the body of the first request. Its list ``auth`` has one entry
+    more on the second page, and one less on those after it.
+    """
+
+    def handle(request: Request):
+        body = getattr(request, part)
+        sent.append(body)
+        page = CURSORS.index(body.get(cursor) or "c0")
+        items = [{"id": f"p{page}a"}, {"id": f"p{page}b"}]
+        return json_response({"items": items, "next": CURSORS[page + 1 : page + 2]})
+
+    def parse(response: Response) -> Page[Item]:
+        body, request = response.json(), response.request
+        if not body["next"]:
+            return Page(body["items"])
+        given = {**getattr(request, part), cursor: body["next"][0]}
+        if "auth" in given:
+            auth = given["auth"]
+            given["auth"] = [*auth, {"id": 3}] if len(auth) == 2 else auth[:1]
+        return Page(body["items"], request.replace(**{part: given}))
+
+    client = Toy(transport=MockTransport(handle))
+    instant(client)
+    return Query(client, Paged(Request("POST", "posts", **{part: first}), parse))
+
+
+@pytest.mark.parametrize("part", ["json", "data"])
+@pytest.mark.parametrize("cursor", ["page", "token", "key"])
+@pytest.mark.parametrize("start", [None, "c0", "REDACTED"])
+def test_a_list_with_a_credential_in_the_body_continues_where_it_stopped(
+    tmp_path, collect, caplog, part, cursor, start
+):
+    def first(password: str) -> dict[str, Any]:
+        given: Any = {"auth": [{"password": password}, {"id": 2}]}
+        return {**(given if part == "json" else {"password": password}), cursor: start}
+
+    whole = ids(collect(posted(part, first("OLD"), cursor, [])))
+    assert whole[0] == ("p1a" if start == "REDACTED" else "p0a")
+    for password, stop in itertools.product(("OLD", "NEW"), range(1, len(whole))):
+        wanted: list[Any] = []
+        collect(posted(part, first(password), cursor, wanted))
+        progress = tmp_path / f"{password}{stop}.progress"
+        iterator = iter(posted(part, first("OLD"), cursor, []).resumable(progress, every=0))
+        taken = ids([next(iterator) for _ in range(stop)])
+        iterator.save_progress()
+        assert "OLD" not in progress.read_text()
+
+        caplog.clear()
+        saved = json.loads(json.dumps(iterator.checkpoint))
+        for way in ("resume", "resumable"):
+            sent: list[Any] = []
+            query = posted(part, first(password), cursor, sent)
+            again = query.resume(saved) if way == "resume" else query.resumable(progress)
+            assert taken + ids(collect(again)) == whole
+            assert sent == wanted[stop // 2 :]
+        assert [record.getMessage().split(" is not ")[0] for record in caplog.records] == (
+            [f"{progress}: the value of password"] if password == "NEW" else []
+        )
+
+
+@pytest.mark.parametrize("part", ["json", "data"])
+def test_a_credential_in_the_body_is_left_out_if_the_query_has_none_now(part):
+    iterator = iter(posted(part, {"password": "OLD", "tag": "x"}, "token", []))
+    for _ in range(3):
+        next(iterator)
+    sent: list[Any] = []
+    posted(part, {"tag": "x"}, "token", sent).resume(iterator.checkpoint).collect()
+    assert sent == [{"tag": "x", "token": cursor} for cursor in CURSORS[1:]]
 
 
 class Keyed(Searchable):

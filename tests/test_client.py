@@ -391,14 +391,23 @@ def test_the_repr_of_a_request_hides_credentials_and_nothing_else():
         "https://user:pa55word@social.test/x?Access_Token=s3cret",
         {"key": ["s3cret", "s3cret"], "page_token": "abc"},
         {"authorization": "Bearer s3cret", "X-Foo-Api-Key": "s3cret", "Accept": "text/html"},
-        json={"id": 1},
-        data={"q": "cats"},
+        json={
+            "Password": "s3cret",
+            "auth": [{"token": {"value": "s3cret"}, "id": 1}],
+            "password": None,
+            "secret": True,
+            1: "a",
+        },
+        data={"client_secret": "s3cret", "refresh_token": ["s3cret"], "q": "cats"},
     )
     assert repr(request) == (
         "Request(method='POST', url='https://REDACTED@social.test/x', "
         "params={'Access_Token': 'REDACTED', 'key': 'REDACTED', 'page_token': 'abc'}, "
         "headers={'authorization': 'REDACTED', 'X-Foo-Api-Key': 'REDACTED', "
-        "'Accept': 'text/html'}, json={'id': 1}, data={'q': 'cats'})"
+        "'Accept': 'text/html'}, "
+        "json={'Password': 'REDACTED', 'auth': [{'token': 'REDACTED', 'id': 1}], "
+        "'password': None, 'secret': True, 1: 'a'}, "
+        "data={'client_secret': 'REDACTED', 'refresh_token': 'REDACTED', 'q': 'cats'})"
     )
 
 

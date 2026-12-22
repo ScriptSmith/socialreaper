@@ -242,11 +242,11 @@ is final. The old names are gone without aliases.
 - `paginate()` and `call()` queries are known by the arguments given to them,
   as the other steps are, and no longer by how the client fetches them.
 - A query continues after a credential in its `params`, headers, URL or the
-  arguments of a step has been renewed. Its progress file used to be refused as
-  that of a different query. A warning names a parameter such as `key` or `token`
-  whose value has changed, since not every one of them is a credential. With
-  `--checkpoint` it is a line on standard error, where the command used to
-  continue without a word.
+  arguments of a step has been renewed, or one in the body of a request of your
+  own. Its progress file used to be refused as that of a different query. A
+  warning names a parameter such as `key` or `token` whose value has changed,
+  since not every one of them is a credential. With `--checkpoint` it is a line
+  on standard error, where the command used to continue without a word.
 - With `--checkpoint`, the word after a yes-or-no option called `--secret` or
   `--token`, on a platform of your own, counts. `--secret cats` and
   `--secret dogs` used to continue each other's file.
@@ -301,12 +301,14 @@ is final. The old names are gone without aliases.
 - A credential that the API repeats in its answer is hidden in error messages,
   error codes and logs. `error.response` still holds the answer as it came.
 - The `repr` of a `Request`, which some tracebacks show, hides credentials in
-  its URL, parameters and headers.
+  its URL, parameters, headers and body.
 - `refresh_token`, `password`, `app_password`, `id_token` and `secret` are
   hidden in checkpoints and cassettes, and so are credentials given as step
   options. Delete older checkpoint files that may hold one.
 - A `--checkpoint` file no longer keeps the password of a base URL, or a
   credential in the word after `--`.
+- A checkpoint no longer keeps a credential that you put in the body of a request
+  of your own.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that

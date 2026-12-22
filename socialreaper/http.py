@@ -130,6 +130,29 @@ def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     }
 
 
+def credential_field(name: Any, value: Any) -> bool:
+    """Whether ``value`` is a credential, as the field called ``name`` of a request's body.
+
+    ``True``, ``False``, ``None`` and an empty value are none, whatever their name.
+    """
+    return bool(value) and value is not True and str(name).lower() in CREDENTIAL_PARAMS
+
+
+def redact_body(body: Any) -> Any:
+    """``body``, JSON data or a form, with the values of credentials hidden at any depth.
+
+    See :func:`credential_field`.
+    """
+    if isinstance(body, Mapping):
+        return {
+            name: Hidden(value) if credential_field(name, value) else redact_body(value)
+            for name, value in body.items()
+        }
+    if isinstance(body, (list, tuple)):
+        return [redact_body(item) for item in body]
+    return body
+
+
 _USERINFO = re.compile(r"(?i)([\"']?)\b([a-z][a-z0-9+.-]*://)([^\s/?#]+@)")
 
 
@@ -231,8 +254,8 @@ class Request:
     parameter in ``params`` wins over one of the same name in the query
     string. The fragment is dropped, since it never reaches the server.
 
-    Its ``repr`` hides credentials in the URL, the parameters and the headers,
-    in case a caller puts one there, and shows a body as it is.
+    Its ``repr`` hides credentials in the URL, the parameters, the headers and
+    the body, in case a caller puts one there.
     """
 
     method: str
@@ -258,7 +281,7 @@ class Request:
         return (
             f"Request(method={self.method!r}, url={without_userinfo(self.url)!r}, "
             f"params={redact_params(self.params)!r}, headers={redact_headers(self.headers)!r}, "
-            f"json={self.json!r}, data={self.data!r})"
+            f"json={redact_body(self.json)!r}, data={redact_body(self.data)!r})"
         )
 
     @classmethod
