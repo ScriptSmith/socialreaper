@@ -299,8 +299,9 @@ keep them out of messages.
 
 ## What is hidden
 
-The client hides credentials in logs, error messages and the `repr` of requests,
-and leaves them out of checkpoints. It knows them by their value and by their name.
+The client hides credentials in logs, error messages and the `repr` of requests
+and responses, and leaves them out of checkpoints. It knows them by their value and
+by their name.
 
 The values are those that {meth}`~socialreaper.auth.Auth.secrets` of the auth
 returns. They are found as they are, URL-encoded and as in a `repr`. An auth of

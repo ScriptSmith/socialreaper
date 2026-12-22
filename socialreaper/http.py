@@ -286,7 +286,12 @@ class Headers(Mapping[str, str]):
         return len(self._values)
 
     def __repr__(self) -> str:
-        return f"Headers({self._values!r})"
+        return f"Headers({self._shown(BY_NAME)!r})"
+
+    def _shown(self, redactor: Redactor) -> dict[str, Any]:
+        """The headers for a text, with credentials hidden, also those in links."""
+        shown = redactor.fields(self._values, header=True)
+        return {name: redactor.links(value) for name, value in shown.items()}
 
 
 class _UNSET:
@@ -301,6 +306,9 @@ class Response:
     credentials that were added for sending. ``credentials_sent`` is true
     when the client added its credentials to the request that got this
     response.
+
+    Its ``repr`` has the size of the content and not the content, which can hold
+    a token, and hides credentials in the headers and in the request.
     """
 
     status: int
@@ -313,6 +321,15 @@ class Response:
     def __post_init__(self) -> None:
         if not isinstance(self.headers, Headers):
             self.headers = Headers(self.headers)
+
+    def __repr__(self) -> str:
+        hide = self.request._redactor
+        return hide.text(
+            f"Response(status={self.status!r}, headers={self.headers._shown(hide)!r}, "
+            f"content=<{len(self.content)} bytes>, request={self.request!r}, "
+            f"credentials_sent={self.credentials_sent!r})",
+            *self.request._secrets(),
+        )
 
     def __getstate__(self) -> tuple[Any, dict[str, Any]]:
         # A copy or a pickle parses the body again.

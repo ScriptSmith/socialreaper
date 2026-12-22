@@ -379,6 +379,9 @@ is final. The old names are gone without aliases.
   logs and error messages.
 - A credential that the API repeats in its answer is hidden in error messages,
   error codes and logs. `error.response` still holds the answer as it came.
+- The `repr` of a `Response` has the size of the content and no longer the content,
+  which can be the answer to a login. Credentials in the headers, such as
+  `Set-Cookie`, are hidden.
 - The `repr` of a `Request`, which some tracebacks show, hides credentials in
   its URL, parameters, headers and body.
 - `refresh_token`, `password`, `app_password`, `id_token` and `secret` are

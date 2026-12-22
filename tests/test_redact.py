@@ -9,6 +9,7 @@ import pickle
 import re
 import time
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -23,6 +24,7 @@ from socialreaper import (
     cli,
 )
 from socialreaper.auth import Auth, QueryAuth
+from socialreaper.http import Headers
 from socialreaper.query import Page
 from socialreaper.redact import BY_NAME, Redactor
 from socialreaper.retry import Retry
@@ -459,6 +461,41 @@ def test_a_cassette_has_no_credential_in_any_form(text, shown):
     shown = shown or "https://api.test/x?auth-token=REDACTED&page_token=2"
     assert Scrubber([SECRET]).text(text) == shown
     assert Scrubber([SECRET]).response(json_response({"next": text}))["json"] == {"next": shown}
+
+
+def test_the_repr_of_a_response_has_its_size_and_no_credentials():
+    client = Client(QueryAuth("app_key", SECRET), base_url="https://a.test")
+    client._transport = MockTransport(
+        lambda request: Response(
+            200,
+            Headers(
+                [
+                    ("Content-Type", "application/json"),
+                    ("X-Api-Key", "s3cret"),
+                    ("Link", '<https://me:s3cret@a.test/x?token=s3cret&page=2>; rel="next"'),
+                    ("X-Echo", f"/x?app_key={quote(SECRET, safe='')}"),
+                ]
+            ),
+            b'{"access_token": "s3cret"}',
+            request,
+        )
+    )
+    response = client.send(Request.get("x", password="s3cret"))
+    assert repr(response) == (
+        "Response(status=200, headers={'content-type': 'application/json', "
+        "'x-api-key': 'REDACTED', "
+        "'link': '<https://REDACTED@a.test/x?token=REDACTED&page=2>; rel=\"next\"', "
+        "'x-echo': '/x?app_key=REDACTED'}, content=<26 bytes>, "
+        "request=Request(method='GET', url='x', params={'password': 'REDACTED'}, headers={}, "
+        "json=None, data=None), credentials_sent=True)"
+    )
+    headers = Headers([("Set-Cookie", "session=s3cret"), ("Location", "/x?token=s3cret")])
+    shown = "{'set-cookie': 'REDACTED', 'location': '/x?token=REDACTED'}"
+    assert repr(headers) == f"Headers({shown})"
+    assert f"headers={shown}, content=<0 bytes>" in repr(
+        Response(200, headers, b"", Request.get("x"))
+    )
+    assert response.headers["x-api-key"] == "s3cret"
 
 
 def test_a_transport_of_httpx_is_covered_whoever_makes_it(caplog):
