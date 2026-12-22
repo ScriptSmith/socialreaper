@@ -348,6 +348,10 @@ class Posts(Nodes):
 class Comments(Nodes):
     """Comments on posts, photos, videos and albums, and replies to comments."""
 
+    def _key(self, item: Item) -> Any:
+        # Comments read through Page Public Content Access come without one, and have no edges.
+        return item.get("id")
+
     def replies(
         self,
         *,

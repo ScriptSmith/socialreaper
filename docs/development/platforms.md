@@ -105,6 +105,10 @@ twitch.top_games(limit=5).streams(limit=20).users()
   command-line help are both generated from them.
 - Query classes override `_key(item)` when the id that edges need is not
   `item["id"]`, or differs between the item shapes the class can hold.
+  Without it, a step that asks for the key of an item with no `id` raises
+  `SchemaError` before it sends a request. An override that returns `None`
+  has to be handled by the edges, since a request leaves out parameters that
+  are `None`.
 - Edges are built with `self._each(child, QueryClass)`. Use `batch=N` when the
   API looks up several ids in one request, and `skip=(SomeError,)` for
   failures that are normal for that edge (comments turned off, an optional

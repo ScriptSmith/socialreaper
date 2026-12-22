@@ -951,6 +951,51 @@ def test_a_step_of_its_own_counts_its_limit_over_every_run(tmp_path, collect):
     assert collect(threads().resumable(path)) == []
 
 
+class _Wrapped(Query[Item]):
+    """Posts whose id is inside another object."""
+
+    def comments(self) -> Query[Item]:
+        client = self._client
+        return self._each(
+            lambda post: Paged(Request.get("comments", post_id=self._key(post)), client._page),
+            Query,
+        )
+
+    def linked(self) -> Query[Item]:
+        client = self._client
+        return self._each(lambda post: Paged(Request.get(post["link"]), client._page), Query)
+
+
+def test_a_step_that_needs_an_id_the_items_lack_fails_before_its_request(collect):
+    def site(request: Request) -> Response:
+        if request.url.endswith("/posts"):
+            items = [{"post": {"id": 1}, "link": "a"}, {"post": {"id": 2}, "link": "b"}]
+        else:
+            items = [{"of": request.url.rsplit("/", 1)[-1], **request.params}]
+        return json_response({"items": items})
+
+    client = Toy(transport=MockTransport(site))
+    instant(client)
+    node = Paged(Request.get("posts"), client._page)
+    with pytest.raises(SchemaError, match="toy: an item of _Wrapped has no id"):
+        collect(_Wrapped(client, node).comments())
+    assert len(client._transport.requests) == 1
+
+    # A step that finds its way without the id works, and resumes.
+    query = _Wrapped(client, node).linked()
+    assert collect(query) == [{"of": "a"}, {"of": "b"}]
+    iterator = iter(query)
+    next(iterator)
+    assert collect(query.resume(iterator.checkpoint)) == [{"of": "b"}]
+
+    class Keyed(_Wrapped):
+        def _key(self, item: Item) -> object:
+            return item["post"]["id"]
+
+    comments = collect(Keyed(client, node).comments())
+    assert comments == [{"of": "comments", "post_id": "1"}, {"of": "comments", "post_id": "2"}]
+
+
 class _Commented:
     """A step that two query classes share."""
 

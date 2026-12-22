@@ -469,11 +469,19 @@ class Nested(Node[U], Generic[T, U]):
 
     def _mark(self, values: list[T]) -> Any:
         """The key of a parent, or the keys of a batch, as a checkpoint keeps them."""
-        if self.key is None:
+        key = self.key
+        if key is None:
             return None
-        if self.batch:
-            return [_plain(self.key(value)) for value in values]
-        return _plain(self.key(values[0]))
+
+        def mark(value: T) -> Any:
+            # The key only tells parents apart here. A child that needs it asks for
+            # it too, and one that does not works with items that have none.
+            try:
+                return _plain(key(value))
+            except SchemaError:
+                return None
+
+        return [mark(value) for value in values] if self.batch else mark(values[0])
 
     def _place(self, resume: State | None, child: State, mark: Any) -> State:
         """The checkpoint for a place among the children of the parent that ``mark`` names."""
@@ -1385,10 +1393,20 @@ class Query(Generic[T]):
         return query
 
     def _key(self, item: T) -> Any:
-        """The id of an item of this query, as its edges need it."""
-        if isinstance(item, dict):
-            return item.get("id")
-        return item
+        """The id of an item of this query, as its edges need it.
+
+        :raises SchemaError: If the item has no ``id``. A query class whose
+            items keep it somewhere else overrides this.
+        """
+        if not isinstance(item, dict):
+            return item
+        if item.get("id") is None:
+            raise SchemaError(
+                f"an item of {type(self).__name__} has no id for the next step to use; "
+                "a query class whose items keep it elsewhere overrides _key()",
+                platform=self._client.name,
+            )
+        return item["id"]
 
     def _each(
         self,
