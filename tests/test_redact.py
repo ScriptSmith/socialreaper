@@ -123,6 +123,59 @@ def test_a_password_in_a_url_is_not_in_a_checkpoint_and_comes_back(tmp_path):
     assert {request.url for request in client.requests} == {"https://me:n3w@listed.test/x"}
 
 
+class Chained(Auth):
+    """Adds a key, and does not say what the parameter is called."""
+
+    def apply(self, request: Request) -> Request:
+        return request.with_params(key=SECRET)
+
+    def secrets(self) -> tuple[str, ...]:
+        return (SECRET,)
+
+
+@pytest.mark.parametrize(
+    ("cursor", "auth", "params"),
+    [
+        ("token", None, {}),
+        ("key", None, {}),
+        ("Token", None, {"token": SECRET}),
+        ("token", QueryAuth("key", SECRET), {}),
+        ("token", Chained(), {}),
+        ("key", QueryAuth("app_key", SECRET), {"api_key": SECRET}),
+    ],
+)
+@pytest.mark.parametrize("count", range(1, 8))
+def test_a_cursor_called_token_or_key_does_not_start_the_list_again(cursor, auth, params, count):
+    class Named(Listed):
+        pass
+
+    Named.cursor = cursor
+    client = Named(auth)
+    iterator = iter(client.paginate("x", params=params))
+    given = ids([next(iterator) for _ in range(count)])
+    saved = json.loads(json.dumps(iterator.checkpoint))
+    iterator.close()
+    assert "s3cret" not in json.dumps(saved)
+    client.requests.clear()
+    assert given + ids(client.paginate("x", params=params).resume(saved)) == list(range(8))
+    assert client.requests[0].params.get(cursor, "0") == str(count // 2)
+
+
+@pytest.mark.parametrize("name", ["access_token", "Password", "signature"])
+def test_a_name_that_only_credentials_have_is_left_out_whatever_the_value(name):
+    class Renews(Listed):
+        def _page(self, response: Response) -> Page[Item]:
+            page = super()._page(response)
+            return Page(page.items, page.next and page.next.with_params(**{name: "n3w"}))
+
+    iterator = iter(Renews().paginate("x", params={name: SECRET}))
+    for _ in range(3):
+        next(iterator)
+    assert iterator.checkpoint is not None
+    request = iterator.checkpoint["inner"]["request"]
+    assert request["params"] == {name: "REDACTED", "page": "1"}
+
+
 def test_the_password_of_a_url_goes_to_no_other_host():
     class Moves(Listed):
         def _page(self, response: Response) -> Page[Item]:

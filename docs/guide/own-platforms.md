@@ -333,6 +333,10 @@ APIs often repeat such parameters in the link to the next page, and without
 decide there, since a value that is not a credential can be the same as one by
 chance, such as the id of a user that is also in a cookie.
 
+A page cursor can be a parameter called `token` or `key`. A checkpoint keeps the
+value of one of those two, unless the client holds it as a credential or the first
+request of the list had the same. In messages and logs it is hidden.
+
 A checkpoint keeps these as they are, so take a credential out of them yourself:
 
 - the path of a URL, as in a link that has a token between its slashes;

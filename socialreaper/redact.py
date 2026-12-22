@@ -79,6 +79,9 @@ CREDENTIAL_NAMES = frozenset(
     }
 )
 
+#: Those that are also names of page cursors.
+_CURSOR_NAMES = {"key", "token"}
+
 _BETWEEN_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[\W_]+")
 
 
@@ -362,15 +365,25 @@ class Redactor:
     def _withholds(self, name: Any, value: Any, first: Any, part: str) -> bool:
         """Whether a checkpoint leaves out ``value``.
 
-        A field of a body can have the name of a credential and hold something else, such
-        as a page cursor called ``token``. It is left out only if ``first`` is the same. So
-        is a credential that the client holds under a name that says nothing.
+        A parameter called ``token`` or ``key`` can be a page cursor, and so can a field of
+        a body with any name. The list would start again without it, so it is left out only
+        if ``first`` is the same or the client holds it. Under a name that says nothing,
+        a value that the client holds is left out only if ``first`` is the same.
         """
         same = value == first
-        if same and isinstance(value, str) and self.text(value) != value:
-            return True
-        in_body = part in ("json", "data")
-        return (same or not in_body) and self.hides(name, value, header=part == "headers")
+        if not self.hides(name, value, header=part == "headers"):
+            return same and isinstance(value, str) and self.text(value) != value
+        if part == "params":
+            words = _words(name)
+            ambiguous = words in _CURSOR_NAMES and words not in self.names
+        else:
+            ambiguous = part != "headers"
+        return same or not ambiguous or self._holds(value)
+
+    def _holds(self, value: Any) -> bool:
+        """Whether ``value`` is a credential of the client, in any of its forms."""
+        forms = {form for held in self._held() if isinstance(held, str) for form in _forms(held)}
+        return any(str(item) in forms for item in (value if isinstance(value, list) else [value]))
 
     # -- in the log of httpx ----------------------------------------------
 

@@ -325,6 +325,8 @@ is final. The old names are gone without aliases.
 - Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
   when a later run has a higher limit.
 - Closing an old iterator no longer overwrites a newer checkpoint.
+- A list whose page cursor is a parameter called `token` or `key` continues where it
+  stopped, where it started again and gave items twice.
 
 ### Fixed: missing and repeated items
 
