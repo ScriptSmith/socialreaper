@@ -399,10 +399,10 @@ def test_with_parent_refuses_a_query_whose_items_have_no_parents():
     posts = client.posts()
     looked_up = Query(client, Nested(Fixed([1, 2]), lambda id: Fixed([{"id": id}])))
     for query in (posts, posts.limit(3), posts.where(bool), looked_up):
-        with pytest.raises(ConfigurationError, match="goes after a step that follows"):
+        with pytest.raises(ConfigurationError, match="needs a step that follows from another one"):
             query.with_parent("post_id")
     # The key would be on the posts, and only the comments are given.
-    with pytest.raises(ConfigurationError, match="goes after a step that follows"):
+    with pytest.raises(ConfigurationError, match="needs a step that follows from another one"):
         posts.with_parent("post_id").comments()
     assert server.paths == []
 

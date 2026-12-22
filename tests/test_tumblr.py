@@ -705,9 +705,9 @@ def test_format_options():
         "reblog_info": "true",
         "api_key": "the-api-key",
     }
-    with pytest.raises(ConfigurationError, match="npf=False"):
+    with pytest.raises(ConfigurationError, match="npf has to be false"):
         client.blog("staff").posts(filter="text")
-    with pytest.raises(ConfigurationError, match="npf=False"):
+    with pytest.raises(ConfigurationError, match="npf has to be false"):
         client.tagged("gif", filter="text")
 
 

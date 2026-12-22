@@ -381,7 +381,9 @@ def _post_options(
     filter: str | None = None,
 ) -> dict[str, Any]:
     if npf and filter is not None:
-        raise ConfigurationError("filter only applies to the legacy format: pass npf=False with it")
+        raise ConfigurationError(
+            "filter only applies to the legacy format, so npf has to be false with it"
+        )
     return compact(
         {
             "npf": True if npf else None,

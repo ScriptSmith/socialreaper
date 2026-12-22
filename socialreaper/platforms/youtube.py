@@ -453,7 +453,7 @@ def _threads(
         **params,
     }
     if options.get("order") == "relevance" and options.get("searchTerms"):
-        raise ConfigurationError("search_terms cannot be combined with sort='relevance'")
+        raise ConfigurationError("search_terms cannot be combined with sorting by relevance")
     client = query._client
 
     def child(parent: Item) -> Node[Item]:

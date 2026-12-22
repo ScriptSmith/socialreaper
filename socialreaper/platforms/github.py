@@ -647,7 +647,7 @@ class GitHub(Client):
     def _require_token(self, what: str) -> None:
         if not self._has_token:
             raise AuthenticationError(
-                f"{what} needs a token: pass token=... or set SOCIALREAPER_GITHUB_TOKEN",
+                f"{what} needs a token: set SOCIALREAPER_GITHUB_TOKEN or give the client a token",
                 platform=self.name,
             )
 
@@ -762,7 +762,7 @@ class GitHub(Client):
                     response,
                     AuthenticationError,
                     message="this request needs a token: "
-                    + (kept or "pass token=... or set SOCIALREAPER_GITHUB_TOKEN"),
+                    + (kept or "set SOCIALREAPER_GITHUB_TOKEN or give the client a token"),
                 )
             if secondary or spent or status == 429:
                 return self._fail(

@@ -651,8 +651,8 @@ class Nested(Node[U], Generic[T, U]):
         # An API can give the same id as a number in one place and as text in another.
         if str(item[key]) != str(parent):
             raise ConfigurationError(
-                f"with_parent({key!r}) would replace what an item already has under {key!r}. "
-                f"Choose another key, such as {'parent_' + key!r}."
+                f"an item already has something else under {key!r}, where the id of its parent "
+                f"would go. Choose another key, such as {'parent_' + key!r}."
             )
         return item
 
@@ -1742,9 +1742,8 @@ class Query(Generic[T]):
         node = apply(self._node)
         if not found:
             raise ConfigurationError(
-                "with_parent() goes after a step that follows from another one, such as "
-                "comments() in posts().comments().with_parent(). The items of this query come "
-                "from no other item."
+                "with_parent() needs a step that follows from another one, such as the comments "
+                "on posts. The items of this query come from no other item."
             )
         return self._copy(node)
 

@@ -113,6 +113,15 @@ class CliToy(Toy):
         return Query(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
+class Users(Query[Item]):
+    def posts(self, *, limit: int | None = None) -> Posts:
+        """Posts by each user."""
+        client = self._client
+        return self._each(
+            lambda user: Limited(Paged(Request.get("posts"), client._page), limit), Posts
+        )
+
+
 class Locked(CliToy):
     """Toy API client that needs a token from the environment."""
 
@@ -421,7 +430,7 @@ def test_a_step_takes_several_values_as_words(monkeypatch, words, searched, expe
         (["tagged", "--sort", "new", "a"], "tagged: 'a' would be the SORT that --sort already"),
         (["tagged", "new", "--tags", "a", "b"], "'b' would add to the TAGS that --tags already"),
         (["user-posts", "1", "--user-id", "2"], "'1' already gives the USER_ID, so --user-id"),
-        (["items"], "items: missing a required argument: 'ids'"),
+        (["items"], "items needs a value for IDS"),
         (["item", "1", "2"], "item has no place for '2'; a step would be one of: comments"),
         (["user-posts", "1", "2"], "user-posts has no place for '2'"),
     ],
@@ -549,8 +558,8 @@ def test_a_parameter_can_have_the_name_of_an_argument_without_one(monkeypatch):
         (["listed", "--ids", "1"], "listed has no option --ids: IDS is given as a word"),
         (["items", "-P", "ids=1"], "items: IDS is given as a word, so -P cannot give it"),
         (["listed", "-P", "ids=1"], "listed: IDS is given as a word, so -P cannot give it"),
-        (["items"], "items: missing a required argument: 'ids'"),
-        (["nearest", "--region", "GB"], "nearest: missing a required argument: 'place'"),
+        (["items"], "items needs a value for IDS"),
+        (["nearest", "--region", "GB"], "nearest needs a value for PLACE"),
         (["nearest", "here"], "PLACE needs a whole number, not 'here'"),
         (["nearest", "1", "GB", "--region", "US"], "'GB' already gives the REGION, so --region"),
         (["nearest", "--region", "GB", "1", "US"], "'US' would be the REGION that --region"),
@@ -1398,7 +1407,7 @@ def test_usage_errors_exit_with_2():
         (("toy", "posts", "--no-limit"), "--no-limit: --limit is not a yes-or-no option"),
         (("toy", "search", "x", "--no-sort"), "search has no option --no-sort"),
         (("toy", "search", "x", "--no-exact=true"), "--no-exact takes no value"),
-        (("toy", "search"), "search: missing a required argument: 'query'"),
+        (("toy", "search"), "search needs a value for QUERY"),
         (("toy", "search", "x", "--zzz", "1"), "use -P name=value for raw API parameters"),
         (("toy", "posts", "--limit", "1", "--limit", "2"), "--limit takes one value"),
         (("toy", "paginate", "posts", "--limit", "2", "--limit", "1"), "--limit takes one value"),
@@ -1430,6 +1439,156 @@ def test_usage_errors_exit_with_2():
         status, out, err = run(*argv)
         assert (status, out) == (2, ""), argv
         assert message in err, (argv, err)
+
+
+PLATFORM = "It is a setting, and goes right after toy."
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("to posts", "no platform called 'to'; choose from: toy. Did you mean toy?"),
+        ("toy post", "'post' is not a starting point; choose from: posts, search, user-posts. Did you mean posts?"),
+        ("toy fecth posts", "choose from: posts, search, user-posts. Did you mean fetch?"),
+        ("toy posts commnets", "a step would be one of: comments. Did you mean comments?"),
+        ("toy posts --limt 5", "posts has no option --limt; did you mean --limit?"),
+        ("toy posts --limt=5", "posts has no option --limt; did you mean --limit?"),
+        ("toy posts -limit 5", "posts has no option -limit; did you mean --limit?"),
+        ("toy posts --ttal 5", "posts has no option --ttal; did you mean --total?"),
+        ("toy search x --no-exat", "search has no option --no-exat; did you mean --no-exact?"),
+        ("toy posts --regoin x", f"did you mean --region? {PLATFORM}"),
+        ("toy --regoin x posts", "toy has no setting --regoin; did you mean --region?"),
+        ("toy --chekpoint x posts", "toy has no setting --chekpoint; did you mean --checkpoint?"),
+        ("--ttal 5 toy posts", "--ttal cannot come before the platform; did you mean --total?"),
+        ("toy fetch posts --ouput x", "fetch has no option --ouput; did you mean --output?"),
+        ("toy call posts/list --limt=5", "call has no option --limt; did you mean --limit?"),
+        # Nothing is close to these.
+        ("toy search x --page 2", "search has no option --page (use -P name=value for raw API parameters)"),
+        ("toy likes", "'likes' is not a starting point; choose from: posts, search, user-posts"),
+    ],
+)  # fmt: skip
+def test_an_error_names_a_near_match(line, message):
+    status, out, err = run(*line.split())
+    assert (status, out) == (2, "")
+    assert err.endswith(f"{message}\n")
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("toy posts --sandbox", "posts has no option --sandbox; it is a setting, and goes right after toy"),
+        ("toy posts comments --no-sandbox", "it is a setting, and goes right after toy"),
+        ("toy fetch posts --region x", "it is a setting, and goes right after toy; write region=x for an API parameter"),
+        ("--region x toy posts", "--region cannot come before the platform; it is a setting, and goes right after toy"),
+        ("--limit 5 toy posts", "--limit cannot come before the platform; it is an option of posts, and goes after it"),
+        ("--limit 5 toy", "it is an option of steps such as posts, and goes after them"),
+        ("--limit 5 posts", "--limit cannot come before the platform; socialreaper --help lists the options that can"),
+        ("toy --exact search x", "toy has no setting --exact; it is an option of search, and goes after it"),
+        ("toy --exct search x", "did you mean --exact? It is an option of search, and goes after it."),
+        ("toy one --limit 1 posts", "one has no option --limit; it is an option of posts, and goes after it"),
+    ],
+)  # fmt: skip
+def test_an_error_says_where_an_option_goes(line, message):
+    class Scoped(CliToy):
+        def one(self) -> Users:
+            """One user."""
+            return Users(self, Paged(Request.get("posts"), self._page))
+
+    status, out, err = run(*line.split(), platforms={"toy": Scoped})
+    assert (status, out) == (2, "")
+    assert err.endswith(f"{message}\n")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "--token=SECRET toy posts",
+        "--tokn=SECRET toy posts",
+        "--token SECRET posts",
+        "token=SECRET posts",
+        "toy --tokn SECRET posts",
+        "toy --access-token=SECRET posts",
+        "toy token=SECRET posts",
+        "toy posts token=SECRET",
+        "toy posts --token SECRET",
+        "toy posts comments https://me:SECRET@toy.test/",
+        "toy search x --query token=SECRET",
+        "toy fetch posts --token SECRET",
+        "toy fetch posts --acess_token SECRET",
+        "toy fetch posts --acess-token=SECRET",
+        "toy operations x api_key=SECRET",
+        "toy keyed -P api_key=SECRET",
+    ],
+)
+def test_an_error_shows_no_credential(line):
+    class Keyed(CliToy):
+        def keyed(self, *, api_key: str | None = None, **params: Any) -> Posts:
+            """Posts behind a key."""
+            return self.posts()
+
+    status, out, err = run(*line.split(), platforms={"toy": Keyed})
+    assert (status, out) == (2, "")
+    assert err
+    assert "SECRET" not in err
+
+
+def test_an_error_names_every_value_that_is_missing():
+    described: dict[str, type[CliToy]] = {"toy": Described}
+    status, _, err = run("toy", "ranked", platforms=described)
+    assert (status, err) == (2, "socialreaper: ranked needs a value for POST and --size\n")
+    assert "for --size\n" in run("toy", "ranked", "x", "--region", "GB", platforms=described)[2]
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("github graphql q", "API needs a token: set SOCIALREAPER_GITHUB_TOKEN or give"),
+        ("tumblr blog staff posts --filter text", "so npf has to be false with it"),
+        ("youtube video abcdefghijk comments --search-terms a --sort relevance", "with sorting by"),
+        ("hackernews call x", "Use fetch or paginate with a path, or give the client a"),
+    ],
+)
+def test_errors_of_the_library_read_well_on_the_command_line(monkeypatch, line, message):
+    monkeypatch.delenv("SOCIALREAPER_GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("SOCIALREAPER_TUMBLR_API_KEY", "k")
+    monkeypatch.setenv("SOCIALREAPER_YOUTUBE_API_KEY", "k")
+    out, err = io.StringIO(), io.StringIO()
+    assert main(line.split(), stdout=out, stderr=err) in (2, 4)
+    assert message in err.getvalue()
+    assert not re.search(r"\(\)|\w=", err.getvalue())
+
+
+SKIP = "--skip-errors to go past an item like this one"
+CONTINUE = "--checkpoint FILE to continue where a run stopped"
+
+
+@pytest.mark.parametrize(
+    ("words", "status", "advice"),
+    [
+        ("", 1, f"next time, give {SKIP}, or {CONTINUE}\n"),
+        ("--checkpoint s.json", 1, f"next time, give {SKIP}\n"),
+        # A JSON array in a file cannot be continued.
+        ("-o c.json", 1, f"next time, give {SKIP}\n"),
+        ("--skip-errors", 0, ""),
+    ],
+)
+def test_a_failure_below_an_item_names_the_options_that_help(monkeypatch, words, status, advice):
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p1"))
+    result, _, err = run("toy", "posts", "comments", *words.split())
+    assert result == status
+    assert "".join(f"{line}\n" for line in err.splitlines() if "next time" in line) == advice
+
+
+def test_a_failure_part_way_names_the_checkpoint_option(monkeypatch):
+    # The third request is for the comments of the second post, and the server is down.
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(4))
+    _, _, err = run("toy", "posts", "comments")
+    assert err.endswith(f"\nnext time, give {CONTINUE}\n")
+    # Nothing is lost when no item came.
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
+    assert "next time" not in run("toy", "posts")[2]
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p0"))
+    assert "next time" not in run("toy", "posts", "comments")[2]
 
 
 def test_version_and_platform_list():
@@ -1691,7 +1850,10 @@ def test_with_parent():
 @pytest.mark.parametrize(
     ("words", "message"),
     [
-        (["posts", "--with-parent", "post_id"], "goes after a step that follows"),
+        (
+            ["posts", "--with-parent", "post_id"],
+            "--with-parent needs a step that follows from another",
+        ),
         (["posts", "comments", "--with-parent", "id"], "such as 'parent_id'"),
     ],
 )

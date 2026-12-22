@@ -962,7 +962,7 @@ class Client:
         if not url:
             raise ConfigurationError(
                 f"{self.title or type(self).__name__} does not publish an OpenAPI description. "
-                "Pass one with spec=..., or use fetch() and paginate() with a path."
+                "Use fetch or paginate with a path, or give the client a description with spec."
             )
         spec = None if refresh else openapi.read_cache(url)
         if spec is None:

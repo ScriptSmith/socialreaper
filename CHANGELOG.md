@@ -147,6 +147,15 @@ is final. The old names are gone without aliases.
   for the comments on a Facebook photo.
 - An argument given both as a word and as an option is refused with a message
   that names the two. It used to be Python's own error.
+- Errors name the platform, step or option that a misspelt one is close to, and
+  say where an option goes that is in the wrong place, such as a setting after a
+  step. `--limt` used to be answered with a hint to send `limt` to the API.
+- Errors for a value that is missing, a missing token and the like are worded
+  for the command line, where some spoke of Python arguments.
+- Errors no longer repeat a credential from the line, such as the value in
+  `--token=...` before the platform.
+- A run that fails after some items names `--skip-errors`, if that would have
+  gone past the error, and `--checkpoint`, if none was given.
 - An option that is missing its value is refused. It used to take the next
   option as its value.
 - Whole-number options refuse fractions, `nan` and `inf`. `--limit 1.5` used to
