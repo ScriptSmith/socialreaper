@@ -1250,6 +1250,121 @@ def test_a_step_can_name_a_type_that_only_a_type_checker_imports(collect, monkey
         client.posts(limit="1")
 
 
+_HALF_KNOWN = """
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Literal
+
+from socialreaper import Client, Item, Query
+from socialreaper.query import Fixed, Limited
+
+if TYPE_CHECKING:
+    from nowhere import Rate, Region
+
+
+class Posts(Query[Item]):
+    def tagged(
+        self, *tags: Region, near: Region | None = None, loud: bool | None = None
+    ) -> Posts:
+        return self._each(lambda post: Fixed([{**post, "tags": tags, "near": near, "loud": loud}]), Posts)
+
+
+class HalfKnown(Client):
+    name = "halfknown"
+    base_url = "https://halfknown.test"
+    env = ("key", "rate")
+
+    def __init__(self, key: str, rate: Rate | None = None, *, sandbox: bool = False) -> None:
+        super().__init__()
+        self.got = {"key": key, "rate": rate, "sandbox": sandbox}
+
+    def posts(
+        self,
+        ids: str | Iterable[str],
+        *,
+        region: Region | None = None,
+        sort: Literal["new", "top"] = "new",
+        exact: bool = False,
+        limit: int | None = None,
+    ) -> Posts:
+        \"\"\"Posts by id.\"\"\"
+        item = {**self.got, "ids": ids, "region": region, "sort": sort, "exact": exact, "limit": limit}
+        return Posts(self, Limited(Fixed([item]), limit))
+"""
+
+
+@pytest.fixture(
+    params=[
+        "from __future__ import annotations",
+        pytest.param(
+            "",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 14), reason="such a class cannot be made before 3.14"
+            ),
+        ),
+    ]
+)
+def half_known(request, monkeypatch):
+    """A client with annotations that name what only a type checker imports."""
+    module = types.ModuleType("halfknown")
+    monkeypatch.setitem(sys.modules, "halfknown", module)
+    code = compile(request.param + _HALF_KNOWN, "halfknown.py", "exec", dont_inherit=True)
+    exec(code, vars(module))  # noqa: S102
+    return module.HalfKnown
+
+
+def test_from_env_reads_a_client_whose_types_only_a_type_checker_knows(half_known):
+    client = half_known.from_env(
+        environ={"SOCIALREAPER_HALFKNOWN_KEY": "k", "SOCIALREAPER_HALFKNOWN_RATE": "2"}
+    )
+    assert client.got == {"key": "k", "rate": "2", "sandbox": False}
+    # Only the argument without a default is required.
+    with pytest.raises(ConfigurationError, match="needs SOCIALREAPER_HALFKNOWN_KEY to be set"):
+        half_known.from_env(environ={})
+
+
+def test_the_command_reads_a_client_whose_types_only_a_type_checker_knows(half_known, monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_HALFKNOWN_KEY", "k")
+
+    def command(line: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        words = ["halfknown", *line.split()]
+        status = main(words, platforms={"halfknown": half_known}, stdout=out, stderr=err)
+        return status, out.getvalue(), err.getvalue()
+
+    status, out, err = command(
+        "--rate 2 --sandbox posts 1 2 --region eu --sort top --exact --limit 5 tagged a b --no-loud"
+    )
+    assert status == 0, err
+    assert json.loads(out) == {
+        "key": "k",
+        "rate": "2",
+        "sandbox": True,
+        "ids": ["1", "2"],
+        "region": "eu",
+        "sort": "top",
+        "exact": True,
+        "limit": 5,
+        "tags": ["a", "b"],
+        "near": None,
+        "loud": False,
+    }
+    for line, message in (
+        ("posts 1 --sort old", "--sort is one of new, top, not 'old'"),
+        ("posts 1 --limit x", "--limit needs a whole number, not 'x'"),
+        ("posts 1 --limit 1 --limit 2", "--limit takes one value"),
+        ("--near x posts 1 tagged", "it is an option of tagged"),
+    ):
+        status, _, err = command(line)
+        assert status == 2
+        assert message in err
+    assert "--rate RATE" in command("--help")[1]
+    _, out, _ = command("posts --help")
+    assert "usage: ... posts IDS ... [options]" in out
+    assert "One of new, top." in out
+    assert re.search(r"^  --exact$", out, re.MULTILINE)
+    assert "--loud, --no-loud" in command("posts 1 tagged --help")[1]
+
+
 def test_flow_and_state_are_public_and_work_at_run_time():
     import socialreaper.query as query
 

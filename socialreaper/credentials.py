@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .exceptions import ConfigurationError, _CredentialsError
+from .util import _signature
 
 if TYPE_CHECKING:
     from .client import Client
@@ -124,7 +125,7 @@ def from_env(
     """
     source = os.environ if environ is None else environ
     supplied = {name for name, value in (given or {}).items() if value is not None and value != ""}
-    signature = inspect.signature(cls.__init__)
+    signature = _signature(cls.__init__)
     found: dict[str, Any] = {}
     missing: list[str] = []
     for field in cls.env:

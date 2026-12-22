@@ -433,6 +433,9 @@ is final. The old names are gone without aliases.
 - On Python 3.14 and later, a method can name the class it is in, or one further
   down, as its return type without quotes. Creating the class used to raise
   `NameError`.
+- On Python 3.14 and later, the command and `from_env()` work for a client with
+  an argument whose type is only imported under `if TYPE_CHECKING:`, without
+  quotes. They used to raise `NameError`.
 - Steps inherited from a plain mixin count as part of a query, as those in the
   class's own body do.
 - `util.takes_dates` marks a method that has no argument for its endpoint's date

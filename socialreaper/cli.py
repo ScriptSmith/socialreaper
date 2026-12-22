@@ -70,6 +70,9 @@ from .query import (
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 from .util import _is_async, _signature, get
 
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
+
 __all__ = ["main"]
 
 FORMATS = ("jsonl", "json", "csv")
@@ -371,10 +374,25 @@ def _module(function: Callable[..., Any]) -> types.ModuleType | None:
     return sys.modules.get(getattr(function, "__module__", "") or "")
 
 
+def _signature_of(function: Callable[..., Any]) -> inspect.Signature:
+    """The signature of a method, with its annotations as types or as text.
+
+    From Python 3.14 on annotations are evaluated when they are asked for, and
+    they can name what is only imported for a type checker. They are all text
+    then, as they are in a module that imports ``annotations`` from ``__future__``.
+    """
+    if sys.version_info >= (3, 14):
+        try:
+            return inspect.signature(function)
+        except Exception:
+            return inspect.signature(function, annotation_format=Format.STRING)
+    return inspect.signature(function)
+
+
 def _query_class(function: Callable[..., Any]) -> type[Query[Any]] | None:
     """The query class a method returns, read from its return annotation."""
     module = _module(function)
-    annotation = inspect.signature(function).return_annotation
+    annotation = _signature_of(function).return_annotation
     name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
     name = str(name).split("[", 1)[0].rsplit(".", 1)[-1]
     cls = getattr(module, name, None) if module else None
@@ -645,7 +663,7 @@ def _positional(method: Callable[..., Any]) -> list[inspect.Parameter]:
     """The parameters that take the words of a step which are not options."""
     return [
         p
-        for p in inspect.signature(method).parameters.values()
+        for p in _signature_of(method).parameters.values()
         if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
     ]
 
@@ -765,7 +783,7 @@ def _call_step(
     called: a blank object of the query class it returns stands in for its
     result, which is all that help needs.
     """
-    signature = inspect.signature(method)
+    signature = _signature_of(method)
     parameters = list(signature.parameters.values())
     positional = _positional(method)
     variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
@@ -971,7 +989,7 @@ def _did_you_mean(word: str, names: Collection[str]) -> str:
 def _steps_after(cls: type) -> Iterator[tuple[str, set[str]]]:
     """The steps of a client or query class, each with its options."""
     for name in _step_names(cls):
-        parameters = inspect.signature(getattr(cls, name)).parameters.values()
+        parameters = _signature_of(getattr(cls, name)).parameters.values()
         options = {_command(p.name): p for p in parameters if _has_option(p)}
         yield _command(name), _option_names(options)
 
@@ -1243,7 +1261,7 @@ def _refuse_unused(command: str, settings: _Settings) -> None:
 
 def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
     """The constructor's own parameters, which can be set after the platform name."""
-    parameters = list(inspect.signature(cls.__init__).parameters.values())[1:]
+    parameters = list(_signature_of(cls.__init__).parameters.values())[1:]
     return [p for p in parameters if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)]
 
 
@@ -1254,7 +1272,7 @@ def _method_help(name: str, method: Callable[..., Any], width: int = WIDTH) -> l
     options: list[tuple[str, str]] = []
     flags: list[str] = []
     rest = _takes_rest(method)
-    for parameter in inspect.signature(method).parameters.values():
+    for parameter in _signature_of(method).parameters.values():
         label = parameter.name.upper()
         words = f"{label} ..." if parameter.name == rest else label
         described = _described(parameter, docs, module)
