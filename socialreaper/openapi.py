@@ -27,10 +27,10 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from .exceptions import ConfigurationError
 from .http import CREDENTIAL_HEADERS, CREDENTIAL_PARAMS, Hidden, Request, credential_header
+from .util import segment, segments
 
 __all__ = ["OpenAPI", "Operation", "Parameter", "cache_dir"]
 
@@ -139,7 +139,8 @@ class Operation:
         path or header they are joined with commas.
 
         :raises ConfigurationError: For an argument the operation does not
-            have, or a required parameter that is missing.
+            have, a required parameter that is missing, or an empty string,
+            ``.`` or ``..`` where a part of the path goes.
         """
         path = self.path
         params: dict[str, Any] = {}
@@ -161,8 +162,11 @@ class Operation:
             many = isinstance(value, (list, tuple, set, frozenset))
             items = value if many else (value,)
             if parameter.location == "path":
-                safe = "/" if parameter.multi_segment else ""
-                text = ",".join(quote(str(item), safe=safe) for item in items)
+                quoted = segments if parameter.multi_segment else segment
+                try:
+                    text = ",".join(quoted(item) for item in items or ("",))
+                except ConfigurationError as exc:
+                    raise ConfigurationError(f"{parameter.name} of {self.id}: {exc}") from None
                 path = path.replace("{" + parameter.name + "}", text)
             elif parameter.location == "header":
                 headers[parameter.name] = ",".join(str(item) for item in items)

@@ -131,6 +131,22 @@ def test_path_parameters_are_quoted():
     assert request.url == "/posts/a%2Fb%20c/comments"
     files = spec.operation("GET /files/{path}").request(path="docs/read me.md")
     assert files.url == "/files/docs/read%20me.md"
+    folder = spec.operation("GET /files/{path}").request(path="docs/")
+    assert folder.url == "/files/docs"
+
+
+@pytest.mark.parametrize("typed", ["", ".", "..", [], ["1", ""]])
+def test_a_path_parameter_that_would_change_the_path_is_refused(typed):
+    spec = OpenAPI.from_document(DOCUMENT)
+    with pytest.raises(ConfigurationError, match="post_id of posts/list-comments: "):
+        spec.operation("posts/list-comments").request(post_id=typed)
+
+
+@pytest.mark.parametrize("typed", ["", "../users", "docs/../..", "docs//read.md"])
+def test_each_part_of_a_path_parameter_with_slashes_is_checked(typed):
+    spec = OpenAPI.from_document(DOCUMENT)
+    with pytest.raises(ConfigurationError, match=r"path of GET /files/\{path\}: "):
+        spec.operation("GET /files/{path}").request(path=typed)
 
 
 @pytest.mark.parametrize("explode", [None, True, False])

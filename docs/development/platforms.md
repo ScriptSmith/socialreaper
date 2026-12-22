@@ -137,6 +137,10 @@ twitch.top_games(limit=5).streams(limit=20).users()
   `SchemaError` before it sends a request. An override that returns `None`
   has to be handled by the edges, since a request leaves out parameters that
   are `None`.
+- Put an id or a name into a path with `segment(value)` from
+  `socialreaper/util.py`, as in `f"boards/{segment(id)}/pins"`. It quotes the
+  value and refuses an empty one, `.` and `..`, which would make the path that
+  of another endpoint.
 - Edges are built with `self._each(child, QueryClass)`. Use
   `skip=(SomeError,)` for failures that are normal for that edge (comments
   turned off, an optional resource that is absent).

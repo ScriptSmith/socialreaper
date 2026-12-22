@@ -259,6 +259,11 @@ is final. The old names are gone without aliases.
 - Ids and names with `/` or `..` in them are quoted in the paths of GitHub, X
   and Stack Exchange edges. `github.user("../orgs/acme").repos()` used to read
   another endpoint.
+- An id or a name that is empty, `.` or `..` raises `ConfigurationError` on every
+  platform. An unset variable in `socialreaper stackexchange question "$ID"` or
+  `x.user(id="..").posts()` used to ask another endpoint. The same goes for the
+  path parameters of `call()`, so read the root folder of a repository with
+  `github.paginate("repos/cli/cli/contents")`.
 - X takes `exclude="reposts,replies"` as one string.
 - Stack Exchange takes floats, such as `time.time()`, for `min` and `max` when
   sorting by date.

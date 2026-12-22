@@ -21,7 +21,6 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal, Self, TypeVar, Unpack
-from urllib.parse import quote
 
 from ..auth import QueryAuth
 from ..client import Client, ClientOptions
@@ -48,7 +47,7 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, Order, compact, listify, takes_dates, unique
+from ..util import UNIX_TIME, Order, compact, listify, segment, takes_dates, unique
 
 __all__ = ["StackExchange"]
 
@@ -446,12 +445,10 @@ def _vector(values: Any) -> str | None:
     return ";".join(str(item) for item in items) if items else None
 
 
-def _segment(ids: Any) -> str | None:
-    """Ids as one segment of a path, so that what is typed cannot change the path.
-
-    Semicolons stay as they are: they separate ids, as in ``"1;2;3"``.
-    """
-    return _vector([quote(str(id), safe=";") for id in listify(ids)])
+def _segment(ids: Any) -> str:
+    """Ids as one segment of a path, joined with semicolons. Text can hold several: ``"1;2;3"``."""
+    parts = [part for id in listify(ids) for part in str(id).split(";")]
+    return ";".join(segment(part) for part in parts or [""])
 
 
 class StackExchange(Client):
@@ -659,6 +656,8 @@ class StackExchange(Client):
         params: dict[str, Any],
     ) -> S:
         values = unique(listify(ids))
+        for value in values:
+            _segment(value)  # Refuses a bad one before the first request.
         node = self._lookup(path, key, values, site, params)
         if limit is not None:
             return self._start(cls, Limited(node, limit), site)

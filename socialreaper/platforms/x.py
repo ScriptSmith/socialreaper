@@ -24,7 +24,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
@@ -40,7 +40,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, listify, rfc3339, unique
+from ..util import ISO_TIME, listify, rfc3339, segment, unique
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
@@ -166,7 +166,7 @@ class Users(_Query):
         )
 
         def child(user: Item) -> Node[Item]:
-            path = f"users/{quote(str(self._key(user)), safe='')}/tweets"
+            path = f"users/{segment(self._key(user))}/tweets"
             return client._list(path, limit, 5, BATCH, options)
 
         return self._each(child, Posts)
@@ -568,9 +568,9 @@ class X(Client):
         if (username is None) == (id is None):
             raise ConfigurationError("give a username or an id")
         if username is not None:
-            path = f"users/by/username/{quote(_name(username), safe='')}"
+            path = f"users/by/username/{segment(_name(username))}"
         else:
-            path = f"users/{quote(str(id), safe='')}"
+            path = f"users/{segment(id)}"
         options = _options(_user_options(fields, expansions), params)
         query = Users(self, self._one(path, "user", options))
         if id is not None:
@@ -631,7 +631,7 @@ class X(Client):
         :raises NotFoundError: When iterated, if there is no such post.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        return Posts(self, self._one(f"tweets/{quote(str(id), safe='')}", "post", options))
+        return Posts(self, self._one(f"tweets/{segment(id)}", "post", options))
 
     def posts(
         self,

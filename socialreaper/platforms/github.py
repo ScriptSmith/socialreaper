@@ -20,7 +20,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 from typing import Any, ClassVar, Literal, TypeVar, Unpack
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..auth import Auth, BearerAuth, NoAuth
 from ..client import Client, ClientOptions
@@ -48,7 +48,7 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, compact, link_header, listify, rfc3339
+from ..util import Order, compact, link_header, listify, rfc3339, segment, segments
 
 __all__ = ["GitHub"]
 
@@ -138,8 +138,8 @@ class _Query(Query[Item]):
         return f"{self._prefix}/{self._segments(key)}/{suffix}" if key else None
 
     def _segments(self, key: Any) -> str:
-        """The key as it goes into a path, so that what is typed cannot change the path."""
-        return quote(str(key), safe="")
+        """The key as it goes into a path."""
+        return segment(key)
 
     def _edge(
         self,
@@ -288,7 +288,7 @@ class Repos(_Query):
 
     def _segments(self, key: Any) -> str:
         # The owner and the name, each one segment.
-        return "/".join(quote(part, safe="") for part in str(key).split("/", 1))
+        return segments(key)
 
     def issues(
         self,
@@ -848,7 +848,7 @@ class GitHub(Client):
 
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        query = Users(self, self._one(f"users/{quote(login, safe='')}", params))
+        query = Users(self, self._one(f"users/{segment(login)}", params))
         query._known = Fixed([{"login": login}])
         return query
 
@@ -857,7 +857,7 @@ class GitHub(Client):
 
         :raises NotFoundError: When iterated, if there is no such organisation.
         """
-        query = Orgs(self, self._one(f"orgs/{quote(login, safe='')}", params))
+        query = Orgs(self, self._one(f"orgs/{segment(login)}", params))
         query._known = Fixed([{"login": login}])
         return query
 
@@ -870,7 +870,7 @@ class GitHub(Client):
         if not owner or not name or "/" in name:
             raise ConfigurationError(f"{full_name!r} is not a repository name like 'owner/name'")
         full_name = f"{owner}/{name}"
-        query = Repos(self, self._one(f"repos/{quote(full_name, safe='/')}", params))
+        query = Repos(self, self._one(f"repos/{segments(full_name)}", params))
         query._known = Fixed([{"full_name": full_name}])
         return query
 

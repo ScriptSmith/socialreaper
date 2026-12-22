@@ -22,7 +22,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..client import Client, ClientOptions
 from ..exceptions import ApiError, ConfigurationError, NotFoundError, RateLimitError
@@ -41,7 +41,7 @@ from ..query import (
     Query,
     _fits,
 )
-from ..util import listify, unique
+from ..util import listify, segment, unique
 
 if TYPE_CHECKING:
     from ..query import Flow, State
@@ -138,7 +138,7 @@ class Items(_Query):
         client = self._client
 
         def fetch(names: list[str]) -> Node[Item]:
-            return Concat([client._found(f"user/{_segment(name)}.json", params) for name in names])
+            return Concat([client._found(f"user/{segment(name)}.json", params) for name in names])
 
         return self._look_up(fetch, Users, size=BATCH, wants=lambda item: _author(item) or None)
 
@@ -180,7 +180,7 @@ class _Walk(Node[Item]):
     params: Mapping[str, Any] = field(default_factory=dict)
 
     def _request(self, id: Any) -> Request:
-        return Request("GET", f"item/{_segment(id)}.json", self.params)
+        return Request("GET", f"item/{segment(id)}.json", self.params)
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         state = _fits(state, "comments", _WALK, "stack")
@@ -249,11 +249,6 @@ def _author(item: Any) -> str | None:
     if not isinstance(item, dict):
         return None
     return item.get("by") or item.get("author")
-
-
-def _segment(value: Any) -> str:
-    """A value made safe to use as one segment of a URL path."""
-    return quote(str(value), safe="")
 
 
 def _number(value: Any) -> int:
@@ -471,7 +466,7 @@ class HackerNews(Client):
 
     def _items(self, ids: Node[Any], limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """The items whose ids ``ids`` yields, one request each. Missing ones are left out."""
-        node: Node[Item] = Nested(ids, lambda id: self._found(f"item/{_segment(id)}.json", params))
+        node: Node[Item] = Nested(ids, lambda id: self._found(f"item/{segment(id)}.json", params))
         return node if limit is None else Limited(node, limit)
 
     def _listing(self, name: str, limit: int | None, params: Mapping[str, Any]) -> Items:
@@ -482,7 +477,7 @@ class HackerNews(Client):
         def parse(response: Response) -> Page[Item]:
             return Page(_flatten(response.json()))
 
-        return Limited(Paged(Request("GET", f"items/{_segment(id)}", params), parse), limit)
+        return Limited(Paged(Request("GET", f"items/{segment(id)}", params), parse), limit)
 
     # -- starting points -----------------------------------------------------
 
@@ -538,11 +533,14 @@ class HackerNews(Client):
 
         :raises NotFoundError: When iterated, if there is no such item.
         """
-        return Items(self, self._one(f"item/{_segment(id)}.json", "item", params))
+        return Items(self, self._one(f"item/{segment(id)}.json", "item", params))
 
     def items(self, ids: Ids, /, **params: Any) -> Items:
         """Several items by id, one request each. Ids with no item are left out."""
-        return Items(self, self._items(Fixed(unique(listify(ids))), None, params))
+        ids = unique(listify(ids))
+        for id in ids:
+            segment(id)  # Refuses a bad one before the first request.
+        return Items(self, self._items(Fixed(ids), None, params))
 
     def user(self, name: str, /, **params: Any) -> Users:
         """One user's profile, by username. Usernames are case-sensitive.
@@ -551,7 +549,7 @@ class HackerNews(Client):
 
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        return Users(self, self._one(f"user/{_segment(name)}.json", "user", params))
+        return Users(self, self._one(f"user/{segment(name)}.json", "user", params))
 
     def search(
         self,

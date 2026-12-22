@@ -30,7 +30,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
@@ -45,7 +45,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import link_header, listify
+from ..util import link_header, listify, segment
 
 __all__ = ["Mastodon"]
 
@@ -109,7 +109,7 @@ class Accounts(_Query):
         }
         return self._each(
             lambda account: client._list(
-                f"api/v1/accounts/{_segment(self._key(account))}/statuses",
+                f"api/v1/accounts/{segment(self._key(account))}/statuses",
                 limit,
                 STATUSES,
                 options,
@@ -128,7 +128,7 @@ class Accounts(_Query):
         client = self._client
         return self._each(
             lambda account: client._list(
-                f"api/v1/accounts/{_segment(self._key(account))}/followers",
+                f"api/v1/accounts/{segment(self._key(account))}/followers",
                 limit,
                 ACCOUNTS,
                 params,
@@ -146,7 +146,7 @@ class Accounts(_Query):
         client = self._client
         return self._each(
             lambda account: client._list(
-                f"api/v1/accounts/{_segment(self._key(account))}/following",
+                f"api/v1/accounts/{segment(self._key(account))}/following",
                 limit,
                 ACCOUNTS,
                 params,
@@ -220,7 +220,7 @@ class Statuses(_Query):
         client = self._client
         return self._each(
             lambda status: client._list(
-                f"api/v1/statuses/{_segment(self._key(status))}/reblogged_by",
+                f"api/v1/statuses/{segment(self._key(status))}/reblogged_by",
                 limit,
                 ACCOUNTS,
                 params,
@@ -236,7 +236,7 @@ class Statuses(_Query):
         client = self._client
         return self._each(
             lambda status: client._list(
-                f"api/v1/statuses/{_segment(self._key(status))}/favourited_by",
+                f"api/v1/statuses/{segment(self._key(status))}/favourited_by",
                 limit,
                 ACCOUNTS,
                 params,
@@ -313,11 +313,6 @@ def _tag_options(
     return options
 
 
-def _segment(value: Any) -> str:
-    """A value made safe to use as one segment of a URL path."""
-    return quote(str(value), safe="")
-
-
 def _number(request: Request, name: str) -> int:
     try:
         return int(str(request.params.get(name, 0)))
@@ -351,10 +346,10 @@ def _base_url(instance_url: str) -> str:
 
 def _status_id(path: str) -> str | None:
     """The status id in the path of a status page: ``/@user/1`` or ``/users/user/statuses/1``."""
-    segments = [segment for segment in path.split("/") if segment]
-    for position, segment in enumerate(segments[:-1]):
-        if segment.startswith("@") or segment == "statuses":
-            return segments[position + 1]
+    parts = [part for part in path.split("/") if part]
+    for position, part in enumerate(parts[:-1]):
+        if part.startswith("@") or part == "statuses":
+            return parts[position + 1]
     return None
 
 
@@ -470,7 +465,7 @@ class Mastodon(Client):
 
     def _tagged(self, tag: Any, limit: int | None, options: dict[str, Any]) -> Node[Item]:
         name = str(tag).lstrip("#")
-        return self._list(f"api/v1/timelines/tag/{_segment(name)}", limit, STATUSES, options)
+        return self._list(f"api/v1/timelines/tag/{segment(name)}", limit, STATUSES, options)
 
     def _thread(
         self,
@@ -489,7 +484,7 @@ class Mastodon(Client):
                 items = [i for i in items if str(i.get("in_reply_to_id")) == str(status_id)]
             return Page(items)
 
-        request = Request("GET", f"api/v1/statuses/{_segment(status_id)}/context", params)
+        request = Request("GET", f"api/v1/statuses/{segment(status_id)}/context", params)
         return Limited(Paged(request, parse), limit)
 
     def _search(
@@ -575,7 +570,7 @@ class Mastodon(Client):
         if (account is None) == (id is None):
             raise ConfigurationError("give an account name or an id")
         if id is not None:
-            query = Accounts(self, self._one(f"api/v1/accounts/{_segment(id)}", params))
+            query = Accounts(self, self._one(f"api/v1/accounts/{segment(id)}", params))
             query._known = Fixed([{"id": str(id)}])
             return query
         acct = self._acct(str(account))
@@ -612,7 +607,7 @@ class Mastodon(Client):
             status_id = _status_id(parts.path)
         if not status_id:
             raise ConfigurationError(f"{status!r} is not a status id or the address of a status")
-        return Statuses(self, self._one(f"api/v1/statuses/{_segment(status_id)}", params))
+        return Statuses(self, self._one(f"api/v1/statuses/{segment(status_id)}", params))
 
     def hashtag(
         self,

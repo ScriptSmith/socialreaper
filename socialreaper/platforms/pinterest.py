@@ -32,7 +32,6 @@ from __future__ import annotations
 
 from collections.abc import Generator, Iterable, Mapping
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import quote
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
@@ -47,7 +46,7 @@ from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
 from ..query import Custom, Fixed, Item, Limited, Mapped, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import compact, listify
+from ..util import compact, listify, segment
 
 __all__ = ["Pinterest"]
 
@@ -99,7 +98,7 @@ class Boards(_Query):
         options = _pin_options(creative_types, metrics)
         return self._each(
             lambda board: client._list(
-                f"boards/{_segment(self._key(board))}/pins", limit, {**options, **params}
+                f"boards/{segment(self._key(board))}/pins", limit, {**options, **params}
             ),
             Pins,
         )
@@ -117,7 +116,7 @@ class Boards(_Query):
 
         def child(board: Item) -> Node[Item]:
             board_id = str(self._key(board))
-            listing = client._list(f"boards/{_segment(board_id)}/sections", limit, params)
+            listing = client._list(f"boards/{segment(board_id)}/sections", limit, params)
             return Mapped(listing, lambda section: {"board_id": board_id, **section})
 
         return self._each(child, Sections)
@@ -134,7 +133,7 @@ class Sections(_Query):
         client = self._client
         return self._each(
             lambda section: client._list(
-                f"boards/{_segment(section['board_id'])}/sections/{_segment(section['id'])}/pins",
+                f"boards/{segment(section['board_id'])}/sections/{segment(section['id'])}/pins",
                 limit,
                 params,
             ),
@@ -153,10 +152,6 @@ def _pin_options(creative_types: Many, metrics: bool) -> dict[str, Any]:
             "pin_metrics": True if metrics else None,
         }
     )
-
-
-def _segment(value: Any) -> str:
-    return quote(str(value), safe="")
 
 
 def _number(value: str | None) -> float | None:
@@ -323,7 +318,7 @@ class Pinterest(Client):
         :raises NotFoundError: When iterated, if there is no such board or it
             belongs to another account.
         """
-        query = Boards(self, self._one(f"boards/{_segment(id)}", params))
+        query = Boards(self, self._one(f"boards/{segment(id)}", params))
         query._known = Fixed([{"id": str(id)}])
         return query
 
@@ -367,7 +362,7 @@ class Pinterest(Client):
             belongs to another account.
         """
         options = _pin_options(None, metrics)
-        return Pins(self, self._one(f"pins/{_segment(id)}", {**options, **params}))
+        return Pins(self, self._one(f"pins/{segment(id)}", {**options, **params}))
 
     def trending_keywords(
         self,
@@ -393,7 +388,7 @@ class Pinterest(Client):
         :param limit: Most keywords to return. Pinterest gives 50 at most.
         """
         options = {} if limit is None else {"limit": max(1, min(limit, TRENDS_LIMIT))}
-        path = f"trends/keywords/{_segment(region)}/top/{_segment(trend_type)}"
+        path = f"trends/keywords/{segment(region)}/top/{segment(trend_type)}"
         request = Request("GET", path, {**options, **params})
 
         def keywords() -> Generator[Any, Any, None]:

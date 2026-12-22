@@ -10,10 +10,12 @@ import pytest
 
 from socialreaper import (
     Bluesky,
+    ConfigurationError,
     Facebook,
     GitHub,
     HackerNews,
     Mastodon,
+    Pinterest,
     Query,
     Request,
     StackExchange,
@@ -33,6 +35,8 @@ from socialreaper.util import (
     link_header,
     listify,
     rfc3339,
+    segment,
+    segments,
     unique,
 )
 
@@ -49,6 +53,72 @@ def test_rfc3339():
     assert rfc3339(datetime(2026, 11, 1, 12, tzinfo=UTC)) == "2026-11-01T12:00:00Z"
     brisbane = timezone(timedelta(hours=10))
     assert rfc3339(datetime(2026, 11, 1, 12, tzinfo=brisbane)) == "2026-11-01T02:00:00Z"
+
+
+def test_an_id_or_name_is_one_segment_of_a_path():
+    assert segment("cli") == "cli"
+    assert segment(42) == "42"
+    assert segment("../orgs/acme?x=1#y") == "..%2Forgs%2Facme%3Fx%3D1%23y"
+    assert segment("t:a@b", safe=":@") == "t:a@b"
+    assert segment("...") == "..."
+    assert segments("owner/a name") == "owner/a%20name"
+    assert segments("/docs/guide/") == "docs/guide"
+
+
+@pytest.mark.parametrize("typed", [".", ".."])
+def test_a_dot_segment_is_refused(typed):
+    with pytest.raises(ConfigurationError, match=re.escape(f"'{typed}' is not an id or a name")):
+        segment(typed)
+    with pytest.raises(ConfigurationError, match="is not an id or a name"):
+        segments(f"a/{typed}/b")
+
+
+@pytest.mark.parametrize("typed", ["", None])
+def test_an_empty_segment_is_refused(typed):
+    with pytest.raises(ConfigurationError, match="is empty; check that the variable"):
+        segment(typed)
+    for path in ("", "/", "a//b"):
+        with pytest.raises(ConfigurationError, match="is empty"):
+            segments(path)
+
+
+STARTS = {
+    "facebook page": lambda typed, **kw: Facebook("t", **kw).page(typed).posts(),
+    "facebook edge": lambda typed, **kw: Facebook("t", **kw).page("1").edge(typed),
+    "facebook as_page": lambda typed, **kw: Facebook("t", **kw).as_page(typed),
+    "github user": lambda typed, **kw: GitHub(**kw).user(typed).repos(),
+    "github org": lambda typed, **kw: GitHub(**kw).org(typed).repos(),
+    "github owner": lambda typed, **kw: GitHub(**kw).repo(f"{typed}/users").issues(),
+    "github repo": lambda typed, **kw: GitHub(**kw).repo(f"cli/{typed}").issues(),
+    "hackernews item": lambda typed, **kw: HackerNews(**kw).item(typed),
+    "hackernews items": lambda typed, **kw: HackerNews(**kw).items([1, typed]),
+    "hackernews user": lambda typed, **kw: HackerNews(**kw).user(typed),
+    "mastodon account": lambda typed, **kw: Mastodon("m.test", **kw).account(id=typed).statuses(),
+    "mastodon status": lambda typed, **kw: Mastodon("m.test", **kw).status(typed),
+    "mastodon hashtag": lambda typed, **kw: Mastodon("m.test", **kw).hashtag(typed),
+    "pinterest board": lambda typed, **kw: Pinterest("t", **kw).board(typed).pins(),
+    "pinterest pin": lambda typed, **kw: Pinterest("t", **kw).pin(typed),
+    "pinterest region": lambda typed, **kw: Pinterest("t", **kw).trending_keywords(typed),
+    "stackexchange question": lambda typed, **kw: StackExchange(**kw).question(typed).answers(),
+    "stackexchange questions": lambda typed, **kw: StackExchange(**kw).questions([1, typed]),
+    "stackexchange joined": lambda typed, **kw: StackExchange(**kw).questions(f"1;{typed}"),
+    "tumblr blog": lambda typed, **kw: Tumblr("t", **kw).blog(typed).posts(),
+    "tumblr blog and more": lambda typed, **kw: Tumblr("t", **kw).blog(f"{typed}/x").posts(),
+    "tumblr post": lambda typed, **kw: Tumblr("t", **kw).post(typed, 1).notes(),
+    "x user": lambda typed, **kw: X("t", **kw).user(typed),
+    "x user by id": lambda typed, **kw: X("t", **kw).user(id=typed).posts(limit=5),
+    "x post": lambda typed, **kw: X("t", **kw).post(typed),
+}
+
+
+@pytest.mark.parametrize("typed", ["", ".", ".."])
+@pytest.mark.parametrize("start", STARTS.values(), ids=STARTS)
+def test_what_cannot_be_an_id_is_refused_before_any_request(start, typed):
+    # Each of these used to ask another endpoint: every answer on the site, for one.
+    transport = MockTransport([])
+    with pytest.raises(ConfigurationError):
+        start(typed, transport=transport)
+    assert transport.requests == []
 
 
 def test_listify_chunks_unique_compact():

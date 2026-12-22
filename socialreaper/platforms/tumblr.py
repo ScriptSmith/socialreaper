@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import parse_qsl, quote, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from ..auth import QueryAuth
 from ..client import Client, ClientOptions
@@ -42,7 +42,7 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, Order, compact, listify, rfc3339
+from ..util import UNIX_TIME, Order, compact, listify, rfc3339, segment
 
 __all__ = ["Tumblr"]
 
@@ -327,7 +327,7 @@ def _unwrap(response: Response) -> Any:
 
 
 def _path(value: Any) -> str:
-    return quote(str(value), safe=":.-_~@")
+    return segment(value, safe=":@")
 
 
 def _blog_name(blog: str) -> str:
@@ -345,7 +345,7 @@ def _blog_name(blog: str) -> str:
         else:
             text = host
     text = text.split("/", 1)[0].lstrip("@")
-    if not text:
+    if text in ("", ".", ".."):
         raise ConfigurationError(f"{blog!r} does not name a blog")
     return text
 

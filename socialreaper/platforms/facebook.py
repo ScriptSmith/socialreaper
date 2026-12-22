@@ -37,7 +37,7 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal, TypeVar, Unpack
-from urllib.parse import quote, urlsplit
+from urllib.parse import urlsplit
 
 from ..auth import Auth, BearerAuth, clean_credential
 from ..client import Client, ClientOptions
@@ -55,7 +55,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Ending, Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import listify, takes_dates
+from ..util import listify, segment, segments, takes_dates
 from ._graph import SECRETS, without_tokens
 
 __all__ = ["Facebook"]
@@ -148,7 +148,9 @@ class Nodes(Query[Item]):
         :param limit: Most objects per parent.
         :param params: Further parameters of the edge, sent as they are.
         """
-        return self._follow(name, Nodes, limit, {"fields": _fields(fields), **params})
+        path, mark, query = name.partition("?")
+        edge = f"{segments(path)}{mark}{query}"
+        return self._follow(edge, Nodes, limit, {"fields": _fields(fields), **params})
 
     def _follow(self, name: str, cls: type[Q], limit: int | None, options: dict[str, Any]) -> Q:
         client = self._client
@@ -158,7 +160,7 @@ class Nodes(Query[Item]):
             if key is None:
                 # Comments read through Page Public Content Access come without an id.
                 return Fixed([])
-            return client._list(f"{_segment(key)}/{name}", limit, options)
+            return client._list(f"{segment(key)}/{name}", limit, options)
 
         return self._each(child, cls)
 
@@ -523,15 +525,10 @@ def _insights_of(
     }
     return query._each(
         lambda item: Paged(
-            Request("GET", f"{_segment(query._key(item))}/insights", options), client._page
+            Request("GET", f"{segment(query._key(item))}/insights", options), client._page
         ),
         Nodes,
     )
-
-
-def _segment(value: Any) -> str:
-    """An id as one segment of a path, so that what is typed cannot change the path."""
-    return quote(str(value), safe="")
 
 
 def _fields(fields: Fields) -> str | None:
@@ -784,9 +781,9 @@ class Facebook(Client):
     def _one(self, id: str, cls: type[Q], fields: Fields, params: dict[str, Any]) -> Q:
         """A query for one object. Its edges go straight to their own requests."""
         id = str(id).strip("/")
-        if not id or "://" in id:
+        if "://" in id:
             raise ConfigurationError("give an id or a username, not a URL")
-        request = Request("GET", _segment(id), {"fields": _fields(fields), **params})
+        request = Request("GET", segment(id), {"fields": _fields(fields), **params})
         query = cls(self, Paged(request, self._page))
         query._known = Fixed([{"id": id}])
         return query
@@ -926,7 +923,7 @@ class Facebook(Client):
 
     @staticmethod
     def _page_token(page_id: str) -> Request:
-        return Request.get(_segment(page_id), fields="access_token")
+        return Request.get(segment(page_id), fields="access_token")
 
     def _page_client(self, response: Response) -> Facebook:
         token = response.json().get("access_token")

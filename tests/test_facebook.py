@@ -1073,6 +1073,18 @@ def test_ids_are_quoted_in_paths():
     assert paths == [quoted, f"{quoted}/posts", f"{quoted}/insights", quoted]
 
 
+def test_an_edge_can_have_a_path_and_parameters_of_its_own():
+    client, transport = offline(*[json_response({"data": []}) for _ in range(2)])
+    client.page("1").edge("insights/page_follows").collect()
+    client.page("1").edge("photos?type=tagged").collect()
+    insights, photos = transport.requests
+    assert insights.url == f"{GRAPH}/1/insights/page_follows"
+    assert photos.url == f"{GRAPH}/1/photos"
+    assert photos.params["type"] == "tagged"
+    with pytest.raises(ConfigurationError, match="is not an id or a name"):
+        client.page("1").edge("../2/posts")
+
+
 def test_query_types():
     client = Facebook("the-token")
     page = client.page("1")

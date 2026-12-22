@@ -13,7 +13,9 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from types import FunctionType
 from typing import Any, Literal, TypeVar
+from urllib.parse import quote
 
+from .exceptions import ConfigurationError
 from .http import redact_params
 
 if sys.version_info >= (3, 14):
@@ -30,6 +32,8 @@ __all__ = [
     "link_header",
     "listify",
     "rfc3339",
+    "segment",
+    "segments",
     "takes_dates",
     "unique",
 ]
@@ -67,6 +71,33 @@ def rfc3339(value: datetime | date | str | None) -> str | None:
         value = value.replace(tzinfo=UTC)
     text = value.astimezone(UTC).isoformat(timespec="seconds")
     return text.replace("+00:00", "Z")
+
+
+def segment(value: Any, safe: str = "") -> str:
+    """An id or a name as one segment of a URL path, so that what is typed cannot change the path.
+
+    :param safe: Characters to leave as they are, besides letters, digits and ``_.-~``.
+    :raises ConfigurationError: For ``None``, an empty string, ``.`` and
+        ``..``, which would make it the path of another endpoint.
+    """
+    text = "" if value is None else str(value)
+    if not text:
+        raise ConfigurationError(
+            "an id or a name is empty; check that the variable it comes from is set"
+        )
+    if text in (".", ".."):
+        raise ConfigurationError(f"{text!r} is not an id or a name")
+    return quote(text, safe=safe)
+
+
+def segments(value: Any) -> str:
+    """Text with slashes in it, such as ``owner/name``, as that many segments of a URL path.
+
+    Slashes at its ends are dropped.
+
+    :raises ConfigurationError: As :func:`segment` does, for any of them.
+    """
+    return "/".join(segment(part) for part in str(value).strip("/").split("/"))
 
 
 def listify(value: Any) -> list[Any]:
