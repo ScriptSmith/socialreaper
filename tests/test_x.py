@@ -215,8 +215,8 @@ def test_search_archive(x, collect):
             "from:XDevelopers -is:retweet -is:reply",
             archive=True,
             limit=10,
-            start_time="2026-02-06",
-            end_time=date(2026, 2, 7),
+            since="2026-02-06",
+            until=date(2026, 2, 7),
         )
     )
     assert [post["id"] for post in posts] == [PINNED]
@@ -747,13 +747,23 @@ def test_posts_are_asked_for_in_the_tweet_vocabulary_without_expansions():
     }
 
 
+def test_the_time_range_of_a_search_is_sent_under_the_apis_names():
+    client, transport = offline(json_response(page("1")))
+    client.search("python", limit=10, since="2026-12-01", until=date(2026, 12, 8)).collect()
+    params = transport.requests[0].params
+    assert (params["start_time"], params["end_time"]) == (
+        "2026-12-01T00:00:00Z",
+        "2026-12-08T00:00:00Z",
+    )
+
+
 def test_friendly_keywords_become_api_parameters():
     client, transport = offline(json_response(page("1")), json_response(page("2")))
     client.user(id=5).posts(
         limit=5,
         exclude=["reposts", "replies"],
-        start_time=date(2026, 12, 1),
-        end_time="2026-12-08T12:00:00Z",
+        since=date(2026, 12, 1),
+        until="2026-12-08T12:00:00Z",
         since_id=100,
         fields=["created_at", "lang"],
         expansions=["author_id", "attachments.media_keys"],

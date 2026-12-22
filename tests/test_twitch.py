@@ -156,7 +156,7 @@ def test_top_games_chain_to_streams(twitch, collect):
 def test_clips_in_a_date_range(twitch, collect):
     clips = collect(
         twitch.user(id=TWITCHDEV).clips(
-            started_at="2024-01-01T00:00:00Z", ended_at="2026-12-01T00:00:00Z", limit=3
+            since="2024-01-01T00:00:00Z", until="2026-12-01T00:00:00Z", limit=3
         )
     )
     assert 0 < len(clips) <= 3
@@ -258,19 +258,30 @@ def test_credentials_are_required():
 
 
 def test_clips_before_a_time_need_a_time_to_start_from():
-    client, transport = offline(TOKEN, json_response({"data": []}))
-    with pytest.raises(ConfigurationError, match="ended_at needs started_at"):
-        client.user(id="1").clips(ended_at="2026-01-01")
-    with pytest.raises(ConfigurationError, match="ended_at needs started_at"):
-        client.game(id="1").clips(ended_at="2026-01-01")
+    client, transport = offline(TOKEN, json_response({"data": []}), json_response({"data": []}))
+    with pytest.raises(ConfigurationError, match="until needs since"):
+        client.user(id="1").clips(until="2026-01-01")
+    with pytest.raises(ConfigurationError, match="until needs since"):
+        client.game(id="1").clips(until="2026-01-01")
     assert transport.requests == []
-    client.user(id="1").clips(started_at="2025-12-01")
-    client.game(id="1").clips(started_at="2025-12-01", ended_at="2026-01-01").collect()
+    client.user(id="1").clips(since="2025-12-01")
+    client.game(id="1").clips(since="2025-12-01", until="2026-01-01").collect()
     params = transport.requests[-1].params
     assert (params["started_at"], params["ended_at"]) == (
         "2025-12-01T00:00:00Z",
         "2026-01-01T00:00:00Z",
     )
+
+    # The same goes for the API's own names, which may be mixed with the arguments.
+    with pytest.raises(ConfigurationError, match="until needs since"):
+        client.user(id="1").clips(ended_at="2026-01-01T00:00:00Z")
+    client.user(id="1").clips(started_at="2025-12-01T00:00:00Z", until="2026-01-01").collect()
+    assert transport.requests[-1].params == {
+        "broadcaster_id": "1",
+        "started_at": "2025-12-01T00:00:00Z",
+        "ended_at": "2026-01-01T00:00:00Z",
+        "first": "100",
+    }
 
 
 def test_a_rejected_token_is_replaced_once():

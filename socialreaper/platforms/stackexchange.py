@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Self, TypeVar, Unpack
@@ -55,7 +55,7 @@ from ..query import (
     advance,
 )
 from ..ratelimit import RateLimit
-from ..util import compact, listify, unique
+from ..util import UNIX_TIME, compact, listify, takes_dates, unique
 
 __all__ = ["StackExchange"]
 
@@ -133,8 +133,8 @@ class Questions(_Query):
         limit: int | None = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Answers:
         """The answers to each question.
@@ -147,10 +147,10 @@ class Questions(_Query):
             costs a request of its own.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only answers posted at or after this time.
-        :param todate: Only answers posted at or before this time.
+        :param since: Only answers posted at or after this time.
+        :param until: Only answers posted at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "questions/{ids}/answers", Answers, limit, options)
 
     def comments(
@@ -159,8 +159,8 @@ class Questions(_Query):
         limit: int | None = None,
         sort: str = "creation",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The comments on each question, not those on its answers.
@@ -171,27 +171,27 @@ class Questions(_Query):
         :param limit: Most comments per question.
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only comments posted at or after this time.
-        :param todate: Only comments posted at or before this time.
+        :param since: Only comments posted at or after this time.
+        :param until: Only comments posted at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "questions/{ids}/comments", Query, limit, options)
 
     def revisions(
         self,
         *,
         limit: int | None = None,
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The edit history of each question, newest revision first.
 
         :param limit: Most revisions per question.
-        :param fromdate: Only revisions made at or after this time.
-        :param todate: Only revisions made at or before this time.
+        :param since: Only revisions made at or after this time.
+        :param until: Only revisions made at or before this time.
         """
-        return _revisions(self, limit, fromdate, todate, params)
+        return _revisions(self, limit, since, until, params)
 
 
 class Answers(_Query):
@@ -206,8 +206,8 @@ class Answers(_Query):
         limit: int | None = None,
         sort: str = "creation",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The comments on each answer.
@@ -218,27 +218,27 @@ class Answers(_Query):
         :param limit: Most comments per answer.
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only comments posted at or after this time.
-        :param todate: Only comments posted at or before this time.
+        :param since: Only comments posted at or after this time.
+        :param until: Only comments posted at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "answers/{ids}/comments", Query, limit, options)
 
     def revisions(
         self,
         *,
         limit: int | None = None,
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The edit history of each answer, newest revision first.
 
         :param limit: Most revisions per answer.
-        :param fromdate: Only revisions made at or after this time.
-        :param todate: Only revisions made at or before this time.
+        :param since: Only revisions made at or after this time.
+        :param until: Only revisions made at or before this time.
         """
-        return _revisions(self, limit, fromdate, todate, params)
+        return _revisions(self, limit, since, until, params)
 
 
 class Users(_Query):
@@ -253,8 +253,8 @@ class Users(_Query):
         limit: int | None = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Questions:
         """The questions each user asked.
@@ -265,10 +265,10 @@ class Users(_Query):
         :param limit: Most questions per user.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only questions asked at or after this time.
-        :param todate: Only questions asked at or before this time.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/questions", Questions, limit, options)
 
     def answers(
@@ -277,8 +277,8 @@ class Users(_Query):
         limit: int | None = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Answers:
         """The answers each user posted.
@@ -289,10 +289,10 @@ class Users(_Query):
         :param limit: Most answers per user.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only answers posted at or after this time.
-        :param todate: Only answers posted at or before this time.
+        :param since: Only answers posted at or after this time.
+        :param until: Only answers posted at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/answers", Answers, limit, options)
 
     def comments(
@@ -301,8 +301,8 @@ class Users(_Query):
         limit: int | None = None,
         sort: str = "creation",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The comments each user posted.
@@ -313,10 +313,10 @@ class Users(_Query):
         :param limit: Most comments per user.
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only comments posted at or after this time.
-        :param todate: Only comments posted at or before this time.
+        :param since: Only comments posted at or after this time.
+        :param until: Only comments posted at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/comments", Query, limit, options)
 
     def badges(
@@ -325,8 +325,8 @@ class Users(_Query):
         limit: int | None = None,
         sort: str = "rank",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The badges each user has earned.
@@ -337,12 +337,13 @@ class Users(_Query):
         :param limit: Most badges per user.
         :param sort: ``rank``, ``name``, ``type`` or ``awarded``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: With ``sort="awarded"``, only badges earned at or after this time.
-        :param todate: With ``sort="awarded"``, only badges earned at or before this time.
+        :param since: With ``sort="awarded"``, only badges earned at or after this time.
+        :param until: With ``sort="awarded"``, only badges earned at or before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/badges", Query, limit, options)
 
+    @takes_dates("fromdate", "todate")
     def tags(
         self,
         *,
@@ -428,17 +429,17 @@ class _Lookup(Node[Item]):
 
 
 def _revisions(
-    query: _Query, limit: int | None, fromdate: When, todate: When, params: dict[str, Any]
+    query: _Query, limit: int | None, since: When, until: When, params: dict[str, Any]
 ) -> Query[Item]:
-    options = {**compact({"fromdate": _epoch(fromdate), "todate": _epoch(todate)}), **params}
+    options = {**compact({"fromdate": _epoch(since), "todate": _epoch(until)}), **params}
     return _edge(query, "posts/{ids}/revisions", Query, limit, options)
 
 
 def _window(
     sort: str | None,
     order: str | None,
-    fromdate: When = None,
-    todate: When = None,
+    since: When = None,
+    until: When = None,
     min: Bound = None,
     max: Bound = None,
 ) -> dict[str, Any]:
@@ -446,8 +447,8 @@ def _window(
         {
             "sort": sort,
             "order": order,
-            "fromdate": _epoch(fromdate),
-            "todate": _epoch(todate),
+            "fromdate": _epoch(since),
+            "todate": _epoch(until),
             "min": _bound(min, sort),
             "max": _bound(max, sort),
         }
@@ -525,6 +526,7 @@ class StackExchange(Client):
     env: ClassVar[tuple[str, ...]] = ("key",)
     # The API cuts off an IP address that makes more than 30 requests a second.
     min_interval: ClassVar[float] = 0.04
+    _date_params: ClassVar[Mapping[str, str]] = {"fromdate": UNIX_TIME, "todate": UNIX_TIME}
 
     def __init__(
         self,
@@ -733,8 +735,8 @@ class StackExchange(Client):
         tagged: Many = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -751,15 +753,15 @@ class StackExchange(Client):
         :param tagged: Only questions with this tag, or with all of these (five at most).
         :param sort: ``activity``, ``creation``, ``votes``, ``hot``, ``week`` or ``month``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only questions asked at or after this time.
-        :param todate: Only questions asked at or before this time.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
         :param min: Least value of the field that ``sort`` names: a score for
             ``votes``, a time for ``activity`` and ``creation``.
         :param max: Greatest value of that field.
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         if ids is None:
             return self._questions("questions", tagged, window, limit, site, params)
         if tagged is not None:
@@ -787,8 +789,8 @@ class StackExchange(Client):
         tagged: Many = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -800,7 +802,7 @@ class StackExchange(Client):
         Takes the same parameters as :meth:`questions`, with ``sort`` one of
         ``activity``, ``creation`` and ``votes``.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         return self._questions("questions/featured", tagged, window, limit, site, params)
 
     def unanswered(
@@ -809,8 +811,8 @@ class StackExchange(Client):
         tagged: Many = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -822,7 +824,7 @@ class StackExchange(Client):
         Takes the same parameters as :meth:`questions`, with ``sort`` one of
         ``activity``, ``creation`` and ``votes``.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         return self._questions("questions/unanswered", tagged, window, limit, site, params)
 
     def no_answers(
@@ -831,8 +833,8 @@ class StackExchange(Client):
         tagged: Many = None,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -844,7 +846,7 @@ class StackExchange(Client):
         Takes the same parameters as :meth:`questions`, with ``sort`` one of
         ``activity``, ``creation`` and ``votes``.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         return self._questions("questions/no-answers", tagged, window, limit, site, params)
 
     def answers(
@@ -853,8 +855,8 @@ class StackExchange(Client):
         *,
         sort: str = "activity",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -867,15 +869,15 @@ class StackExchange(Client):
             Unknown ids are left out.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only answers posted at or after this time.
-        :param todate: Only answers posted at or before this time.
+        :param since: Only answers posted at or after this time.
+        :param until: Only answers posted at or before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most answers to return.
         :param site: The site to ask instead of the client's.
         """
         site = site or self.site
-        options = {**_window(sort, order, fromdate, todate, min, max), **params}
+        options = {**_window(sort, order, since, until, min, max), **params}
         if ids is None:
             return self._start(Answers, self._list("answers", limit, site, options), site)
         return self._by_ids(Answers, "answers/{ids}", "answer_id", ids, limit, site, options)
@@ -897,8 +899,8 @@ class StackExchange(Client):
         inname: str | None = None,
         sort: str = "reputation",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -912,15 +914,15 @@ class StackExchange(Client):
         :param inname: Only users whose display name contains this.
         :param sort: ``reputation``, ``creation``, ``name`` or ``modified``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only users who joined at or after this time.
-        :param todate: Only users who joined at or before this time.
+        :param since: Only users who joined at or after this time.
+        :param until: Only users who joined at or before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most users to return.
         :param site: The site to ask instead of the client's.
         """
         site = site or self.site
-        options = {**_window(sort, order, fromdate, todate, min, max), **params}
+        options = {**_window(sort, order, since, until, min, max), **params}
         if ids is None:
             options = {"inname": inname, **options}
             return self._start(Users, self._list("users", limit, site, options), site)
@@ -944,8 +946,8 @@ class StackExchange(Client):
         inname: str | None = None,
         sort: str = "popular",
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -957,8 +959,8 @@ class StackExchange(Client):
         :param inname: Only tags whose name contains this.
         :param sort: ``popular``, ``activity`` or ``name``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only tags created at or after this time.
-        :param todate: Only tags created at or before this time.
+        :param since: Only tags created at or after this time.
+        :param until: Only tags created at or before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most tags to return.
@@ -966,7 +968,7 @@ class StackExchange(Client):
         """
         options = {
             "inname": inname,
-            **_window(sort, order, fromdate, todate, min, max),
+            **_window(sort, order, since, until, min, max),
             **params,
         }
         return Query(self, self._list("tags", limit, site or self.site, options))
@@ -986,8 +988,8 @@ class StackExchange(Client):
         views: int | None = None,
         sort: str | None = None,
         order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
@@ -1012,8 +1014,8 @@ class StackExchange(Client):
             Without it, ``relevance`` when there is a ``query`` and
             ``activity`` when there is not.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only questions asked at or after this time.
-        :param todate: Only questions asked at or before this time.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
         :param min: Least value of the field that ``sort`` names. Not with ``relevance``.
         :param max: Greatest value of that field. Not with ``relevance``.
         :param limit: Most questions to return.
@@ -1033,12 +1035,13 @@ class StackExchange(Client):
             "answers": answers,
             "closed": _flag(closed),
             "views": views,
-            **_window(sort, order, fromdate, todate, min, max),
+            **_window(sort, order, since, until, min, max),
             **params,
         }
         node = self._list("search/advanced", limit, site, options)
         return self._start(Questions, node, site)
 
+    @takes_dates("fromdate", "todate")
     def similar(
         self,
         title: str,

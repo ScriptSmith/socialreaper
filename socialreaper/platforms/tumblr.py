@@ -42,7 +42,7 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import compact, listify, rfc3339
+from ..util import UNIX_TIME, compact, listify, rfc3339
 
 __all__ = ["Tumblr"]
 
@@ -93,8 +93,8 @@ class Blogs(_Query):
         limit: int | None = None,
         type: str | None = None,
         tag: Many = None,
-        before: When = None,
-        after: When = None,
+        since: When = None,
+        until: When = None,
         sort: str | None = None,
         npf: bool = True,
         notes_info: bool = False,
@@ -118,8 +118,8 @@ class Blogs(_Query):
         :param type: Only posts of this kind: ``text``, ``photo``, ``quote``,
             ``link``, ``chat``, ``audio``, ``video`` or ``answer``.
         :param tag: Only posts with this tag, or with all of up to four tags.
-        :param before: Only posts published before this time.
-        :param after: Only posts published after this time. Best with ``sort="asc"``.
+        :param since: Only posts published after this time. Best with ``sort="asc"``.
+        :param until: Only posts published before this time.
         :param sort: ``desc`` (newest first, the default) or ``asc`` (oldest first).
         :param npf: Return the Neue Post Format. False returns the legacy format.
         :param notes_info: Include the first 50 or so notes of each post under
@@ -131,7 +131,7 @@ class Blogs(_Query):
         client = self._client
         options = {
             **_post_options(npf, notes_info, reblog_info, filter),
-            **compact({"before": _epoch(before), "after": _epoch(after), "sort": sort}),
+            **compact({"before": _epoch(until), "after": _epoch(since), "sort": sort}),
             **_indexed("tag", tag),
             **params,
         }
@@ -147,8 +147,8 @@ class Blogs(_Query):
         self,
         *,
         limit: int | None = None,
-        before: When = None,
-        after: When = None,
+        since: When = None,
+        until: When = None,
         npf: bool = True,
         **params: Any,
     ) -> Posts:
@@ -160,14 +160,14 @@ class Blogs(_Query):
         ``liked_timestamp``.
 
         :param limit: Most posts per blog.
-        :param before: Only posts liked before this time.
-        :param after: Only posts liked after this time.
+        :param since: Only posts liked after this time.
+        :param until: Only posts liked before this time.
         :param npf: Return the Neue Post Format. False returns the legacy format.
         """
         client = self._client
         options = {
             **_post_options(npf),
-            **compact({"before": _epoch(before), "after": _epoch(after)}),
+            **compact({"before": _epoch(until), "after": _epoch(since)}),
             **params,
         }
         return self._each(
@@ -437,6 +437,7 @@ class Tumblr(Client):
     # Tumblr's servers drop connections from OpenSSL 3.0 when it offers TLS
     # session tickets, which many Python builds bundle.
     tls_session_tickets: ClassVar[bool] = False
+    _date_params: ClassVar[Mapping[str, str]] = {"after": UNIX_TIME, "before": UNIX_TIME}
 
     def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
         super().__init__(QueryAuth("api_key", api_key), **options)
@@ -630,7 +631,7 @@ class Tumblr(Client):
         tag: str,
         *,
         limit: int | None = None,
-        before: When = None,
+        until: When = None,
         npf: bool = True,
         filter: str | None = None,
         **params: Any,
@@ -643,13 +644,13 @@ class Tumblr(Client):
         ``featured_timestamp``.
 
         :param limit: Most posts to return.
-        :param before: Only posts published (or featured) before this time.
+        :param until: Only posts published (or featured) before this time.
         :param npf: Return the Neue Post Format. False returns the legacy format.
         :param filter: With ``npf=False``, ``text`` or ``raw`` instead of HTML.
         """
         options = {
             "tag": tag,
-            "before": _epoch(before),
+            "before": _epoch(until),
             "limit": self._page_size(limit, PAGE),
             **_post_options(npf, filter=filter),
             **params,

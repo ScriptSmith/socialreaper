@@ -74,7 +74,9 @@ Override these hooks as the API needs:
 Class attributes worth knowing: `min_interval` (default seconds between
 requests), `openapi_url` (enables `call()` and `operations()`), and
 `tls_session_tickets = False` for servers that drop connections from OpenSSL
-3.0 when it offers TLS session tickets (Tumblr's does).
+3.0 when it offers TLS session tickets (Tumblr's does). `_date_params` lists
+the API's own names for `since` and `until`, if it has others, so that a
+caller who uses them gets no warning.
 
 How many items a request asks for is up to the client, not the method.
 `self._page_size(limit, maximum)` gives the endpoint's `maximum`, cut to the
@@ -96,6 +98,11 @@ twitch.top_games(limit=5).streams(limit=20).users()
 - Parameters are snake_case keywords with sensible defaults. `limit` is the
   most items for that step: in total for a starting point, per parent for an
   edge. `**params` goes to the API unchanged and wins over the friendly ones.
+- The ends of a date range are `since` and `until`, whatever the API calls
+  them. The docstring says whether each is inclusive: "at or after" or
+  "after", "at or before" or "before". If an endpoint filters by date and its
+  method has no argument for it, mark the method with
+  `@takes_dates("fromdate", "todate")`, giving the API's names.
 - Set the API's page-size parameter with `client._page_size(limit, maximum)`,
   so that a small limit does not fetch a large page and the client's
   `page_size` option applies.

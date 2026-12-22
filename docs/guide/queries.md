@@ -59,6 +59,26 @@ the limit does not need.
 Without a limit a step yields everything the API has, which can be a great
 many requests. Platforms that charge per item make `limit` mandatory.
 
+## Date ranges
+
+Steps that can be narrowed to a stretch of time take `since`, `until` or
+both, on every platform:
+
+```python
+stackexchange.questions(tagged="pandas", since="2026-11-01", until="2026-12-01")
+github.repo("cli/cli").commits(since=datetime(2026, 11, 1, tzinfo=UTC))
+```
+
+They take a `datetime`, a `date` or a string such as `"2026-11-01"`. A
+`datetime` without a time zone is taken as UTC, and a `date` as its midnight
+in UTC.
+
+The APIs differ on whether something from exactly that time is included, and
+socialreaper does not shift the times to make them agree. Most include
+`since` and leave out `until`. GitHub and Stack Exchange include both, and
+Tumblr leaves out both. Each argument's description says which it is, except
+on `insights()` of Facebook and Threads, where it is not known.
+
 ## Getting the results
 
 ```python
@@ -120,16 +140,19 @@ twitch.streams(language="en", first=50)  # `first` is Twitch's own page-size par
 ```
 
 - If a keyword is the API's own name for something a friendly argument also
-  sets, the keyword wins.
+  sets, the keyword wins. Its value is not converted: Stack Exchange's own
+  `fromdate=1767225600` works, but a `datetime` has to be given as `since`.
 - `limit` always means the most items to return. Where an API has its own
   parameter called `limit`, it is the page size, which the client's
   `page_size` option sets.
 - Paging parameters, such as cursors and offsets, set where the first page
   starts; the query takes care of the pages after it.
 - A keyword that looks like a misspelling of one of the method's arguments,
-  such as `exclude_replys`, is still sent but gives a warning, and so does
-  `limit` on a method that has none. To stop after a number of items there,
-  use `.limit(n)`.
+  such as `exclude_replys`, is still sent but gives a warning. So does another
+  platform's word for a date, such as `start_time` on Bluesky, whether the
+  method has `since` and `until` or no date filter at all.
+- `limit` on a method that has none gives a warning too. To stop after a
+  number of items there, use `.limit(n)`.
 
 ## Keeping track of parents
 

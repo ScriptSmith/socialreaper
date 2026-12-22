@@ -16,6 +16,20 @@ ROOT = Path(__file__).parent.parent
 PLATFORMS = all_platforms()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text(encoding="utf-8")
 
+#: Arguments that 2.0.0b1 had for the ends of a date range, now since and until.
+OLD_DATE_NAMES = {
+    "after",
+    "before",
+    "end_time",
+    "ended_at",
+    "fromdate",
+    "published_after",
+    "published_before",
+    "start_time",
+    "started_at",
+    "todate",
+}
+
 
 def public_steps(cls: type) -> dict[str, object]:
     hidden = set(dir(Client)) | set(dir(Query))
@@ -84,6 +98,21 @@ def test_no_setting_or_step_option_has_a_run_wide_name(name):
         for step, method in public_steps(owner).items():
             used |= {f"{step} --{cli._command(p)}" for p in inspect.signature(method).parameters}
     assert {option for option in used if option.split(" --")[1] in taken} == set()
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_date_ranges_are_called_since_and_until(name):
+    cls = PLATFORMS[name]
+    used = {
+        f"{owner.__name__}.{step}({parameter}=)"
+        for owner in (cls, *query_classes(inspect.getmodule(cls)))
+        for step, method in public_steps(owner).items()
+        for parameter in inspect.signature(method).parameters
+        if parameter in OLD_DATE_NAMES
+    }
+    # Where a list starts, not one end of a range.
+    allowed = {"Users.schedule(start_time=)"} if name == "twitch" else set()
+    assert used == allowed
 
 
 @pytest.mark.parametrize("name", list(PLATFORMS))

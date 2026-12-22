@@ -115,8 +115,8 @@ asynchronously:
 query = x.search(
     "from:XDevelopers OR from:API",
     archive=True,
-    start_time="2026-02-01",
-    end_time="2026-03-01",
+    since="2026-02-01",
+    until="2026-03-01",
     limit=None,
 )
 async for post in query:
@@ -129,15 +129,18 @@ async for post in query:
 | --- | --- |
 | `user(username)`, `user(id=...)`, `users(usernames, ids=...)` | users |
 | `post(id)`, `posts(ids)` | posts |
-| `search(query, limit=..., archive=False, start_time=, end_time=, since_id=, until_id=, sort_order=)` | posts |
+| `search(query, limit=..., archive=False, since=, until=, since_id=, until_id=, sort_order=)` | posts |
 
 | From | Edges |
 | --- | --- |
-| users | `posts(limit=..., exclude=, start_time=, end_time=, since_id=, until_id=)` |
+| users | `posts(limit=..., exclude=, since=, until=, since_id=, until_id=)` |
 
 A positional string is a username, with or without the `@`. `user(id=...)`
 skips the lookup request when only `.posts()` is used, which saves the price
 of a user.
+
+`since` and `until` are times, of which `since` is inclusive and `until` is
+not. `since_id` and `until_id` are ids of posts, and neither post is included.
 
 ### Fields and expansions
 
@@ -221,7 +224,7 @@ second set of names. Everything read this way is billed in the same way.
   `NotFoundError` for a single lookup. X answers both with HTTP 200.
 - A timeline goes back 3,200 posts, or 800 when replies are excluded. Recent
   search covers 7 days. Full-archive search looks at the last 30 days unless
-  given a `start_time`.
+  given `since`.
 - With `exclude`, X removes reposts and replies after choosing a page, and a
   small page can end the list early. In December 2026 a request for 5 of
   @XDevelopers' own posts returned 4 and no next page, and a request for 10

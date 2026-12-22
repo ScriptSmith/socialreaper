@@ -39,7 +39,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import chunks, listify, rfc3339, unique
+from ..util import ISO_TIME, chunks, listify, rfc3339, unique
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
@@ -112,8 +112,8 @@ class Users(_Query):
         *,
         limit: int | None,
         exclude: Many = None,
-        start_time: When = None,
-        end_time: When = None,
+        since: When = None,
+        until: When = None,
         since_id: str | int | None = None,
         until_id: str | int | None = None,
         fields: Many = None,
@@ -138,8 +138,8 @@ class Users(_Query):
             page: asked for 5 of @XDevelopers' it gave 4 and stopped, asked
             for 10 it gave 10 and went on (December 2026). If that happens,
             pass a larger ``max_results``, up to 100.
-        :param start_time: Only posts made at or after this time.
-        :param end_time: Only posts made before this time.
+        :param since: Only posts made at or after this time.
+        :param until: Only posts made before this time.
         :param since_id: Only posts newer than the post with this id.
         :param until_id: Only posts older than the post with this id.
         :param fields: Post fields to ask for, instead of the default set.
@@ -155,8 +155,8 @@ class Users(_Query):
             {
                 # The API has kept the old word for reposts here.
                 "exclude": ["retweets" if kind == "reposts" else kind for kind in _split(exclude)],
-                "start_time": rfc3339(start_time),
-                "end_time": rfc3339(end_time),
+                "start_time": rfc3339(since),
+                "end_time": rfc3339(until),
                 "since_id": since_id,
                 "until_id": until_id,
                 **_post_options(fields, expansions, user_fields, media_fields),
@@ -354,6 +354,7 @@ class X(Client):
     base_url: ClassVar[str] = "https://api.x.com/2"
     env: ClassVar[tuple[str, ...]] = ("bearer_token",)
     openapi_url: ClassVar[str | None] = "https://api.x.com/2/openapi.json"
+    _date_params: ClassVar[Mapping[str, str]] = {"start_time": ISO_TIME, "end_time": ISO_TIME}
 
     def __init__(self, bearer_token: str, **options: Unpack[ClientOptions]) -> None:
         if not bearer_token:
@@ -655,8 +656,8 @@ class X(Client):
         *,
         limit: int | None,
         archive: bool = False,
-        start_time: When = None,
-        end_time: When = None,
+        since: When = None,
+        until: When = None,
         since_id: str | int | None = None,
         until_id: str | int | None = None,
         sort_order: str | None = None,
@@ -681,10 +682,10 @@ class X(Client):
             match. A page holds at least 10 posts, and all of them are billed
             even when ``limit`` is smaller.
         :param archive: Search every post since 2006 instead of the last 7
-            days. Without ``start_time`` X then looks at the last 30 days.
+            days. Without ``since`` X then looks at the last 30 days.
             The client sends at most one such request a second.
-        :param start_time: Only posts made at or after this time.
-        :param end_time: Only posts made before this time.
+        :param since: Only posts made at or after this time.
+        :param until: Only posts made before this time.
         :param since_id: Only posts newer than the post with this id.
         :param until_id: Only posts older than the post with this id.
         :param sort_order: ``recency`` (the default) or ``relevancy``, which
@@ -700,8 +701,8 @@ class X(Client):
         options = _options(
             {
                 "query": query,
-                "start_time": rfc3339(start_time),
-                "end_time": rfc3339(end_time),
+                "start_time": rfc3339(since),
+                "end_time": rfc3339(until),
                 "since_id": since_id,
                 "until_id": until_id,
                 "sort_order": sort_order,

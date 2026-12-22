@@ -52,7 +52,7 @@ A blog's photo posts from 2025, oldest first, saved to CSV:
 from socialreaper.tools import write_csv
 
 photos = tumblr.blog("staff").posts(
-    type="photo", after="2025-01-01", before="2026-01-01", sort="asc"
+    type="photo", since="2025-01-01", until="2026-01-01", sort="asc"
 )
 write_csv(photos, "staff-photos-2025.csv")
 ```
@@ -83,11 +83,11 @@ async for post in tumblr.tagged("landscape photography", limit=200):
 | --- | --- |
 | `blog(name, fields=None)` | blogs |
 | `post(blog, id)` | posts |
-| `tagged(tag, before=None)` | posts |
+| `tagged(tag, until=None)` | posts |
 
 | From | Edges |
 | --- | --- |
-| blogs | `posts(type=, tag=, before=, after=, sort=)`, `likes(before=, after=)` |
+| blogs | `posts(type=, tag=, since=, until=, sort=)`, `likes(since=, until=)` |
 | posts | `notes(mode="all")` |
 
 A blog can be given as its name (`staff`), its hostname (`staff.tumblr.com`
@@ -106,8 +106,9 @@ format as well as it can and labels nearly all of them `text`.
 
 `posts(type=...)` filters by the kind of post: `text`, `photo`, `quote`,
 `link`, `chat`, `audio`, `video` or `answer`. `tag` takes one tag, or up to
-four that a post must all have. `before` and `after` take a `datetime`, a
-`date`, a date or time as text, or Unix seconds.
+four that a post must all have. `since` and `until` take a `datetime`, a
+`date`, a date or time as text, or Unix seconds. Neither is inclusive: posts
+come from after `since` and before `until`.
 
 `limit` is the most items to return. A request asks for as many posts as
 `limit` needs, up to Tumblr's cap of 20. The client's `page_size` option sets

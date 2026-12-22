@@ -11,6 +11,7 @@ recorded on demand, with error bodies copied from the API.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import itertools
 import logging
 from datetime import UTC, date, datetime
@@ -743,12 +744,27 @@ def test_raw_calls_get_the_site_only_where_the_method_takes_one():
     assert all(request.params["filter"] == "withbody" for request in transport.requests)
 
 
+def test_every_date_range_is_sent_under_the_apis_names():
+    client, transport = offline(*[page() for _ in range(17)])
+    for start in (client, client.question(1), client.answer(1), client.user(1)):
+        for name, step in inspect.getmembers(type(start), inspect.isfunction):
+            if "since" in inspect.signature(step).parameters:
+                getattr(start, name)(since="2026-01-01", until=date(2026, 1, 2)).collect()
+    assert len(transport.requests) == 17
+    for request in transport.requests:
+        assert (request.params["fromdate"], request.params["todate"]) == (
+            "1767225600",
+            "1767312000",
+        )
+        assert request.params.keys().isdisjoint({"since", "until"})
+
+
 def test_times_become_seconds_since_1970():
     client, transport = offline(page(), page(), page())
     client.questions(
         sort="creation",
-        fromdate=datetime(2026, 1, 1, tzinfo=UTC),
-        todate=date(2026, 1, 2),
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        until=date(2026, 1, 2),
         min=datetime(2026, 1, 1, 12),
         max=1767312000,
     ).collect()
@@ -756,7 +772,7 @@ def test_times_become_seconds_since_1970():
     assert (params["fromdate"], params["todate"]) == ("1767225600", "1767312000")
     assert (params["min"], params["max"]) == ("1767268800", "1767312000")
 
-    client.answers(sort="votes", fromdate="2026-01-01", todate="1767312000", min=10).collect()
+    client.answers(sort="votes", since="2026-01-01", until="1767312000", min=10).collect()
     params = transport.requests[1].params
     assert (params["fromdate"], params["todate"], params["min"]) == (
         "1767225600",
@@ -869,8 +885,8 @@ def test_a_lookup_by_ids_that_narrows_them_is_asked_before_its_edges():
     assert transport.requests[0].params["min"] == "10"
 
     for narrowed in (
-        lambda client: client.answers([5, 6], fromdate="2026-01-01").comments(),
-        lambda client: client.users([7, 8], todate=1767312000).badges(),
+        lambda client: client.answers([5, 6], since="2026-01-01").comments(),
+        lambda client: client.users([7, 8], until=1767312000).badges(),
         lambda client: client.questions([1, 2], sort="creation", max=date(2026, 1, 1)).answers(),
     ):
         client, transport = offline(page(), page())

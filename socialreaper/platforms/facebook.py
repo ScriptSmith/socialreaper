@@ -54,7 +54,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Ending, Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import listify
+from ..util import listify, takes_dates
 from ._graph import SECRETS, without_tokens
 
 __all__ = ["Facebook"]
@@ -125,6 +125,7 @@ class Nodes(Query[Item]):
 
     _client: Facebook
 
+    @takes_dates("since", "until")
     def edge(
         self, name: str, *, fields: Fields = None, limit: int | None = None, **params: Any
     ) -> Nodes:
@@ -200,6 +201,7 @@ class Pages(Nodes):
         """
         return _posts_of(self, "feed", fields, limit, since, until, params)
 
+    @takes_dates("since", "until")
     def tagged(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Posts:
         """Public posts by others that tag each Page.
 
@@ -208,6 +210,7 @@ class Pages(Nodes):
         """
         return self._follow("tagged", Posts, limit, {"fields": _fields(fields), **params})
 
+    @takes_dates("since", "until")
     def photos(
         self,
         *,
@@ -234,6 +237,7 @@ class Pages(Nodes):
         """
         return self._follow("albums", Albums, limit, {"fields": _fields(fields), **params})
 
+    @takes_dates("since", "until")
     def videos(
         self,
         *,

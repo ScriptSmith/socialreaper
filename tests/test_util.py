@@ -3,11 +3,25 @@
 from __future__ import annotations
 
 import inspect
+import re
 from datetime import UTC, date, datetime, timedelta, timezone
 
 import pytest
 
-from socialreaper import Query, Request
+from socialreaper import (
+    Bluesky,
+    Facebook,
+    GitHub,
+    HackerNews,
+    Mastodon,
+    Query,
+    Request,
+    StackExchange,
+    Tumblr,
+    Twitch,
+    X,
+    YouTube,
+)
 from socialreaper.auth import BearerAuth
 from socialreaper.query import Filtered, Fixed
 from socialreaper.testing import MockTransport, json_response
@@ -118,6 +132,132 @@ def test_limit_on_a_step_without_one_is_warned_about():
 def test_other_keywords_pass_quietly(recwarn):
     assert Steps().posts(safeSearch="none", max_id="9") == {"safeSearch": "none", "max_id": "9"}
     assert not recwarn.list
+
+
+NEW_YEAR = datetime(2026, 1, 1, tzinfo=UTC)
+bluesky = Bluesky()
+facebook = Facebook("a-token")
+github = GitHub()
+mastodon = Mastodon("https://mastodon.example")
+stackexchange = StackExchange()
+tumblr = Tumblr("a-key")
+twitch = Twitch("an-id", "a-secret")
+x = X("a-token")
+youtube = YouTube("a-key")
+
+
+@pytest.mark.parametrize(
+    ("step", "word", "value", "meant"),
+    [
+        (bluesky.search, "start_time", "2030-01-01", "since"),
+        (bluesky.search, "ended_at", "2030-01-01", "until"),
+        (bluesky.search, "after", NEW_YEAR, "since"),
+        (bluesky.search, "before", "2030-01-01", "until"),
+        (bluesky.search, "before", 1767225600, "until"),
+        (HackerNews().search, "fromdate", 1767225600, "since"),
+        (github.repo("a/b").commits, "todate", "2030-01-01", "until"),
+        (stackexchange.questions, "published_after", "2030-01-01", "since"),
+        (twitch.user(id=1).clips, "start_time", "2030-01-01T00:00:00Z", "since"),
+        # Neither the old name of the argument nor quite the API's own.
+        (youtube.search, "published_before", "2030-01-01T00:00:00Z", "until"),
+        (tumblr.tagged, "todate", 1767225600, "until"),
+        # Methods whose own word is another one.
+        (twitch.user(id=1).schedule, "since", "2030-01-01", "start_time"),
+        (tumblr.post("staff", 1).notes, "until", 1767225600, "before_timestamp"),
+        (tumblr.post("staff", 1).notes, "before", 1767225600, "before_timestamp"),
+        (stackexchange.similar, "since", "2030-01-01", "fromdate"),
+    ],
+)
+def test_another_platforms_word_for_a_date_is_warned_about(step, word, value, meant):
+    given = ("python",) if step.__name__ in ("search", "tagged", "similar") else ()
+    options = {word: value}
+    message = f"sends {word}={value!r} to the API as it is; did you mean {meant}?"
+    with pytest.warns(UserWarning, match=re.escape(message)):
+        step(*given, **options)
+
+
+@pytest.mark.parametrize(
+    ("step", "word", "missing"),
+    [
+        (bluesky.profile("a.example").posts, "since", "date filter"),
+        (mastodon.timeline, "since", "date filter"),
+        (mastodon.timeline, "before", "date filter"),
+        (github.repo("a/b").pulls, "since", "date filter"),
+        (stackexchange.sites, "fromdate", "date filter"),
+        (twitch.user(id=1).videos, "started_at", "date filter"),
+        (youtube.channel("UC1").videos, "publishedAfter", "date filter"),
+        # These have the other end of a range.
+        (github.repo("a/b").issues, "until", "until"),
+        (facebook.post("1").comments, "until", "until"),
+        (tumblr.tagged, "after", "since"),
+    ],
+)
+def test_a_date_for_a_step_without_a_date_filter_is_warned_about(step, word, missing):
+    given = ("gif",) if step.__name__ == "tagged" else ()
+    message = (
+        f"{step.__name__}() has no {missing}, so {word}='2030-01-01' is sent to the API as a "
+        "parameter"
+    )
+    with pytest.warns(UserWarning, match=re.escape(message)):
+        step(*given, **{word: "2030-01-01"})
+
+
+def test_the_apis_own_words_for_dates_pass_quietly(recwarn):
+    stackexchange.questions(fromdate=1767225600, todate="1767312000")
+    stackexchange.user(1).answers(fromdate=1767225600)
+    x.search("python", limit=10, start_time="2030-01-01T00:00:00Z", end_time=None)
+    twitch.user(id=1).clips(started_at="2030-01-01T00:00:00Z", ended_at="2030-02-01T00:00:00Z")
+    youtube.search("python", publishedAfter="2030-01-01T00:00:00+10:00")
+    tumblr.blog("staff").posts(before=1767225600, after="1767225600")
+    # Methods that have no arguments for what their endpoint takes.
+    stackexchange.similar("python", fromdate=1767225600)
+    stackexchange.user(1).tags(todate=1767225600)
+    facebook.page("1").edge("ratings", since="2030-01-01")
+    facebook.page("1").photos(until="yesterday")
+    assert not recwarn.list
+
+
+@pytest.mark.parametrize(
+    ("step", "word", "value"),
+    [
+        (stackexchange.user(1).questions, "fromdate", NEW_YEAR),
+        (stackexchange.user(1).questions, "fromdate", "2026-01-01"),
+        (tumblr.blog("staff").likes, "after", date(2026, 1, 1)),
+        (twitch.game(id=1).clips, "started_at", NEW_YEAR),
+        (twitch.game(id=1).clips, "started_at", "2026-01-01"),
+        (youtube.channel("UC1").search, "publishedAfter", NEW_YEAR),
+    ],
+)
+def test_the_apis_own_word_with_a_time_it_cannot_read_is_warned_about(step, word, value):
+    # Only the method's own argument turns these into what the API takes.
+    message = f"sends {word}={value!r} to the API as it is; did you mean since?"
+    with pytest.warns(UserWarning, match=re.escape(message)):
+        step(**{word: value})
+
+
+def test_cursors_and_ids_are_not_taken_for_dates(recwarn):
+    twitch.streams(after="eyJiIjp7IkN1cnNvciI6IiJ9fQ")
+    twitch.user(id=1).clips(before="eyJiIjp7IkN1cnNvciI6IiJ9fQ")
+    github.repo("a/b").issues(after="Y3Vyc29yOnYyOpHOABC")
+    facebook.page("1").posts(after="QVFIUmx0")
+    mastodon.timeline(since_id="1", min_id=2, max_id="3")
+    x.user(id=1).posts(limit=5, since_id=1, until_id=2)
+    assert not recwarn.list
+
+
+def test_a_clients_own_words_for_dates_are_its_own_business(recwarn):
+    class Elsewhere:
+        def events(self, **params):
+            return params
+
+        def posts(self, *, since=None, **params):
+            return params
+
+    check_extra_keywords(Elsewhere)
+    assert Elsewhere().events(start_time="2030-01-01") == {"start_time": "2030-01-01"}
+    assert not recwarn.list
+    with pytest.warns(UserWarning, match=r"did you mean since\?"):
+        Elsewhere().posts(start_time="2030-01-01")
 
 
 class Noted:

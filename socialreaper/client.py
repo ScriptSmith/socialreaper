@@ -178,6 +178,10 @@ class Client:
     openapi_url: ClassVar[str | None] = None
     #: Whether to offer TLS session tickets. See :func:`socialreaper.transport.tls_context`.
     tls_session_tickets: ClassVar[bool] = True
+    # What the API itself calls ``since`` and ``until``, if it has other names for
+    # them, each with a pattern for the values it takes. The methods that have those
+    # arguments pass such a keyword on without a warning.
+    _date_params: ClassVar[Mapping[str, str]] = {}
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

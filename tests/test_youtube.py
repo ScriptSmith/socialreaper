@@ -981,7 +981,8 @@ def test_search_parameters_get_their_api_names():
         "cats",
         limit=5,
         order="date",
-        published_after="2026-01-01",
+        since="2026-01-01",
+        until="2026-06-01T12:00:00Z",
         region_code="US",
         video_duration="short",
         safeSearch="none",
@@ -992,6 +993,7 @@ def test_search_parameters_get_their_api_names():
         "type": "video",
         "order": "date",
         "publishedAfter": "2026-01-01T00:00:00Z",
+        "publishedBefore": "2026-06-01T12:00:00Z",
         "regionCode": "US",
         "videoDuration": "short",
         "safeSearch": "none",
@@ -999,11 +1001,12 @@ def test_search_parameters_get_their_api_names():
     }
 
     client, transport = offline(json_response(listing()))
-    client.channel(BBC_NEWS).search(published_before="2026-06-01").collect()
+    client.channel(BBC_NEWS).search(since="2026-01-01", until="2026-06-01").collect()
     assert transport.requests[0].params == {
         "part": "snippet",
         "type": "video",
         "order": "date",
+        "publishedAfter": "2026-01-01T00:00:00Z",
         "publishedBefore": "2026-06-01T00:00:00Z",
         "channelId": BBC_NEWS,
         "maxResults": "50",

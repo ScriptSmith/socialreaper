@@ -14,6 +14,7 @@ and how to update.
 | One method per path: `page_posts_comments(...)`, `channel_video_comments(...)` | Chained steps: `page(...).posts().comments()` |
 | `count=`, `post_count=`, `comment_count=` | `limit=` on each step, `.limit(n)` for a total |
 | `fbk.api.retry_rate`, `num_retries`, `log_function` | `retry=Retry(...)`, `max_wait=` and the standard `logging` module |
+| `published_after=`, `published_before=`, and `before=` on Tumblr tags | `since=` and `until=` on every platform |
 | `page_jump(count)` to resume | Checkpoints: `query.resume(error.checkpoint)` |
 | `IterIter(..., include_parents=True)` | `.with_parent()` |
 | `skip_inner_errors=True` | `.skip_errors()` |

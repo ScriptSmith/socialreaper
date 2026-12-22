@@ -64,7 +64,7 @@ Everything asked about a tag in one month, saved to CSV:
 from socialreaper.tools import write_csv
 
 questions = se.questions(
-    tagged="pandas", sort="creation", order="asc", fromdate="2026-11-01", todate="2026-12-01"
+    tagged="pandas", sort="creation", order="asc", since="2026-11-01", until="2026-12-01"
 )
 write_csv(questions, "pandas-november.csv")
 ```
@@ -89,7 +89,7 @@ for answer in user.answers(sort="votes", limit=10):
 
 | Starting point | Returns |
 | --- | --- |
-| `questions(tagged=, sort=, order=, fromdate=, todate=, min=, max=)` | questions |
+| `questions(tagged=, sort=, order=, since=, until=, min=, max=)` | questions |
 | `questions(ids)`, `question(id)` | questions |
 | `featured()`, `unanswered()`, `no_answers()` | questions |
 | `search(query, tagged=, nottagged=, title=, body=, user=, accepted=, answers=, closed=, views=)` | questions |
@@ -107,13 +107,13 @@ for answer in user.answers(sort="votes", limit=10):
 
 Every starting point except `sites()` takes `site=` to ask a site other than
 the client's, and edges ask the site their parents came from. Times
-(`fromdate`, `todate`, and `min` and `max` when `sort` is `activity`,
+(`since`, `until`, and `min` and `max` when `sort` is `activity`,
 `creation` or `modified`) are a `datetime`, a `date`, an ISO 8601 string or
-seconds since 1970.
+seconds since 1970. `since` and `until` are both inclusive.
 
 `question(id)`, `answer(id)` and `user(id)`, and the lookups by `ids`, skip
 their own request when only their edges are used. A lookup by `ids` with
-`fromdate`, `todate`, `min` or `max` does not: its edges follow the items
+`since`, `until`, `min` or `max` does not: its edges follow the items
 that pass.
 
 An edge without a `limit` fetches the children of up to 100 parents in one

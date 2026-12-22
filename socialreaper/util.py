@@ -14,6 +14,8 @@ from types import FunctionType
 from typing import Any, TypeVar
 
 __all__ = [
+    "ISO_TIME",
+    "UNIX_TIME",
     "check_extra_keywords",
     "chunks",
     "compact",
@@ -21,10 +23,16 @@ __all__ = [
     "link_header",
     "listify",
     "rfc3339",
+    "takes_dates",
     "unique",
 ]
 
 T = TypeVar("T")
+F = TypeVar("F", bound=Callable[..., Any])
+
+#: Patterns for ``Client._date_params``: seconds since 1970, and what :func:`rfc3339` gives.
+UNIX_TIME = r"-?\d+"
+ISO_TIME = r"\d{4}-\d{2}-\d{2}[Tt]\S+"
 
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _LINK = re.compile(r"<([^>]*)>((?:\s*;\s*[^,;]+)*)")
@@ -158,8 +166,9 @@ def check_extra_keywords(cls: type) -> None:
     Public methods of ``cls`` that take ``**params`` pass keywords they do not
     know straight to the API, so a misspelt argument is sent as a parameter
     and quietly ignored. Each such method is wrapped to warn when a keyword
-    is close to one of the method's own arguments, or when ``limit`` goes to
-    a method that has none.
+    is close to one of the method's own arguments, when it is another
+    platform's word for the start or the end of a date range, or when
+    ``limit`` goes to a method that has none.
 
     This includes methods that ``cls`` inherits from classes outside the
     package, such as a mixin that gives two query classes the same step.
@@ -186,6 +195,7 @@ def check_extra_keywords(cls: type) -> None:
                 for p in parameters
                 if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name != "self"
             ]
+            known += _TAKES_DATES.get(function, ())
         elif _is_async(function):
             # Only a plain function can hand back a query to note.
             continue
@@ -193,6 +203,23 @@ def check_extra_keywords(cls: type) -> None:
 
 
 _CHECKED: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
+_TAKES_DATES: weakref.WeakKeyDictionary[Callable[..., Any], tuple[str, ...]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def takes_dates(*names: str) -> Callable[[F], F]:
+    """Mark a method that has no date arguments, but whose endpoint filters by date.
+
+    ``names`` are what the API calls the start and the end. As extra keywords
+    they then give no warning, and are suggested for other platforms' words.
+    """
+
+    def mark(function: F) -> F:
+        _TAKES_DATES[function] = names
+        return function
+
+    return mark
 
 
 def _is_async(function: FunctionType) -> bool:
@@ -210,7 +237,7 @@ def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., A
     def checked(*args: Any, **kwargs: Any) -> Any:
         if known is not None:
             for key in kwargs.keys() - set(known):
-                _warn_about_keyword(function.__name__, key, kwargs[key], known)
+                _warn_about_keyword(function, args, key, kwargs[key], known)
         result = function(*args, **kwargs)
         note = getattr(result, "_note_step", None)
         if note is not None and args:
@@ -237,7 +264,26 @@ def _given(
     return given
 
 
-def _warn_about_keyword(method: str, key: str, value: Any, known: list[str]) -> None:
+# The words of the platforms' APIs and methods for the two ends of a date
+# range, as _plain() gives them.
+_DATE_WORDS = {
+    "since": frozenset({"after", "fromdate", "publishedafter", "since", "startedat", "starttime"}),
+    "until": frozenset(
+        {"before", "beforetimestamp", "endedat", "endtime", "publishedbefore", "todate", "until"}
+    ),
+}
+# These are paging cursors in some APIs, which are text.
+_CURSORS = frozenset({"after", "before"})
+
+
+def _plain(name: str) -> str:
+    return name.replace("_", "").lower()
+
+
+def _warn_about_keyword(
+    function: FunctionType, args: Sequence[Any], key: str, value: Any, known: list[str]
+) -> None:
+    method = function.__name__
     if key == "limit":
         warnings.warn(
             f"{method}() has no limit, so limit={value!r} is sent to the API as a parameter; "
@@ -245,16 +291,41 @@ def _warn_about_keyword(method: str, key: str, value: Any, known: list[str]) -> 
             stacklevel=3,
         )
         return
-
-    def plain(name: str) -> str:
-        return name.replace("_", "").lower()
-
     # The API's own spelling of an argument, such as safeSearch for safe_search.
-    if any(plain(key) == plain(name) for name in known):
+    if any(_plain(key) == _plain(name) for name in known):
         return
-    close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+    end = next((end for end, words in _DATE_WORDS.items() if _plain(key) in words), None)
+    if end is None:
+        close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+    elif _is_meant(args, key, value, end in known):
+        return
+    else:
+        close = [name for name in known if _plain(name) in _DATE_WORDS[end]]
     if close:
         warnings.warn(
             f"{method}() sends {key}={value!r} to the API as it is; did you mean {close[0]}?",
             stacklevel=3,
         )
+    # The API of a client from elsewhere may have a date filter by that name.
+    elif end and function.__module__.startswith(f"{__package__}.platforms."):
+        dates = any(_plain(name) in words for name in known for words in _DATE_WORDS.values())
+        warnings.warn(
+            f"{method}() has no {end if dates else 'date filter'}, so {key}={value!r} is sent "
+            "to the API as a parameter",
+            stacklevel=3,
+        )
+
+
+def _is_meant(args: Sequence[Any], key: str, value: Any, has_argument: bool) -> bool:
+    """Whether a word for a date is right as it is: ``None``, a cursor, or the API's own.
+
+    The API's own name for an argument works only with a value that needs no
+    conversion, since extra keywords get none.
+    """
+    if value is None:
+        return True
+    client = getattr(args[0], "_client", args[0]) if args else None
+    own = getattr(client, "_date_params", {}).get(key)
+    if own is not None:
+        return has_argument and re.fullmatch(own, str(value)) is not None
+    return _plain(key) in _CURSORS and isinstance(value, str) and not _DATE.match(value)

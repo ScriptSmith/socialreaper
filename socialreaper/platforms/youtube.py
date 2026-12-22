@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Unpack
@@ -60,7 +60,7 @@ from ..query import (
     Query,
     State,
 )
-from ..util import chunks, compact, listify, rfc3339, unique
+from ..util import ISO_TIME, chunks, compact, listify, rfc3339, unique
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
@@ -259,8 +259,8 @@ class Channels(_Query):
         limit: int | None = None,
         order: str = "date",
         type: str = "video",
-        published_after: When = None,
-        published_before: When = None,
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> SearchResults:
         """Search within each channel. This is how socialreaper 1.x listed a channel's videos.
@@ -273,16 +273,16 @@ class Channels(_Query):
         :param limit: Most results per channel.
         :param order: ``date``, ``rating``, ``relevance``, ``title`` or ``viewCount``.
         :param type: ``video``, ``playlist`` or ``channel``.
-        :param published_after: Only results published at or after this time.
-        :param published_before: Only results published before this time.
+        :param since: Only results published at or after this time.
+        :param until: Only results published before this time.
         """
         client = self._client
         options = _search_options(
             q=query,
             type=type,
             order=order,
-            publishedAfter=rfc3339(published_after),
-            publishedBefore=rfc3339(published_before),
+            publishedAfter=rfc3339(since),
+            publishedBefore=rfc3339(until),
         )
         return self._each(
             lambda channel: client._search(
@@ -621,6 +621,10 @@ class YouTube(Client):
     title: ClassVar[str] = "YouTube"
     base_url: ClassVar[str] = "https://www.googleapis.com/youtube/v3"
     env: ClassVar[tuple[str, ...]] = ("api_key",)
+    _date_params: ClassVar[Mapping[str, str]] = {
+        "publishedAfter": ISO_TIME,
+        "publishedBefore": ISO_TIME,
+    }
 
     def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
         if not api_key:
@@ -865,8 +869,8 @@ class YouTube(Client):
         type: str = "video",
         order: str = "relevance",
         channel_id: str | None = None,
-        published_after: When = None,
-        published_before: When = None,
+        since: When = None,
+        until: When = None,
         region_code: str | None = None,
         relevance_language: str | None = None,
         safe_search: str | None = None,
@@ -895,8 +899,8 @@ class YouTube(Client):
         :param order: ``relevance``, ``date``, ``rating``, ``title``, ``viewCount``
             or, for channels, ``videoCount``.
         :param channel_id: Only results from this channel.
-        :param published_after: Only results published at or after this time.
-        :param published_before: Only results published before this time.
+        :param since: Only results published at or after this time.
+        :param until: Only results published before this time.
         :param region_code: Results as a viewer in this country would get them
             (ISO 3166-1 alpha-2). Without it the API goes by where the request
             comes from.
@@ -918,8 +922,8 @@ class YouTube(Client):
             type=type,
             order=order,
             channelId=channel_id,
-            publishedAfter=rfc3339(published_after),
-            publishedBefore=rfc3339(published_before),
+            publishedAfter=rfc3339(since),
+            publishedBefore=rfc3339(until),
             regionCode=region_code,
             relevanceLanguage=relevance_language,
             safeSearch=safe_search,

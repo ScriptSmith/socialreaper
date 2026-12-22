@@ -269,7 +269,7 @@ def test_posts_in_a_time_range(tumblr, collect):
     # The staff blog posted on 8, 15 and 16 May 2008, and only once in between.
     posts = collect(
         tumblr.blog("staff").posts(
-            after="2008-05-10", before=datetime(2008, 5, 16, tzinfo=UTC), sort="asc", limit=2
+            since="2008-05-10", until=datetime(2008, 5, 16, tzinfo=UTC), sort="asc", limit=2
         )
     )
     assert [post["id_string"] for post in posts] == [OLD_STAFF_POST]
@@ -593,7 +593,7 @@ def test_a_next_link_replaces_the_place_the_request_started_from():
     client, transport, _ = offline(
         ok({"liked_posts": [{"id": 1}], "_links": link}), ok({"liked_posts": []})
     )
-    client.blog("staff").likes(after=1600000000, offset=0).collect()
+    client.blog("staff").likes(since=1600000000, offset=0).collect()
     assert transport.requests[1].params == {
         "limit": "20",
         "npf": "true",
@@ -612,7 +612,7 @@ def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
         ok({"posts": [{"id": 5, "timestamp": 500}]}),
         page_size=2,
     )
-    posts = client.blog("staff").posts(sort="asc", before=900, offset=0).collect()
+    posts = client.blog("staff").posts(sort="asc", until=900, offset=0).collect()
     assert [post["id"] for post in posts] == [1, 2, 3, 4, 5]
     assert transport.requests[1].params == {
         "limit": "2",
@@ -713,10 +713,10 @@ def test_format_options():
 def test_times_become_unix_seconds():
     client, transport, _ = offline(*[ok({"posts": []}) for _ in range(3)], ok([]))
     blog = client.blog("staff")
-    blog.posts(before=datetime(2026, 1, 1, tzinfo=UTC), after="2025-01-01").collect()
-    blog.posts(before=date(2026, 1, 1), after=datetime(2025, 1, 1)).collect()
-    blog.likes(before=1767225600.9, after="1735689600").collect()
-    client.tagged("gif", before="2026-01-01T00:00:00+00:00").collect()
+    blog.posts(since="2025-01-01", until=datetime(2026, 1, 1, tzinfo=UTC)).collect()
+    blog.posts(since=datetime(2025, 1, 1), until=date(2026, 1, 1)).collect()
+    blog.likes(since="1735689600", until=1767225600.9).collect()
+    client.tagged("gif", until="2026-01-01T00:00:00+00:00").collect()
     for sent in transport.requests[:3]:
         assert (sent.params["before"], sent.params["after"]) == ("1767225600", "1735689600")
     assert transport.requests[3].params["before"] == "1767225600"

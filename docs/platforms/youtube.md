@@ -78,7 +78,7 @@ write_csv(replies, "replies.csv")
 Search results with full video details, asynchronously:
 
 ```python
-results = youtube.search("solar eclipse", published_after="2026-08-01", region_code="US", limit=100)
+results = youtube.search("solar eclipse", since="2026-08-01", region_code="US", limit=100)
 async for video in results.videos():
     print(video["id"], video["contentDetails"]["duration"], video["statistics"].get("viewCount"))
 ```
@@ -137,6 +137,9 @@ its own, oldest first; it uses the replies a thread already holds when those
 are all there are, and asks the API otherwise. A query resumed after a thread
 gained replies beyond the ones it held starts that thread's replies again,
 because the API does not say that the two lists come in the same order.
+
+Both `search()` methods take `since`, which is inclusive, and `until`, which
+is not.
 
 `parts` chooses the parts of a channel, video or playlist to ask for. The
 number of parts does not change what a request costs. Any other parameter of

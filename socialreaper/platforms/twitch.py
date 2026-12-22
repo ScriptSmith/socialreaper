@@ -27,7 +27,7 @@ from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundE
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Nested, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import chunks, compact, listify, rfc3339, unique
+from ..util import ISO_TIME, chunks, compact, listify, rfc3339, unique
 
 __all__ = ["Twitch"]
 
@@ -101,29 +101,28 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        started_at: When = None,
-        ended_at: When = None,
+        since: When = None,
+        until: When = None,
         featured: bool | None = None,
         **params: Any,
     ) -> Clips:
         """Each user's clips, most viewed first.
 
         Twitch returns about 1,000 clips per query at most. To get more, ask
-        for one stretch of time after another with ``started_at`` and
-        ``ended_at``.
+        for one stretch of time after another with ``since`` and ``until``.
 
         :param limit: Most clips per user.
-        :param started_at: Only clips made at or after this time. Without
-            ``ended_at``, it covers one week.
-        :param ended_at: Only clips made before this time. It needs
-            ``started_at``, because Twitch ignores it on its own.
+        :param since: Only clips made at or after this time. Without ``until``,
+            it covers one week.
+        :param until: Only clips made before this time. It needs ``since``,
+            because Twitch ignores it on its own.
         :param featured: Only featured clips (true) or only the rest (false).
         """
         client = self._client
-        options = _clip_options(started_at, ended_at, featured)
+        options = _clip_options(since, until, featured, params)
         return self._each(
             lambda user: client._list(
-                "clips", limit, {"broadcaster_id": self._key(user), **options, **params}
+                "clips", limit, {"broadcaster_id": self._key(user), **options}
             ),
             Clips,
         )
@@ -245,8 +244,8 @@ class Games(_Query):
         self,
         *,
         limit: int | None = None,
-        started_at: When = None,
-        ended_at: When = None,
+        since: When = None,
+        until: When = None,
         featured: bool | None = None,
         **params: Any,
     ) -> Clips:
@@ -255,11 +254,9 @@ class Games(_Query):
         Takes the same parameters as :meth:`Users.clips`.
         """
         client = self._client
-        options = _clip_options(started_at, ended_at, featured)
+        options = _clip_options(since, until, featured, params)
         return self._each(
-            lambda game: client._list(
-                "clips", limit, {"game_id": self._key(game), **options, **params}
-            ),
+            lambda game: client._list("clips", limit, {"game_id": self._key(game), **options}),
             Clips,
         )
 
@@ -350,16 +347,20 @@ def _games_of(query: _Query, params: dict[str, Any]) -> Games:
     )
 
 
-def _clip_options(started_at: When, ended_at: When, featured: bool | None) -> dict[str, Any]:
-    if ended_at is not None and started_at is None:
-        raise ConfigurationError("ended_at needs started_at: Twitch ignores it on its own")
-    return compact(
+def _clip_options(
+    since: When, until: When, featured: bool | None, params: dict[str, Any]
+) -> dict[str, Any]:
+    options = compact(
         {
-            "started_at": rfc3339(started_at),
-            "ended_at": rfc3339(ended_at),
+            "started_at": rfc3339(since),
+            "ended_at": rfc3339(until),
             "is_featured": featured,
+            **params,
         }
     )
+    if "ended_at" in options and "started_at" not in options:
+        raise ConfigurationError("until needs since: Twitch ignores it on its own")
+    return options
 
 
 class Twitch(Client):
@@ -379,6 +380,7 @@ class Twitch(Client):
     env: ClassVar[tuple[str, ...]] = ("client_id", "client_secret", "access_token")
 
     TOKEN_URL: ClassVar[str] = "https://id.twitch.tv/oauth2/token"
+    _date_params: ClassVar[Mapping[str, str]] = {"started_at": ISO_TIME, "ended_at": ISO_TIME}
 
     def __init__(
         self,
