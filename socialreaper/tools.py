@@ -14,12 +14,13 @@ and long collections that should reach the disk as they go.
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import logging
 import os
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
@@ -56,24 +57,28 @@ def flatten(
     dictionary: Mapping[str, Any],
     parent_key: str | bool | None = None,
     separator: str = ".",
+    *,
+    lists: bool = True,
 ) -> dict[str, Any]:
     """Turn a nested dictionary into a flat one.
 
     Keys of nested dictionaries are joined with ``separator``, and list items
     are keyed by their position: ``{"a": {"b": [1, 2]}}`` becomes
-    ``{"a.b.0": 1, "a.b.1": 2}``.
+    ``{"a.b.0": 1, "a.b.1": 2}``. With ``lists=False``, a list is kept as it
+    is, with whatever it holds: ``{"a.b": [1, 2]}``.
 
     :param dictionary: The dictionary to flatten.
     :param parent_key: A prefix for every key.
     :param separator: The string placed between joined keys.
+    :param lists: Flatten lists as well as dictionaries.
     """
     prefix = f"{parent_key}{separator}" if parent_key else ""
     flat: dict[str, Any] = {}
     for key, value in dictionary.items():
         name = f"{prefix}{key}"
         if isinstance(value, Mapping):
-            flat.update(flatten(value, name, separator))
-        elif isinstance(value, (list, tuple)):
+            flat.update(flatten(value, name, separator, lists=lists))
+        elif lists and isinstance(value, (list, tuple)):
             numbered = {str(position): item for position, item in enumerate(value)}
             flat.update(flatten(numbered, name, separator))
         else:
@@ -135,9 +140,12 @@ class CsvWriter:
     file keeps memory use flat however many items there are.
 
     Text that ``encoding`` cannot hold, such as half of an emoji that an API
-    cut off, is written as a backslash escape like ``\\ud83d``. A value that
-    is a list or a dictionary, which happens with ``fields`` or without
-    ``flat``, goes into its cell as JSON.
+    cut off, is written as a backslash escape like ``\\ud83d``.
+
+    A list goes into one cell as JSON, whatever it holds, so the columns do
+    not depend on how long the lists of the items are. A dictionary becomes a
+    column for each of its values, or one cell of JSON with ``fields`` or
+    without ``flat``.
 
     A :meth:`~socialreaper.Query.resumable` query saves its progress as the
     loop goes, while the rows are still in the temporary file. If the
@@ -155,12 +163,14 @@ class CsvWriter:
     :param path: The file to write.
     :param fields: The columns, in order, each a key of the item or a path
         into it as :func:`get` takes it, with ``separator`` between keys:
-        ``["id", "snippet.title", "snippet.tags"]``. Other keys are left out.
-        A path that no item written had is logged as a warning when the
+        ``["id", "snippet.title", "snippet.tags"]``. A number in a path is a
+        position in a list, such as ``"snippet.tags.0"``. Other keys are left
+        out. A path that no item written had is logged as a warning when the
         writer closes.
     :param append: Add to an existing file instead of replacing it. If the new
         rows bring new columns, the file is rewritten with the old rows padded.
-    :param flat: Without ``fields``, flatten nested items with :func:`flatten` first.
+    :param flat: Without ``fields``, flatten the dictionaries in each item, as
+        :func:`flatten` does with ``lists=False``.
     :param separator: The separator :func:`flatten` uses, and that ``fields``
         has between keys.
     :param headers: Write the header row. A file without one has no column
@@ -213,7 +223,7 @@ class CsvWriter:
                     row[field] = value
                     self._found.add(field)
         elif self._flat:
-            row = flatten(item, separator=self._separator)
+            row = flatten(item, separator=self._separator, lists=False)
         else:
             row = dict(item)
         row = {key: _cell(value) for key, value in row.items()}
@@ -251,8 +261,7 @@ class CsvWriter:
                 f"{self.path} has no header row, so appending to it needs fields "
                 "to give the order of its columns"
             )
-        with self.path.open("r", encoding=self._encoding, newline="") as file:
-            first = next(csv.reader(file), [])
+        first = self._first_row() or []
         if len(first) != len(self._fixed):
             raise ConfigurationError(
                 f"{self.path} has {len(first)} columns but fields names {len(self._fixed)}"
@@ -265,7 +274,10 @@ class CsvWriter:
             # The first row holds values, not names, and __init__ has checked
             # that the columns given match the file.
             return self._fixed
-        with self.path.open("r", encoding=self._encoding, newline="") as file:
+        return self._first_row()
+
+    def _first_row(self) -> list[str] | None:
+        with self.path.open("r", encoding=self._encoding, newline="") as file, _long_cells():
             return next(csv.reader(file), None)
 
     def _finish(self, spool: IO[str]) -> None:
@@ -299,7 +311,10 @@ class CsvWriter:
                 if self._headers:
                     writer.writeheader()
                 if old_fields is not None:
-                    with self.path.open("r", encoding=self._encoding, newline="") as old:
+                    with (
+                        self.path.open("r", encoding=self._encoding, newline="") as old,
+                        _long_cells(),
+                    ):
                         writer.writerows(csv.DictReader(old))
                 writer.writerows(rows)
             except BaseException:
@@ -413,6 +428,16 @@ def _cell(value: Any) -> Any:
     if isinstance(value, (Mapping, list, tuple)):
         return json.dumps(value, ensure_ascii=False, default=str)
     return value
+
+
+@contextlib.contextmanager
+def _long_cells() -> Generator[None, None, None]:
+    """Let :mod:`csv` read cells longer than 128 KiB, as a long list in one cell can be."""
+    limit = csv.field_size_limit(2**31 - 1)
+    try:
+        yield
+    finally:
+        csv.field_size_limit(limit)
 
 
 def _write_json_line(file: IO[str], item: Any, **options: Any) -> None:

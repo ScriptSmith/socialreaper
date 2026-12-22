@@ -78,7 +78,11 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
         None,
         "When one item's children cannot be read (deleted, private), carry on with the next.",
     ),
-    (("--flatten",), None, "Flatten nested items into one level (CSV is always flat)."),
+    (
+        ("--flatten",),
+        None,
+        "Flatten nested items into one level, in JSON and JSON Lines. CSV is the same without it.",
+    ),
     (
         ("--with-parent",),
         "KEY",
@@ -1347,9 +1351,8 @@ def _run(
         query = query.resume(resumed)
         stderr.write(f"continuing from {checkpoint_path}\n")
     writer = _writer(settings, settings.append or resumed is not None, stdout, columns)
-    # A CSV file with a selection has one column for each value, which
-    # flattening would split into columns of its own.
-    flat = settings.flatten and not (columns is not None and isinstance(writer, CsvWriter))
+    # CsvWriter has its own rule for nested values, which keeps a list in one cell.
+    flat = settings.flatten and not isinstance(writer, CsvWriter)
     iterator = iter(query)
     # CSV rows reach the file only when the writer closes, so saving progress
     # before then could get ahead of the file.

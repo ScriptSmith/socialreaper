@@ -60,6 +60,15 @@ def test_flatten_with_a_parent_key():
     assert flatten({"a": 1}, False) == {"a": 1}
 
 
+def test_flatten_can_leave_lists_whole():
+    nested = {"id": 1, "user": {"tags": ["a", {"deep": {"er": 1}}], "none": []}}
+    assert flatten(nested, lists=False) == {
+        "id": 1,
+        "user.tags": ["a", {"deep": {"er": 1}}],
+        "user.none": [],
+    }
+
+
 def test_flatten_leaves_the_input_alone():
     nested = {"a": {"b": 1}}
     flatten(nested)
@@ -140,6 +149,26 @@ def test_write_csv_flattens_and_unions_columns(tmp_path):
         {"id": "1", "user.name": "ada", "likes": ""},
         {"id": "2", "user.name": "", "likes": "5"},
     ]
+
+
+def test_a_list_goes_into_one_csv_cell(tmp_path):
+    path = tmp_path / "data.csv"
+    items = [
+        {"id": 1, "kids": [1, 2, 3], "user": {"tags": ["é"]}},
+        {"id": 2, "kids": [], "user": {"tags": [{"name": "a", "at": [0, 1]}]}},
+        {"id": 3, "user": {"name": "ada"}},
+    ]
+    write_csv(items, path)
+    assert header(path) == ["id", "kids", "user.tags", "user.name"]
+    assert rows(path) == [
+        {"id": "1", "kids": "[1, 2, 3]", "user.tags": '["é"]', "user.name": ""},
+        {"id": "2", "kids": "[]", "user.tags": '[{"name": "a", "at": [0, 1]}]', "user.name": ""},
+        {"id": "3", "kids": "", "user.tags": "", "user.name": "ada"},
+    ]
+    with CsvWriter(path, fields=["id", "kids.0", "user.tags.0.name"]) as writer:
+        for item in items:
+            writer.write(item)
+    assert path.read_text() == "id,kids.0,user.tags.0.name\n1,1,\n2,,a\n3,,\n"
 
 
 def test_write_csv_takes_a_query(tmp_path):
@@ -271,6 +300,42 @@ def test_append_with_new_columns_rewrites_the_file(tmp_path):
     write_csv([{"a": 3, "c": 9}], path, append=True)
     assert header(path) == ["a", "b", "c"]
     assert rows(path) == [{"a": "1", "b": "2", "c": ""}, {"a": "3", "b": "", "c": "9"}]
+
+
+def test_append_to_a_csv_with_a_column_for_each_list_position(tmp_path):
+    # What 2.0.0b1 and 1.x wrote.
+    path = tmp_path / "data.csv"
+    path.write_text('id,tags.0,tags.1,user.name\n1,a,"b, c",ada\n2,d,,\n')
+    write_csv([{"id": 3, "tags": ["e", "f", "g"], "user": {"name": "bob"}}], path, append=True)
+    assert header(path) == ["id", "tags.0", "tags.1", "user.name", "tags"]
+    added = {"tags": ""}
+    assert rows(path) == [
+        {"id": "1", "tags.0": "a", "tags.1": "b, c", "user.name": "ada", **added},
+        {"id": "2", "tags.0": "d", "tags.1": "", "user.name": "", **added},
+        {
+            "id": "3",
+            "tags.0": "",
+            "tags.1": "",
+            "user.name": "bob",
+            "tags": '["e", "f", "g"]',
+        },
+    ]
+
+
+@pytest.mark.parametrize("headers", [True, False])
+def test_append_to_a_csv_with_a_very_long_cell(tmp_path, headers):
+    # The csv module reads no cell over 128 KiB unless told to.
+    path = tmp_path / "data.csv"
+    limit = csv.field_size_limit()
+    kids = list(range(10**7, 10**7 + 20_000))
+    fields = None if headers else ["id", "kids"]
+    write_csv([{"id": 1, "kids": kids}], path, fields=fields, headers=headers)
+    more = {"id": 2, "kids": [], "new": "x"}
+    write_csv([more], path, fields=fields, headers=headers, append=True)
+    assert csv.field_size_limit() == limit
+    text = path.read_text()
+    assert json.dumps(kids) in text
+    assert text.endswith("\n2,[],x\n" if headers else "\n2,[]\n")
 
 
 def test_append_to_a_missing_file_creates_it(tmp_path):

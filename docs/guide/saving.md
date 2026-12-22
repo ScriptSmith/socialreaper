@@ -28,15 +28,16 @@ write_json(query, "items.json")
 item by item, and can be added to later with `append=True`. It is the best
 choice for long collections and for anything you will process with code.
 
-**CSV** suits spreadsheets. Nested items are flattened into columns named by
-their path: `{"user": {"name": "ada"}, "tags": ["a", "b"]}` becomes the
-columns `user.name`, `tags.0` and `tags.1`. Items do not all have the same
-keys, so the columns are the union of every key seen, in the order first
-seen, with blanks where an item lacks one.
+**CSV** suits spreadsheets. Nested objects are flattened into columns named
+by their path, and a list goes into one cell as JSON, whatever it holds:
+`{"user": {"name": "ada"}, "tags": ["a", "b"]}` becomes the columns
+`user.name`, which holds `ada`, and `tags`, which holds `["a", "b"]`. Items do
+not all have the same keys, so the columns are the union of every key seen,
+in the order first seen, with blanks where an item lacks one.
 
 ```python
-# Only these columns
-write_csv(query, "items.csv", fields=["id", "user.name", "text"])
+# Only these columns, the last one being the first of the tags
+write_csv(query, "items.csv", fields=["id", "user.name", "text", "tags.0"])
 
 # Columns with names of your own
 write_csv(query.select("id", author="user.name", text="text"), "items.csv")
@@ -48,19 +49,23 @@ write_csv(more, "items.csv", append=True)
 Each of `fields` is a path into the item, the same paths that
 {meth}`~socialreaper.Query.select` and {func}`~socialreaper.tools.get` take.
 A path that ends at a list or a dictionary gives one column, which holds it
-as JSON: `fields=["tags"]` gives `["a", "b"]`, where flattening gives the
-columns `tags.0` and `tags.1`. A field that is a key of the item, such as a
-name that `select` gave, is used as it is. A path that no item has leaves its
-column blank, and the writer logs a warning about it, since that is usually a
-typo.
+as JSON: `fields=["user"]` gives `{"name": "ada"}`, where flattening gives the
+column `user.name`. A field that is a key of the item, such as a name that
+`select` gave, is used as it is. A path that no item has leaves its column
+blank, and the writer logs a warning about it, since that is usually a typo.
 
-A list that `select` keeps becomes the columns `tags.0`, `tags.1` and so on,
-as in any item. To keep it in one column, give the names as `fields` too:
-`write_csv(selected, "items.csv", fields=["id", "tags"])`.
+A dictionary that `select` keeps is flattened, as in any item. To keep it in
+one column, give the names as `fields` too:
+`write_csv(selected, "items.csv", fields=["id", "user"])`.
 
 Appending rows that bring new columns rewrites the file with the earlier
 rows padded. A file written with `headers=False` has no column names to go
 by, so appending to one needs `fields`, in the same order as before.
+
+socialreaper 2.0.0b1 and earlier gave each position of a list a column of its
+own. Rows added to a file from one of them have their lists in new columns,
+such as `tags` after `tags.0` and `tags.1`, and the earlier rows stay as they
+were.
 
 Take care when opening a CSV of other people's text in a spreadsheet. Text
 from an API goes into the cells as it is, and a spreadsheet treats a cell that
@@ -118,6 +123,9 @@ from socialreaper.tools import flatten
 
 flatten({"snippet": {"title": "Hi", "tags": ["a", "b"]}})
 # {'snippet.title': 'Hi', 'snippet.tags.0': 'a', 'snippet.tags.1': 'b'}
+
+flatten({"snippet": {"title": "Hi", "tags": ["a", "b"]}}, lists=False)
+# {'snippet.title': 'Hi', 'snippet.tags': ['a', 'b']}
 ```
 
 This is handy for sorting or filtering on a nested value, or for loading

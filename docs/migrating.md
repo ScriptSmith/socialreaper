@@ -103,5 +103,7 @@ collection carries a checkpoint, so nothing already collected is lost; see
 - A limit no longer fetches one page more than it needs.
 - `tools.flatten` works on Python 3.10 and later, and applies a custom
   separator at every level.
+- A list goes into one CSV cell as JSON. 1.x gave each position a column of
+  its own, which `tools.flatten` still does.
 - Requests are no longer spaced out by a fixed number of seconds. Each client
   follows its platform's own rate-limit information instead.

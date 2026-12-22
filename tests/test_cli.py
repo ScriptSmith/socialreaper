@@ -890,6 +890,26 @@ def test_select_gives_csv_one_column_for_each_value_in_order(tmp_path):
     assert (tmp_path / "p.csv").read_text() == "title,id,gone\nPost 0,p0,\nPost 1,p1,\n"
 
 
+def test_flatten_makes_no_difference_to_csv(tmp_path, monkeypatch):
+    def nested(client: CliToy) -> None:
+        client.server.posts = [{"id": "p0", "user": {"tags": ["a", "b"]}, "media": [{"n": 1}]}]
+
+    monkeypatch.setattr(CliToy, "on_create", nested)
+    argv = ["toy", "posts", "-o", "p.csv"]
+    expected = 'id,user.tags,media\np0,"[""a"", ""b""]","[{""n"": 1}]"\n'
+    for options in ([], ["--flatten"]):
+        status, _, err = run(*argv, *options)
+        assert status == 0, err
+        assert (tmp_path / "p.csv").read_text() == expected
+    status, _, err = run(*argv, "--select", "id,user.tags.0")
+    assert status == 0, err
+    assert (tmp_path / "p.csv").read_text() == "id,user.tags.0\np0,a\n"
+    # JSON and JSON Lines are flattened down to the entries of lists.
+    flat = [{"id": "p0", "user.tags.0": "a", "user.tags.1": "b", "media.0.n": 1}]
+    assert lines(run("toy", "posts", "--flatten")[1]) == flat
+    assert json.loads(run("toy", "posts", "--flatten", "-f", "json")[1]) == flat
+
+
 def test_flatten_keeps_a_csv_selection_to_one_column_for_each_value(tmp_path, monkeypatch):
     def nested(client: CliToy) -> None:
         for post in client.server.posts:

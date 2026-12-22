@@ -79,8 +79,9 @@ write_csv(twitch.user("twitchdev").videos(limit=100), "videos.csv")
 write_jsonl(twitch.top_games(limit=10).streams(limit=5), "streams.jsonl")
 ```
 
-CSV flattens nested items into columns such as `user.name`. JSON Lines keeps
-each item exactly as the API returned it. See [](guide/saving.md).
+CSV flattens nested objects into columns such as `user.name`, and puts a list
+into one cell as JSON. JSON Lines keeps each item exactly as the API returned
+it. See [](guide/saving.md).
 
 ## Use it asynchronously
 

@@ -87,7 +87,7 @@ time left. It needs the `cli` extra; `--progress never` turns it off.
 | `-o FILE`, `--output FILE` | Write to a file. |
 | `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, else `jsonl`. CSV needs `-o`. |
 | `--append` | Add to the file instead of replacing it. |
-| `--flatten` | Flatten nested items into one level. CSV is always flat. |
+| `--flatten` | Flatten nested items into one level, lists included: `user.name`, `tags.0`. For JSON and JSON Lines; CSV is the same with it or without. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
 | `--select PATHS` | Keep only these values of each item: paths separated by commas, each `PATH` or `NAME=PATH`. |
 | `--total N` | Stop after N items in total, whatever the steps' own limits. |
@@ -96,6 +96,9 @@ time left. It needs the `cli` extra; `--progress never` turns it off.
 | `--progress WHEN` | Show progress: `auto` (on a terminal, when the items go elsewhere), `always` or `never`. |
 
 These options can go anywhere on the line.
+
+In CSV, each value of a nested object has a column, such as `user.name`, and
+a list goes into one cell as JSON. See [](saving.md).
 
 `--select` keeps only some values of each item, which suits CSV. Each entry
 is a path, keys joined by dots, which also names the value, or `NAME=PATH`
@@ -109,9 +112,9 @@ socialreaper youtube channel @BBCNews videos --limit 10 comments \
 
 A path that an item does not have gives `null`, or an empty cell in CSV.
 In CSV each value has one column, in the order given, and a list or an
-object goes into its cell as JSON, even with `--flatten`. With
-`--with-parent`, the key it adds is kept as well. [](queries.md) has more
-on paths.
+object goes into its cell as JSON. A number in a path is a position in a
+list, so `--select id,tags.0` keeps the first tag only. With `--with-parent`,
+the key it adds is kept as well. [](queries.md) has more on paths.
 
 ## Long collections
 
