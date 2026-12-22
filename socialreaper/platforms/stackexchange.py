@@ -1086,7 +1086,6 @@ class StackExchange(Client):
         node = self._list("search/advanced", limit, site, options)
         return self._start(Questions, node, site)
 
-    @takes_dates("fromdate", "todate")
     def similar(
         self,
         title: str,
@@ -1095,6 +1094,8 @@ class StackExchange(Client):
         nottagged: Many = None,
         sort: SearchSort = "relevance",
         order: Order = "desc",
+        since: When = None,
+        until: When = None,
         limit: int | None = None,
         site: str | None = None,
         **params: Any,
@@ -1106,6 +1107,8 @@ class StackExchange(Client):
         :param nottagged: Leave out questions with any of these tags.
         :param sort: ``relevance``, ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
@@ -1114,7 +1117,7 @@ class StackExchange(Client):
             "title": title,
             "tagged": _vector(tagged),
             "nottagged": _vector(nottagged),
-            **_window(sort, order),
+            **_window(sort, order, since, until),
             **params,
         }
         return self._start(Questions, self._list("similar", limit, site, options), site)

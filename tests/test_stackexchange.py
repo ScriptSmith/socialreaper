@@ -754,12 +754,13 @@ def test_raw_calls_get_the_site_only_where_the_method_takes_one():
 
 
 def test_every_date_range_is_sent_under_the_apis_names():
-    client, transport = offline(*[page() for _ in range(17)])
+    client, transport = offline(*[page() for _ in range(18)])
     for start in (client, client.question(1), client.answer(1), client.user(1)):
         for name, step in inspect.getmembers(type(start), inspect.isfunction):
             if "since" in inspect.signature(step).parameters:
-                getattr(start, name)(since="2026-01-01", until=date(2026, 1, 2)).collect()
-    assert len(transport.requests) == 17
+                given = ("How do I get a key",) if name == "similar" else ()
+                getattr(start, name)(*given, since="2026-01-01", until=date(2026, 1, 2)).collect()
+    assert len(transport.requests) == 18
     for request in transport.requests:
         assert (request.params["fromdate"], request.params["todate"]) == (
             "1767225600",

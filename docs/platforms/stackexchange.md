@@ -93,7 +93,7 @@ for answer in user.answers(sort="votes", limit=10):
 | `questions(ids)`, `question(id)` | questions |
 | `featured()`, `unanswered()`, `no_answers()` | questions |
 | `search(query, tagged=, nottagged=, title=, body=, user=, accepted=, answers=, closed=, views=)` | questions |
-| `similar(title, tagged=, nottagged=)` | questions |
+| `similar(title, tagged=, nottagged=, since=, until=)` | questions |
 | `answers(sort=, ...)`, `answers(ids)`, `answer(id)` | answers |
 | `users(inname=, sort=, ...)`, `users(ids)`, `user(id)` | users |
 | `tags(inname=, sort=, ...)` | tags |

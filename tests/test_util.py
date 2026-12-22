@@ -780,7 +780,8 @@ youtube = YouTube("a-key")
         (twitch.user(id=1).schedule, "since", "2030-01-01", "start_time"),
         (tumblr.post("staff", 1).notes, "until", 1767225600, "before_timestamp"),
         (tumblr.post("staff", 1).notes, "before", 1767225600, "before_timestamp"),
-        (stackexchange.similar, "since", "2030-01-01", "fromdate"),
+        (stackexchange.user(1).tags, "since", "2030-01-01", "fromdate"),
+        (stackexchange.similar, "start_time", "2030-01-01", "since"),
     ],
 )
 def test_another_platforms_word_for_a_date_is_warned_about(step, word, value, meant):
@@ -824,8 +825,8 @@ def test_the_apis_own_words_for_dates_pass_quietly(recwarn):
     twitch.user(id=1).clips(started_at="2030-01-01T00:00:00Z", ended_at="2030-02-01T00:00:00Z")
     youtube.search("python", publishedAfter="2030-01-01T00:00:00+10:00")
     tumblr.blog("staff").posts(before=1767225600, after="1767225600")
-    # Methods that have no arguments for what their endpoint takes.
     stackexchange.similar("python", fromdate=1767225600)
+    # Methods that have no arguments for what their endpoint takes.
     stackexchange.user(1).tags(todate=1767225600)
     facebook.page("1").edge("ratings", since="2030-01-01")
     facebook.page("1").photos(until="yesterday")
