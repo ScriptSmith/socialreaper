@@ -13,12 +13,13 @@ import pytest
 
 from socialreaper import cli
 from socialreaper.files import replacing
-from socialreaper.query import _CheckpointFile
+from socialreaper.query import _CheckpointFile, _LeftOut
 from socialreaper.testing import Cassette
 from socialreaper.tools import write_csv, write_json, write_jsonl
 
 posix = pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions")
 
+NOWHERE = cli._Reached(None, _LeftOut())
 #: Everything that writes a file and replaces the one that was there. A download is in
 #: test_tools.py, with the server that it needs.
 WRITERS: dict[str, Callable[[Path], object]] = {
@@ -27,7 +28,7 @@ WRITERS: dict[str, Callable[[Path], object]] = {
     "jsonl": lambda path: write_jsonl([{"id": 1}], path),
     "cassette": lambda path: Cassette(path).save(),
     "checkpoint file": lambda path: _CheckpointFile(path, 0).save(None, 1),
-    "checkpoint": lambda path: cli._save_checkpoint(path, {}, None, 1),
+    "checkpoint": lambda path: cli._save_checkpoint(path, {}, NOWHERE, 1),
 }
 every_writer = pytest.mark.parametrize("write", list(WRITERS.values()), ids=list(WRITERS))
 

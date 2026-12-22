@@ -304,11 +304,37 @@ usual.
 | `-v`, `-vv` | Log waits and retries, or every request, to standard error. |
 | `-q`, `--quiet` | Say nothing on standard error when all is well. |
 
-When `--skip-errors` has skipped something, the last line on standard error
-says how many errors it skipped. If neither this run nor an earlier one with the
-same checkpoint wrote any items, the run has failed. It leaves the output file
-as it was, and its checkpoint does not move on, so the same command tries what
-was skipped again.
+The last line on standard error says how many items were written to the file, and
+what may be missing from it:
+
+```text
+wrote 1,000 items to repos.jsonl; GitHub has more than it gives
+wrote 412 items to comments.jsonl; skipped 3 items with errors; there may be more past --limit
+```
+
+- "GitHub has more than it gives" means that a list ended at a cap of the platform,
+  such as the first 1,000 results of a search. A line before it names the request.
+  Not every platform says that it has more: see [](resuming.md#why-a-run-stopped).
+- "there may be more past --limit" means that a limit stopped the run or one of its
+  lists. If `--total` stopped it, the line names that instead. It is not there when
+  the API has said that there is nothing more.
+- "skipped 3 items with errors" counts the items whose children are missing or
+  incomplete because of an error. `--skip-errors` skips those, and some steps go past
+  an error that is normal for them without it, such as `comments` on a video that has
+  them turned off. In a run that continues from a checkpoint, the line has the number
+  for all the runs as well.
+
+Without `-o` the line comes only if something was skipped or the platform has more.
+
+The file of `--checkpoint` has the same for all the runs together, as JSON. `ended`
+is `complete`, `limit`, `cap`, `error` or `stopped`, or `null` while a run goes on.
+`skipped` is a number, and `first_skipped` has the step, the id and the error of the
+first 100.
+
+If `--skip-errors` skipped something, and neither this run nor an earlier one with
+the same checkpoint wrote any items, the run has failed. It leaves the output file
+as it was, and its checkpoint does not move on, so the same command tries what was
+skipped again.
 
 `-q` is for cron, which sends a mail for whatever a job prints:
 
@@ -316,13 +342,14 @@ was skipped again.
 0 6 * * * socialreaper twitch top-games --limit 100 -o ~/games.csv -q
 ```
 
-It turns off the lines that ask nothing of you: how many items were written,
-that a run goes on from a checkpoint or had finished before, waits for a rate
-limit, and requests that were sent again. On a terminal it turns off the
-progress line. A run that fails still says why, how many items it wrote and how
-to go on. Skipped errors, paths of `--select` that no item had and parameters of
-`-P` that look misspelt are still named. What you ask for by name shows as well:
-the log with `-v`, and the progress line with `--progress always`.
+It turns off the lines that ask nothing of you: how many items were written, that
+a run goes on from a checkpoint or had finished before, waits for a rate limit,
+and requests that were sent again. On a terminal it turns off the progress line. A
+run that fails still says why, how many items it wrote and how to go on. Skipped
+errors, a platform that has more than it gives, paths of `--select` that no item
+had and parameters of `-P` that look misspelt are still named. What you ask for by
+name shows as well: the log with `-v`, and the progress line with
+`--progress always`.
 
 ## Exit status
 

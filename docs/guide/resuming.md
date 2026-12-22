@@ -291,11 +291,11 @@ for several. `iterator.first_skipped` has the first 100 of them, each with the n
 of the step, the id of the parent and the text of the error. What the query starts
 from has `None` as its id.
 
-The file of `resumable()` holds the same under the names `ended`, `skipped` and
-`first_skipped`. There `ended` is `null` while the query runs, and stays so if the
-process is killed. A run that continues from the file goes on counting from what it
-says, and a cap that an earlier run came to still counts. A query that is given
-a checkpoint with `resume()` starts at zero.
+The files of `resumable()` and `--checkpoint` hold the same under the names
+`ended`, `skipped` and `first_skipped`. There `ended` is `null` while the query
+runs, and stays so if the process is killed. A run that continues from the file
+goes on counting from what it says, and a cap that an earlier run came to still
+counts. A query that is given a checkpoint with `resume()` starts at zero.
 
 ## When a list changes between runs
 

@@ -39,7 +39,8 @@ is final. The old names are gone without aliases.
   `"limit"`, `"cap"`, `"error"` or `"stopped"`, where the end of a loop looked the
   same for each of the first three. `iterator.skipped` counts the parents that were
   skipped, and `iterator.first_skipped` has the ids and errors of the first 100. The
-  file of `.resumable()` holds the same, for all of its runs together.
+  files of `.resumable()` and `--checkpoint` hold the same, for all of their runs
+  together, and the last line of the command says if a limit or a cap ended the run.
 - A search on GitHub, or by relevance on Hacker News, that ends at the platform's cap
   of 1,000 logs a warning with the number of results if there are more. It used to
   end without a word. `Page(items, capped="...")` does the same on a platform of your
@@ -194,9 +195,9 @@ is final. The old names are gone without aliases.
   used to be 1, or 2 for most missing credentials. The
   [guide](https://socialreaper.readthedocs.io/en/latest/guide/cli.html#exit-status)
   lists them all.
-- With `--skip-errors`, the last line says how many errors were skipped. A run
-  that skipped some and wrote nothing exits with 1, where it used to exit with
-  0, and its checkpoint does not count as finished.
+- The last line says how many items were skipped because of an error. A run with
+  `--skip-errors` that skipped some and wrote nothing exits with 1, where it used to
+  exit with 0, and its checkpoint does not count as finished.
 - A step that takes several ids or names takes them as words, as in
   `socialreaper hackernews items 1 2 comments`.
 - A run that fails or is stopped before its first item leaves the output file

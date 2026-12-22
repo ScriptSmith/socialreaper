@@ -31,9 +31,11 @@ from socialreaper import (
     ConfigurationError,
     GitHub,
     Item,
+    NotFoundError,
     Query,
     QuotaExceededError,
     Request,
+    Response,
     Retry,
     SchemaError,
     cli,
@@ -41,7 +43,7 @@ from socialreaper import (
     util,
 )
 from socialreaper.cli import main
-from socialreaper.query import Common, Limited, Paged
+from socialreaper.query import Common, Limited, Page, Paged
 from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
@@ -1397,10 +1399,11 @@ def test_skip_errors(monkeypatch):
     assert status == 1
     assert "no such post" in err
     status, out, err = run(*argv, "--skip-errors")
-    assert (status, err) == (0, "wrote 2 items; skipped 1 error\n")
+    ended = "skipped 1 item with an error; there may be more past --limit\n"
+    assert (status, err) == (0, f"wrote 2 items; {ended}")
     assert [c["id"] for c in lines(out)] == ["p0c0", "p2c0"]
     status, _, err = run(*argv, "--skip-errors", "-o", "c.jsonl")
-    assert (status, err) == (0, "wrote 2 items to c.jsonl; skipped 1 error\n")
+    assert (status, err) == (0, f"wrote 2 items to c.jsonl; {ended}")
     # Nothing was wrong with a run that had nothing to skip.
     monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.posts.clear())
     assert run(*argv, "--skip-errors") == (0, "", "")
@@ -1413,7 +1416,7 @@ def test_skip_errors_covers_what_the_steps_start_from():
     argv = ["toy", "post", "gone", "comments"]
     status, _, err = run(*argv, platforms={"toy": Single})
     assert (status, "no such route" in err) == (1, True)
-    said = "wrote 0 items; skipped 1 error\n"
+    said = "wrote 0 items; skipped 1 item with an error\n"
     assert run(*argv, "--skip-errors", platforms={"toy": Single}) == (1, "", said)
 
 
@@ -1424,11 +1427,11 @@ def test_a_run_that_skipped_everything_has_failed(tmp_path, monkeypatch, name):
 
     argv = ["toy", "posts", "comments", "--skip-errors"]
     monkeypatch.setattr(CliToy, "on_create", all_broken)
-    assert run(*argv) == (1, "", "wrote 0 items; skipped 5 errors\n")
+    assert run(*argv) == (1, "", "wrote 0 items; skipped 5 items with errors\n")
     (tmp_path / name).write_text("old")
     status, _, err = run(*argv, "-o", name)
     assert status == 1
-    assert err == f"no items to write, so {name} is as it was; skipped 5 errors\n"
+    assert err == f"no items to write, so {name} is as it was; skipped 5 items with errors\n"
     assert (tmp_path / name).read_text() == "old"
 
 
@@ -1451,7 +1454,7 @@ def test_a_checkpoint_does_not_get_past_a_run_that_skipped_everything(tmp_path, 
         status, _, err = run(*argv)
         assert status == 1
         assert "state.json is no further; run the same command to try again\n" in err
-        assert "skipped 5 errors" in err
+        assert "skipped 5 items with errors\n" in err
         assert "checkpoint saved" not in err
         assert json.loads(state.read_text())["checkpoint"] is None
 
@@ -1483,8 +1486,181 @@ def test_skipping_the_rest_after_earlier_items_finishes_the_collection(tmp_path,
     )
     status, _, err = run(*argv, "--skip-errors")
     assert status == 0, err
-    assert err.endswith("wrote 0 more items to c.jsonl, 3 in all; skipped 4 errors\n")
+    assert err.endswith("wrote 0 more items to c.jsonl, 3 in all; skipped 4 items with errors\n")
     assert json.loads((tmp_path / "state.json").read_text())["checkpoint"] == {"done": True}
+
+
+class Capped(CliToy):
+    """Toy API client that gives four posts and says that there are more, or so many comments."""
+
+    def _page(self, response: Response) -> Page[Item]:
+        page = super()._page(response)
+        if page.next is None or page.next.params["cursor"] != "4":
+            return page
+        return Page(page.items, capped="a list ends at 4 items, and there are more")
+
+
+@pytest.mark.parametrize(
+    ("words", "ended", "last"),
+    [
+        ((), "complete", "wrote 5 items to p.jsonl"),
+        (("--limit", "3"), "limit", "wrote 3 items to p.jsonl; there may be more past --limit"),
+        (("--total=3",), "limit", "wrote 3 items to p.jsonl; there may be more past --total 3"),
+        (("--total=5",), "complete", "wrote 5 items to p.jsonl"),
+        # The limit of the step is reached first.
+        (("--limit", "2", "--total", "9"), "limit", None),
+        (("--limit", "0"), "limit", "wrote 0 items to p.jsonl; there may be more past --limit"),
+        (("comments", "--limit=1"), "limit", None),
+        (("comments", "--limit=3"), "complete", "wrote 15 items to p.jsonl"),
+    ],
+)
+def test_the_last_line_and_the_checkpoint_say_why_a_run_ended(tmp_path, words, ended, last):
+    argv = ["toy", "posts", *words, "-o", "p.jsonl"]
+    status, _, err = run(*argv, "--checkpoint", "state.json")
+    assert status == 0
+    assert json.loads((tmp_path / "state.json").read_text())["ended"] == ended
+    assert err == f"{last}\n" if last else err.endswith("; there may be more past --limit\n")
+    # It is no reason to print something where nothing else is.
+    assert run(*argv[:-2])[2] == ""
+    assert run(*argv, "-q")[2] == ""
+
+
+def test_a_platforms_cap_is_in_the_last_line_also_when_quiet(tmp_path, caplog):
+    argv = ["toy", "posts", "--checkpoint", "state.json"]
+    platforms: Any = {"toy": Capped}
+    for words, to in (((), ""), (("-q", "-o", "p.jsonl"), " to p.jsonl")):
+        caplog.clear()
+        status, _, err = run(*argv, *words, platforms=platforms)
+        assert (status, err) == (0, f"wrote 4 items{to}; Toy has more than it gives\n")
+        assert "a list ends at 4 items" in caplog.text
+        saved = json.loads((tmp_path / "state.json").read_text())
+        assert (saved["ended"], saved["capped"]) == ("cap", True)
+        (tmp_path / "state.json").unlink()
+    # The cap of a list that an earlier run went past still counts in the end.
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    status, _, err = run(*argv, "--total", "3", platforms=platforms)
+    assert err == "wrote 3 items to c.jsonl; there may be more past --total 3\n"
+    err = run(*argv, platforms=platforms)[2]
+    assert err.endswith("9 more items to c.jsonl, 12 in all; Toy has more than it gives\n")
+
+
+@pytest.mark.parametrize(
+    ("how", "ended"), [("error", "error"), ("interrupt", "stopped"), ("terminate", "stopped")]
+)
+def test_the_checkpoint_says_what_stopped_a_run(tmp_path, monkeypatch, how, ended):
+    monkeypatch.setattr(CliToy, "on_create", stop_on_request(3, how))
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    assert run(*argv)[0] != 0
+    assert json.loads((tmp_path / "state.json").read_text())["ended"] == ended
+    monkeypatch.setattr(CliToy, "on_create", None)
+    assert run(*argv)[0] == 0
+    assert json.loads((tmp_path / "state.json").read_text())["ended"] == "complete"
+
+
+def test_the_checkpoint_does_not_say_why_a_run_ended_before_it_has(tmp_path, monkeypatch):
+    seen = []
+
+    def on_create(client: CliToy) -> None:
+        def handle(request: Request) -> Any:
+            state = tmp_path / "state.json"
+            seen.append(json.loads(state.read_text())["ended"] if state.exists() else "no file")
+            return client.server(request)
+
+        client._transport._handler = handle
+
+    monkeypatch.setattr(CliToy, "on_create", on_create)
+    run("toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json")
+    assert seen == ["no file", None, None]
+
+
+def test_a_reader_that_stops_early_stops_the_run(tmp_path):
+    argv = ["toy", "posts", "--limit", "1", "--checkpoint", "state.json"]
+    streams = {"stdout": ClosedPipe(0), "stderr": io.StringIO()}
+    assert main(argv, platforms={"toy": CliToy}, **streams) == 141
+    assert json.loads((tmp_path / "state.json").read_text())["ended"] == "stopped"
+
+
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+def test_the_checkpoint_names_what_was_skipped_once(tmp_path, monkeypatch, name):
+    """Stops the command at each request, and goes on."""
+
+    def broken(stop: int | None) -> Callable[[CliToy], None]:
+        def on_create(client: CliToy) -> None:
+            client.server.broken.update(["p1", "p3"])
+            if stop:
+                fail_on_request(stop)(client)
+
+        return on_create
+
+    argv = ["toy", "posts", "comments", "--skip-errors", "-o", name, "--checkpoint", "state.json"]
+    state = tmp_path / "state.json"
+    names = {}
+    for post in ("p1", "p3"):
+        error = f"toy: no such post (HTTP 404) [GET posts/{post}/comments]"
+        names[post] = {"step": "comments", "parent": post, "error": error}
+    said = set()
+    for stop in range(1, 13):
+        for file in (state, tmp_path / name):
+            file.unlink(missing_ok=True)
+        monkeypatch.setattr(CliToy, "on_create", broken(stop))
+        assert run(*argv)[0] == (3 if stop < 12 else 0)
+        saved = json.loads(state.read_text())
+        assert saved["skipped"] == len(saved["first_skipped"])
+        earlier = saved["skipped"]
+        monkeypatch.setattr(CliToy, "on_create", broken(None))
+        status, _, err = run(*argv)
+        assert status == 0
+        saved = json.loads(state.read_text())
+        assert (saved["ended"], saved["skipped"]) == ("complete", 2), stop
+        assert saved["first_skipped"] == list(names.values()), stop
+        if stop < 12:
+            said.add((earlier, err.partition("skipped ")[2]))
+    assert said == {
+        (0, "2 items with errors\n"),
+        (1, "1 more item with an error, 2 in all\n"),
+        (2, "0 more items with errors, 2 in all\n"),
+    }
+
+
+def test_a_checkpoint_without_what_was_skipped_still_loads(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "comments", "--skip-errors", "-o", "c.jsonl", "--checkpoint", "s.json"]
+    assert run(*argv, "--total", "4")[0] == 0
+    state = tmp_path / "s.json"
+    saved = json.loads(state.read_text())
+    for field in ("ended", "capped", "skipped", "first_skipped"):
+        del saved[field]
+    state.write_text(json.dumps(saved))
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p4"))
+    err = run(*argv)[2]
+    assert err.endswith("8 more items to c.jsonl, 12 in all; skipped 1 item with an error\n")
+
+
+def test_a_run_that_skipped_everything_leaves_the_count_of_its_checkpoint(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "comments", "--skip-errors", "--checkpoint", "state.json"]
+    broken = [f"p{number}" for number in range(5)]
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.update(broken))
+    for _ in range(2):
+        assert run(*argv)[2].endswith("wrote 0 items; skipped 5 items with errors\n")
+        saved = json.loads((tmp_path / "state.json").read_text())
+        assert (saved["ended"], saved["skipped"], saved["first_skipped"]) == ("error", 0, [])
+
+
+def test_a_step_that_skips_an_error_by_itself_counts_it(monkeypatch):
+    class Lenient(CliToy):
+        def posts(self, *, limit: int | None = None) -> Posts:
+            """Posts, whose comments can be turned off."""
+            query = super().posts(limit=limit)
+            query._skip = (NotFoundError,)
+            return query
+
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p1"))
+    status, _, err = run("toy", "posts", "comments", platforms={"toy": Lenient})
+    assert (status, err) == (0, "wrote 12 items; skipped 1 item with an error\n")
+    # With nothing to write it has still finished, as no --skip-errors was needed.
+    broken = [f"p{number}" for number in range(5)]
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.update(broken))
+    status, _, err = run("toy", "posts", "comments", platforms={"toy": Lenient})
+    assert (status, err) == (0, "wrote 0 items; skipped 5 items with errors\n")
 
 
 def answers_with(answer: Any) -> Callable[[CliToy], None]:
@@ -2181,7 +2357,7 @@ def test_quiet_still_says_what_is_odd_about_the_result(monkeypatch):
     argv = ("toy", "posts", "comments", "-q", "-o", "c.jsonl")
     monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p1"))
     _, _, err = run(*argv, "--skip-errors")
-    assert err == "wrote 12 items to c.jsonl; skipped 1 error\n"
+    assert err == "wrote 12 items to c.jsonl; skipped 1 item with an error\n"
     # A run that fails says all that it says without -q.
     failed = run(*argv)
     assert failed[0] == 1
@@ -2809,7 +2985,7 @@ def test_progress_shows_when_the_items_go_elsewhere(tmp_path, monkeypatch):
     assert "✓ Toy → c.jsonl" in shown
     assert "7/7" in shown
     assert re.search(r"\d+ requests", shown)
-    assert shown.rstrip().endswith("wrote 7 items to c.jsonl")
+    assert shown.rstrip().endswith("wrote 7 items to c.jsonl; there may be more past --total 7")
 
 
 def test_progress_stays_out_of_the_way(monkeypatch):
@@ -4001,7 +4177,11 @@ def test_a_named_pipe_takes_every_format(tmp_path, fmt):
     reader.start()
     status, _, err = run("toy", "posts", "--total=2", "-f", fmt, "-o", "pipe")
     reader.join(timeout=10)
-    assert (status, err, read) == (0, "wrote 2 items to pipe\n", [FORMATTED[fmt]])
+    assert (status, err, read) == (
+        0,
+        "wrote 2 items to pipe; there may be more past --total 2\n",
+        [FORMATTED[fmt]],
+    )
     assert path.is_fifo()
 
 

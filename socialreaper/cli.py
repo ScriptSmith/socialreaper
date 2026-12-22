@@ -50,6 +50,7 @@ from typing import (
     Any,
     ForwardRef,
     Literal,
+    NamedTuple,
     Optional,
     Union,
     cast,
@@ -73,6 +74,7 @@ from .exceptions import (
 )
 from .files import check_writable, replacing
 from .query import (
+    Ended,
     Limited,
     Query,
     State,
@@ -80,6 +82,7 @@ from .query import (
     _changed_notice,
     _fingerprint,
     _is_done,
+    _LeftOut,
     _traces,
 )
 from .redact import BY_NAME, CREDENTIAL_NAMES, hide_url
@@ -2153,19 +2156,35 @@ def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | N
     return saved
 
 
+class _Reached(NamedTuple):
+    """A place that a run has got to, and what the runs up to there have left out."""
+
+    checkpoint: State | None
+    left_out: _LeftOut
+
+
 def _save_checkpoint(
     path: Path,
     about: Mapping[str, Any],
-    checkpoint: State | None,
+    reached: _Reached,
     count: int,
+    ended: Ended | None = None,
     finished: Sequence[int | None] | None = None,
 ) -> None:
     """Save a checkpoint in ``path``.
 
+    :param ended: Why the run stopped, or ``None`` while it goes on.
     :param finished: The limits of the steps, if nothing but them stopped the
         run. The same limits then have nothing more to give.
     """
-    data = {**about, "items": count, "finished": finished, "checkpoint": checkpoint}
+    data = {
+        **about,
+        "items": count,
+        "ended": ended,
+        **reached.left_out.saved(),
+        "finished": finished,
+        "checkpoint": reached.checkpoint,
+    }
     with _naming(path), replacing(path, encoding="utf-8") as file:
         file.write(json.dumps(data))
 
@@ -2179,27 +2198,25 @@ class _Pending:
     is killed while it writes them. Without it, each item is written at once.
     """
 
-    def __init__(
-        self, writer: Any, checkpoint: State | None, *, hold: bool, output: str | None
-    ) -> None:
+    def __init__(self, writer: Any, start: _Reached, *, hold: bool, output: str | None) -> None:
         self.writer = writer
         self._output = output
         #: Where to continue after the last item written, or further on if no item came since.
-        self.written = checkpoint
+        self.written = start
         self._hold = hold
-        self._items: deque[tuple[Any, State | None]] = deque()
+        self._items: deque[tuple[Any, _Reached]] = deque()
         self._broken = False
         #: How many items the query has delivered.
         self.count = 0
 
-    def add(self, item: Any, after: State | None) -> None:
+    def add(self, item: Any, after: _Reached) -> None:
         self.count += 1
         self._items.append((item, after))
         if not self._hold:
             self.flush()
 
-    def catch_up(self, checkpoint: State | None) -> bool:
-        """Write the items held and go on to ``checkpoint``. Says whether that is further.
+    def catch_up(self, reached: _Reached) -> bool:
+        """Write the items held and go on to ``reached``. Says whether that is further.
 
         For when the query is about to send a request: it has then given
         every item from before the place it has got to.
@@ -2207,8 +2224,8 @@ class _Pending:
         before = self.written
         self.flush()
         if not self._broken:
-            self.written = checkpoint
-        return self.written is not before
+            self.written = reached
+        return self.written.checkpoint is not before.checkpoint
 
     def flush(self) -> None:
         """Write the items held."""
@@ -2397,6 +2414,7 @@ def _run(
     saved = _load_checkpoint(checkpoint_path, about) if checkpoint_path else None
     resumed = saved["checkpoint"] if saved else None
     before = int(saved.get("items") or 0) if saved else 0
+    earlier = _LeftOut.read(saved) if saved and resumed is not None else _LeftOut()
     if checkpoint_path and saved:
         changed = _changed(saved.get("hidden"), about["hidden"])
         if changed:
@@ -2435,13 +2453,19 @@ def _run(
     # CsvWriter has its own rule for nested values, which keeps a list in one cell.
     flat = settings.flatten and not isinstance(writer, CsvWriter)
     iterator = iter(query)
+    iterator._left_out = iterator._noted = earlier
+
+    def reached() -> _Reached:
+        return _Reached(iterator.checkpoint, iterator._left_out)
+
+    start = reached()
     # CSV rows reach the file only when the writer closes, so saving a checkpoint
     # before then could get ahead of the file.
     save_as_we_go = checkpoint_path is not None and not isinstance(writer, CsvWriter)
-    pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go, output=settings.output)
+    pending = _Pending(writer, start, hold=save_as_we_go, output=settings.output)
 
     def write_out() -> None:
-        if pending.catch_up(iterator.checkpoint) and checkpoint_path is not None and save_as_we_go:
+        if pending.catch_up(reached()) and checkpoint_path is not None and save_as_we_go:
             _save_checkpoint(checkpoint_path, about, pending.written, before + writer.count)
 
     if checkpoint_path is not None:
@@ -2464,8 +2488,7 @@ def _run(
         try:
             for item in iterator:
                 pending.add(
-                    flatten(item) if flat and isinstance(item, Mapping) else item,
-                    iterator.checkpoint,
+                    flatten(item) if flat and isinstance(item, Mapping) else item, reached()
                 )
                 if display is not None:
                     display.advance()
@@ -2512,14 +2535,19 @@ def _run(
         raise
     written = pending.written
     ended = finished and stopped is None
+    why = iterator.ended
     if ended:
-        written = iterator.checkpoint
+        written = reached()
     if all_skipped:
         # The next run tries what this one skipped again, as after any failure.
-        written = resumed
+        written, why = start, "error"
+    if why is None or isinstance(stopped, BrokenPipeError):
+        # Something other than the query stopped the run.
+        why = "stopped"
     if checkpoint_path:
-        by_steps = limits if ended and not _reaches(written, total) else None
-        _save_checkpoint(checkpoint_path, about, written, before + writer.count, by_steps)
+        by_steps = limits if ended and not _reaches(written.checkpoint, total) else None
+        count = before + writer.count
+        _save_checkpoint(checkpoint_path, about, written, count, why, by_steps)
     untouched = ""
     if kept and settings.output and not before:
         state = "is as it was" if Path(settings.output).exists() else "was not created"
@@ -2543,9 +2571,19 @@ def _run(
         if settings.output:
             last += f" to {settings.output}"
             last += f", {before + writer.count:,} in all" if before else ""
-    if skipped:
-        last += f"; skipped {_plural(skipped, 'error', 'errors')}"
-    if skipped or (settings.output and status):
+    # Some steps go past an error that is normal for them without --skip-errors.
+    passed_over = iterator.skipped - earlier.skipped
+    if iterator.skipped:
+        more = "more " if earlier.skipped else ""
+        words = (f"{more}item with an error", f"{more}items with errors")
+        last += f"; skipped {_plural(passed_over, *words)}"
+        last += f", {iterator.skipped:,} in all" if earlier.skipped else ""
+    if why == "cap":
+        last += f"; {client.title or client.name} has more than it gives"
+    elif why == "limit":
+        by_total = _reaches(iterator.checkpoint, total)
+        last += f"; there may be more past {f'{total_option} {total:,}' if by_total else '--limit'}"
+    if passed_over or why == "cap" or (settings.output and status):
         stderr.write(f"{last}\n")
     elif settings.output:
         tell(last)
