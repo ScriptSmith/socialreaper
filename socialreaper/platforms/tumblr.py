@@ -17,7 +17,6 @@ dashboard need a user's OAuth token and are not covered here.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import parse_qsl, urlsplit
 
@@ -42,11 +41,10 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, Order, compact, listify, rfc3339, segment
+from ..util import UNIX_TIME, Order, When, compact, epoch, listify, segment
 
 __all__ = ["Tumblr"]
 
-When = datetime | date | int | float | str | None
 Many = str | Iterable[str] | None
 TextFormat = Literal["text", "raw"]
 
@@ -133,7 +131,7 @@ class Blogs(_Query):
         client = self._client
         options = {
             **_post_options(npf, notes_info, reblog_info, filter),
-            **compact({"before": _epoch(until), "after": _epoch(since), "sort": order}),
+            **compact({"before": epoch(until), "after": epoch(since), "sort": order}),
             **_indexed("tag", tag),
             **params,
         }
@@ -169,7 +167,7 @@ class Blogs(_Query):
         client = self._client
         options = {
             **_post_options(npf),
-            **compact({"before": _epoch(until), "after": _epoch(since)}),
+            **compact({"before": epoch(until), "after": epoch(since)}),
             **params,
         }
         return self._each(
@@ -348,24 +346,6 @@ def _blog_name(blog: str) -> str:
     if text in ("", ".", ".."):
         raise ConfigurationError(f"{blog!r} does not name a blog")
     return text
-
-
-def _epoch(value: When) -> int | str | None:
-    """A time as Tumblr wants it, in Unix seconds. Naive times are taken as UTC."""
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return int(value)
-    text = rfc3339(value) or ""
-    if text.isdigit():
-        return int(text)
-    try:
-        moment = datetime.fromisoformat(text)
-    except ValueError:
-        return text
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return int(moment.timestamp())
 
 
 def _indexed(name: str, values: Any) -> dict[str, Any]:
@@ -654,7 +634,7 @@ class Tumblr(Client):
         """
         options = {
             "tag": tag,
-            "before": _epoch(until),
+            "before": epoch(until),
             "limit": self._page_size(limit, PAGE),
             **_post_options(npf, filter=filter),
             **params,

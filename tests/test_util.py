@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import math
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
 
@@ -32,6 +33,7 @@ from socialreaper.util import (
     check_extra_keywords,
     chunks,
     compact,
+    epoch,
     link_header,
     listify,
     rfc3339,
@@ -47,12 +49,136 @@ def test_rfc3339():
     assert rfc3339(None) is None
     assert rfc3339("2026-11-01") == "2026-11-01T00:00:00Z"
     assert rfc3339("2026-11-01T10:00:00+10:00") == "2026-11-01T10:00:00+10:00"
+    assert rfc3339("2026-11-01T10:00:00.250Z") == "2026-11-01T10:00:00.250Z"
     assert rfc3339("last week") == "last week"
     assert rfc3339(date(2026, 11, 1)) == "2026-11-01T00:00:00Z"
     assert rfc3339(datetime(2026, 11, 1, 12, 30, 5, 999)) == "2026-11-01T12:30:05Z"
     assert rfc3339(datetime(2026, 11, 1, 12, tzinfo=UTC)) == "2026-11-01T12:00:00Z"
     brisbane = timezone(timedelta(hours=10))
     assert rfc3339(datetime(2026, 11, 1, 12, tzinfo=brisbane)) == "2026-11-01T02:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("value", "seconds"),
+    [
+        (date(2026, 1, 1), 1767225600),
+        (datetime(2026, 1, 1, 0, 0, 0, 999_999), 1767225600),
+        (datetime(2026, 1, 1, 10, tzinfo=timezone(timedelta(hours=10))), 1767225600),
+        (1767225600, 1767225600),
+        (1767225600.9, 1767225600),
+        (0, 0),
+        (-0.5, -1),
+        ("1767225600", 1767225600),
+        ("1767225600.9", 1767225600),
+        ("-86400", -86400),
+        # Eight digits are a date, but not as a number.
+        ("20260101", 1767225600),
+        (20260101, 20260101),
+        ("2026-01-01", 1767225600),
+        (" 2026-01-01 ", 1767225600),
+        ("2026-01-01T00:00", 1767225600),
+        ("2026-01-01 10:00:00+10:00", 1767225600),
+        ("20260101T000000Z", 1767225600),
+    ],
+)
+def test_a_time_can_be_given_in_many_ways(value, seconds):
+    assert epoch(value) == seconds
+    text = datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert rfc3339(value) == text
+
+
+@pytest.mark.parametrize("words", ["", "yesterday", "-3 days", "2026-01", "2026_01_01"])
+def test_words_that_are_no_time_go_through_unchanged(words):
+    assert epoch(words) == words
+    assert rfc3339(words) == words
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        ("20261399", "there is no such date as '20261399'"),
+        ("2026-02-30", "there is no such date as '2026-02-30'"),
+        ("2026", "'2026' is not a time; for that year, give 2026-01-01"),
+        (True, "True is not a time"),
+        ({"year": 2026}, "{'year': 2026} is not a time"),
+        (math.nan, "nan is not a time"),
+        (-math.inf, "-inf is not a time"),
+        ("NaN", "'NaN' is not a time"),
+        (1767225600000, "1767225600000 is not a time: a number is in seconds since 1970"),
+        ("1767225600000", "'1767225600000' is not a time: a number is in seconds"),
+        (10**400, "is not a time: a number is in seconds"),
+        (datetime.max.replace(tzinfo=timezone(timedelta(hours=-1))), "is not a time"),
+    ],
+)
+def test_what_cannot_be_a_time_is_refused(value, message):
+    for convert in (epoch, rfc3339):
+        with pytest.raises(ConfigurationError, match=re.escape(message)):
+            convert(value)
+
+
+RANGES = {
+    "bluesky": lambda ends, **kw: Bluesky(**kw).search("a", **ends),
+    "facebook": lambda ends, **kw: Facebook("t", **kw).page("1").posts(**ends),
+    "github": lambda ends, **kw: GitHub(**kw).repo("a/b").commits(**ends),
+    "hackernews": lambda ends, **kw: HackerNews(**kw).search("a", **ends),
+    "stackexchange": lambda ends, **kw: StackExchange(**kw).questions(**ends),
+    "threads": lambda ends, **kw: Threads("t", **kw).me().posts(**ends),
+    "tumblr": lambda ends, **kw: Tumblr("t", **kw).blog("a").posts(**ends),
+    "twitch": lambda ends, **kw: Twitch("i", "s", **kw).user(id="1").clips(**ends),
+    "x": lambda ends, **kw: X("t", **kw).search("a", limit=10, **ends),
+    "youtube": lambda ends, **kw: YouTube("t", **kw).search("a", **ends),
+}
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        {"since": 1767225600, "until": 1767312000},
+        {"since": 1767225600.9, "until": 1767312000.9},
+        {"since": "1767225600.9", "until": "1767312000"},
+        {"since": "20260101", "until": "20260102"},
+    ],
+)
+@pytest.mark.parametrize("name", RANGES)
+def test_every_platform_takes_times_as_numbers(name, ends):
+    def answer(request):
+        if request.url.endswith("/token"):
+            return json_response({"access_token": "a", "expires_in": 3600})
+        return json_response({key: [] for key in ("data", "hits", "items", "posts")})
+
+    transport = MockTransport(answer)
+    RANGES[name](ends, transport=transport).collect()
+    sent = " ".join(str(value) for value in transport.requests[-1].params.values())
+    seconds = "1767225600" in sent and "1767312000" in sent
+    assert seconds or ("2026-01-01T00:00:00Z" in sent and "2026-01-02T00:00:00Z" in sent)
+
+
+@pytest.mark.parametrize("name", RANGES)
+def test_every_platform_refuses_a_date_that_does_not_exist(name):
+    transport = MockTransport([])
+    with pytest.raises(ConfigurationError, match="no such date as '20261399'"):
+        RANGES[name]({"since": "20261399"}, transport=transport)
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize("name", ["facebook", "threads"])
+@pytest.mark.parametrize("text", ["2026-01-31", "yesterday", "2026-01-31T10:00:00+1000"])
+def test_the_graph_apis_read_dates_and_words_themselves(name, text):
+    transport = MockTransport([json_response({"data": []})])
+    RANGES[name]({"since": text}, transport=transport).collect()
+    assert transport.requests[0].params["since"] == text
+
+
+def test_a_query_with_a_number_for_a_date_can_be_resumed(tmp_path):
+    def run(since):
+        pages = [{"items": [{"question_id": n}], "has_more": n < 2} for n in (1, 2)]
+        client = StackExchange(transport=MockTransport([json_response(page) for page in pages]))
+        return client.questions(since=since).resumable(tmp_path / "progress.json")
+
+    assert len(run(1767225600.5).limit(1).collect()) == 1
+    assert run(1767225600.5).continuing
+    with pytest.raises(ConfigurationError, match="different query"):
+        run(1767225600.75).collect()
 
 
 def test_an_id_or_name_is_one_segment_of_a_path():
@@ -331,6 +457,9 @@ def test_the_apis_own_words_for_dates_pass_quietly(recwarn):
         (stackexchange.user(1).questions, "fromdate", NEW_YEAR),
         (stackexchange.user(1).questions, "fromdate", "2026-01-01"),
         (tumblr.blog("staff").likes, "after", date(2026, 1, 1)),
+        # As the argument it is a date, and to the API it is a time in 1970.
+        (stackexchange.user(1).questions, "fromdate", "20260101"),
+        (tumblr.blog("staff").likes, "after", "20260101"),
         (twitch.game(id=1).clips, "started_at", NEW_YEAR),
         (twitch.game(id=1).clips, "started_at", "2026-01-01"),
         (youtube.channel("UC1").search, "publishedAfter", NEW_YEAR),

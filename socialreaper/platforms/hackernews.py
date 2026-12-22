@@ -20,7 +20,6 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
 from urllib.parse import urlsplit
 
@@ -41,14 +40,13 @@ from ..query import (
     Query,
     _fits,
 )
-from ..util import listify, segment, unique
+from ..util import When, epoch, listify, segment, unique
 
 if TYPE_CHECKING:
     from ..query import Flow, State
 
 __all__ = ["HackerNews"]
 
-When = datetime | date | int | float | str | None
 Ids = int | str | Iterable[int | str]
 
 #: The search API.
@@ -258,27 +256,12 @@ def _number(value: Any) -> int:
         return 0
 
 
-def _epoch(value: When) -> int | None:
+def _seconds(value: When) -> int | None:
     """A time as the search API filters on it: whole seconds since 1970."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
+    found = epoch(value)
+    if isinstance(found, str):
         raise ConfigurationError(f"{value!r} is not a time")
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str):
-        text = value.strip()
-        if text.lstrip("-").isdigit():
-            return int(text)
-        try:
-            value = datetime.fromisoformat(text)
-        except ValueError as exc:
-            raise ConfigurationError(f"{text!r} is not a time") from exc
-    elif not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
+    return found
 
 
 def _conditions(value: Any) -> list[str]:
@@ -610,8 +593,8 @@ class HackerNews(Client):
             labels.append(f"story_{story}")
         conditions = _conditions(numeric_filters)
         for name, operator, value in (
-            ("created_at_i", ">=", _epoch(since)),
-            ("created_at_i", "<", _epoch(until)),
+            ("created_at_i", ">=", _seconds(since)),
+            ("created_at_i", "<", _seconds(until)),
             ("points", ">=", min_points),
             ("num_comments", ">=", min_comments),
         ):

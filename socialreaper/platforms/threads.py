@@ -25,7 +25,6 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping
-from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import urlsplit
 
@@ -47,12 +46,11 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import Order, compact, listify
-from ._graph import without_tokens
+from ..util import Order, When, compact, listify
+from ._graph import graph_time, without_tokens
 
 __all__ = ["Threads"]
 
-When = datetime | date | str | int | None
 Fields = str | Iterable[str] | None
 
 #: Most items the API returns in one page.
@@ -241,8 +239,8 @@ class Users(_Query):
         options = compact(
             {
                 "metric": _fields(metrics, USER_METRICS),
-                "since": _when(since),
-                "until": _when(until),
+                "since": graph_time(since),
+                "until": graph_time(until),
                 "breakdown": breakdown,
             }
         )
@@ -265,7 +263,7 @@ class Users(_Query):
         params: dict[str, Any],
     ) -> Posts:
         client = self._client
-        options = {"since": _when(since), "until": _when(until), **params}
+        options = {"since": graph_time(since), "until": graph_time(until), **params}
         return self._each(
             lambda user: client._list(f"{self._key(user)}/{edge}", limit, fields, default, options),
             Posts,
@@ -370,7 +368,7 @@ class Profiles(_Query):
         Takes the same parameters as :meth:`Users.posts`.
         """
         client = self._client
-        options = {"since": _when(since), "until": _when(until), **params}
+        options = {"since": graph_time(since), "until": graph_time(until), **params}
         return self._each(
             lambda profile: client._list(
                 "profile_posts",
@@ -385,17 +383,6 @@ class Profiles(_Query):
 
 def _fields(value: Fields, default: tuple[str, ...]) -> str:
     return ",".join(listify(value) or default)
-
-
-def _when(value: When) -> str | int | None:
-    """A time as the API takes it: Unix seconds. Strings and numbers pass through."""
-    if value is None or isinstance(value, (str, int)):
-        return value
-    if not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
 
 
 def _regain(response: Response) -> float | None:
@@ -643,8 +630,8 @@ class Threads(Client):
             "search_mode": mode.upper(),
             "media_type": media_type.upper() if media_type else None,
             "author_username": author.lstrip("@") if author else None,
-            "since": _when(since),
-            "until": _when(until),
+            "since": graph_time(since),
+            "until": graph_time(until),
         }
         node = self._list(
             "keyword_search", limit, fields, POST_OR_REPLY_FIELDS, {**filters, **params}

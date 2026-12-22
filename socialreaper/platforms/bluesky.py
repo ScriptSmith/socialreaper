@@ -23,7 +23,6 @@ import json
 import re
 from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime
 from typing import Any, ClassVar, Literal, TypeVar, Unpack, cast
 from urllib.parse import unquote, urlsplit
 
@@ -61,11 +60,10 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..transport import TransportError
-from ..util import chunks, compact, listify, rfc3339, unique
+from ..util import When, chunks, compact, listify, rfc3339, unique
 
 __all__ = ["Bluesky"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str]
 Q = TypeVar("Q", bound=Query[Any])
 

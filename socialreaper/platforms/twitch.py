@@ -18,7 +18,6 @@ not covered here.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from datetime import date, datetime
 from typing import Any, ClassVar, Literal, Unpack
 
 from ..auth import Auth, ClientCredentialsAuth, clean_credential
@@ -34,11 +33,10 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Lookup, Nested, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, compact, listify, rfc3339, unique
+from ..util import ISO_TIME, When, compact, listify, rfc3339, unique
 
 __all__ = ["Twitch"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
 VideoType = Literal["all", "archive", "highlight", "upload"]
 VideoSort = Literal["time", "trending", "views"]

@@ -5,10 +5,23 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import unquote_plus
 
-__all__ = ["SECRETS", "without_tokens"]
+from ..util import When, _number, epoch
+
+__all__ = ["SECRETS", "graph_time", "without_tokens"]
 
 #: Parameters of a link that carry the caller's credentials.
 SECRETS = frozenset({"access_token", "appsecret_proof"})
+
+
+def graph_time(value: When) -> int | str | None:
+    """A time as the Graph APIs take it: Unix seconds.
+
+    They read dates such as ``2026-01-31`` and words such as ``yesterday``
+    themselves, so a string that is not a number goes through unchanged.
+    """
+    if isinstance(value, str) and _number(value) is None:
+        return value
+    return epoch(value)
 
 
 def without_tokens(value: Any) -> Any:

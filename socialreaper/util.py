@@ -5,12 +5,13 @@ from __future__ import annotations
 import difflib
 import functools
 import inspect
+import math
 import re
 import sys
 import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from types import FunctionType
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
@@ -25,9 +26,11 @@ __all__ = [
     "ISO_TIME",
     "UNIX_TIME",
     "Order",
+    "When",
     "check_extra_keywords",
     "chunks",
     "compact",
+    "epoch",
     "get",
     "link_header",
     "listify",
@@ -44,33 +47,104 @@ F = TypeVar("F", bound=Callable[..., Any])
 #: The direction of a sorted list, on every platform.
 Order = Literal["asc", "desc"]
 
+#: What a date argument takes, on every platform. See :func:`rfc3339`.
+When = datetime | date | int | float | str | None
+
 #: Patterns for ``Client._date_params``: seconds since 1970, and what :func:`rfc3339` gives.
-UNIX_TIME = r"-?\d+"
+#: Eight digits are a date, which an API would read as a time in 1970.
+UNIX_TIME = r"(?!\d{8}$)-?\d+"
 ISO_TIME = r"\d{4}-\d{2}-\d{2}[Tt]\S+"
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_EIGHT_DIGITS = re.compile(r"\d{8}", re.ASCII)
+_YEAR = re.compile(r"\d{4}", re.ASCII)
+_TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", re.IGNORECASE
+)
 _LINK = re.compile(r"<([^>]*)>((?:\s*;\s*[^,;]+)*)")
 _REL = re.compile(r'rel\s*=\s*"?([^";,]+)"?')
 
 
-def rfc3339(value: datetime | date | str | None) -> str | None:
-    """A timestamp as APIs want it: ``2026-01-31T00:00:00Z``.
+def rfc3339(value: When) -> str | None:
+    """A time as many APIs want it: ``2026-01-31T00:00:00Z``.
 
-    Accepts a ``datetime`` (naive ones are taken as UTC), a ``date`` or a
-    ``YYYY-MM-DD`` string (its midnight, UTC), or any other string, which is
-    passed through unchanged.
+    Accepts a ``datetime`` (naive ones are taken as UTC), a ``date`` (its
+    midnight, UTC), seconds since 1970, or a string with any of these:
+    ``2026-01-31``, ``20260131``, ``2026-01-31T09:30`` or ``1769817600``. Any
+    other string goes through unchanged, and so does one that is a whole
+    timestamp already.
+
+    The time is cut to the second, whichever end of a range it is. Two ranges
+    then still meet where one's end is the other's start.
+
+    :raises ConfigurationError: For a date that does not exist, a year alone, a
+        number that is no time, such as one in milliseconds, or a value of
+        another type.
     """
     if value is None:
         return None
-    if isinstance(value, str):
-        # A bare date is a common thing to type and no API accepts it as a timestamp.
-        return f"{value}T00:00:00Z" if _DATE.fullmatch(value) else value
-    if not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    text = value.astimezone(UTC).isoformat(timespec="seconds")
-    return text.replace("+00:00", "Z")
+    if isinstance(value, str) and _TIMESTAMP.fullmatch(value):
+        return value
+    moment = _moment(value)
+    return str(value) if moment is None else moment.isoformat().replace("+00:00", "Z")
+
+
+def epoch(value: When) -> int | str | None:
+    """A time as other APIs want it: whole seconds since 1970.
+
+    Takes what :func:`rfc3339` takes. A string that is no time goes through unchanged.
+    """
+    if value is None:
+        return None
+    moment = _moment(value)
+    return str(value) if moment is None else int(moment.timestamp())
+
+
+def _moment(value: datetime | date | float | str) -> datetime | None:
+    """``value`` as a time in UTC, cut to the second, or ``None`` for a string that is no time."""
+    found: datetime | date | float | None
+    if not isinstance(value, str):
+        found = value
+    elif _YEAR.fullmatch(value.strip()):
+        raise ConfigurationError(
+            f"{value!r} is not a time; for that year, give {value.strip()}-01-01"
+        )
+    elif _EIGHT_DIGITS.fullmatch(value.strip()) or _DATE.fullmatch(value.strip()):
+        try:
+            found = date.fromisoformat(value.strip())
+        except ValueError:
+            raise ConfigurationError(f"there is no such date as {value!r}") from None
+    else:
+        found = _number(value)
+        if found is None:
+            try:
+                found = datetime.fromisoformat(value.strip())
+            except ValueError:
+                return None
+    if isinstance(found, bool) or not isinstance(found, (date, int, float)):
+        raise ConfigurationError(f"{value!r} is not a time")
+    try:
+        if isinstance(found, (int, float)):
+            return _EPOCH + timedelta(seconds=math.floor(found))
+        if not isinstance(found, datetime):
+            found = datetime(found.year, found.month, found.day)
+        if found.tzinfo is None:
+            found = found.replace(tzinfo=UTC)
+        return found.astimezone(UTC).replace(microsecond=0)
+    except (OverflowError, ValueError):
+        raise ConfigurationError(
+            f"{value!r} is not a time: a number is in seconds since 1970, not in milliseconds"
+        ) from None
+
+
+def _number(text: str) -> float | None:
+    """The number that ``text`` is, or ``None``. Eight digits are one too."""
+    try:
+        # float() reads 2026_01_31 as a number.
+        return None if "_" in text else float(text)
+    except ValueError:
+        return None
 
 
 def segment(value: Any, safe: str = "") -> str:

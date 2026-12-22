@@ -28,6 +28,11 @@ is final. The old names are gone without aliases.
   them are inclusive has not changed, and the documentation now says so for
   each platform. A date argument under a name that the method does not have
   gives a warning.
+- Date arguments take the same values on every platform: a `datetime`, a `date`,
+  a string with either, or seconds since 1970 as a number or a string. Eight
+  digits in a string, such as `"20260101"`, are a date, where some platforms read
+  them as a time in 1970. Eight digits that are no date, a year alone, a time in
+  milliseconds and a value of another type raise `ConfigurationError`.
 - `sort` is what a list is sorted by and `order` is the direction, `"asc"` or
   `"desc"`, on every platform. `sort` replaces `order` on YouTube and in
   Mastodon's `directory()`, and `sort_order` on X. `order` replaces `direction`
@@ -267,6 +272,9 @@ is final. The old names are gone without aliases.
 - X takes `exclude="reposts,replies"` as one string.
 - Stack Exchange takes floats, such as `time.time()`, for `min` and `max` when
   sorting by date.
+- `since` and `until` take `time.time()` and the times in Hacker News items on
+  Bluesky, GitHub, Twitch, X and YouTube, where any number raised
+  `AttributeError`. So did a `float` on Facebook and Threads.
 - Facebook lists paged by time keep the client's base URL and the headers
   given.
 - YouTube `replies(text_format="html")` uses the replies it already has.

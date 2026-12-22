@@ -110,7 +110,9 @@ twitch.top_games(limit=5).streams(limit=20).users()
   them. The docstring says whether each is inclusive: "at or after" or
   "after", "at or before" or "before". If an endpoint filters by date and its
   method has no argument for it, mark the method with
-  `@takes_dates("fromdate", "todate")`, giving the API's names.
+  `@takes_dates("fromdate", "todate")`, giving the API's names. Give the two the
+  type `When` from `socialreaper/util.py`, and convert them with its `rfc3339()`
+  or `epoch()`, so that they take the same values on every platform.
 - `sort` is what a list is sorted by, in the API's own words, and `order` is the
   direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
   has other words for the direction, convert the two and refuse any other value

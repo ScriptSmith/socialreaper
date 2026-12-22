@@ -35,7 +35,6 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
-from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Literal, TypeVar, Unpack
 from urllib.parse import urlsplit
 
@@ -55,15 +54,14 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Ending, Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import listify, segment, segments, takes_dates
-from ._graph import SECRETS, without_tokens
+from ..util import When, listify, segment, segments, takes_dates
+from ._graph import SECRETS, graph_time, without_tokens
 
 __all__ = ["Facebook"]
 
 log = logging.getLogger("socialreaper")
 
 Fields = str | Iterable[str] | None
-When = datetime | date | str | int | None
 CommentOrder = Literal["asc", "desc", "chronological", "reverse_chronological"]
 CommentFilter = Literal["toplevel", "stream"]
 Reaction = Literal["LIKE", "LOVE", "WOW", "HAHA", "SORRY", "ANGRY", "NONE"]
@@ -476,7 +474,12 @@ def _posts_of(
     until: When,
     params: dict[str, Any],
 ) -> Posts:
-    options = {"fields": _fields(fields), "since": _when(since), "until": _when(until), **params}
+    options = {
+        "fields": _fields(fields),
+        "since": graph_time(since),
+        "until": graph_time(until),
+        **params,
+    }
     return query._follow(edge, Posts, limit, options)
 
 
@@ -493,7 +496,7 @@ def _comments_of(
         "fields": _fields(fields),
         "order": _order(order),
         "filter": filter,
-        "since": _when(since),
+        "since": graph_time(since),
         **params,
     }
     return query._follow("comments", Comments, limit, options)
@@ -519,8 +522,8 @@ def _insights_of(
     options = {
         "metric": _fields(metrics),
         "period": period,
-        "since": _when(since),
-        "until": _when(until),
+        "since": graph_time(since),
+        "until": graph_time(until),
         **params,
     }
     return query._each(
@@ -533,17 +536,6 @@ def _insights_of(
 
 def _fields(fields: Fields) -> str | None:
     return ",".join(str(field) for field in listify(fields)) or None
-
-
-def _when(value: When) -> str | int | None:
-    """A time as the Graph API takes it: Unix seconds, or the caller's own string."""
-    if value is None or isinstance(value, (str, int)):
-        return value
-    if not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
 
 
 def _header_json(response: Response, name: str) -> Any:

@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any, ClassVar, Literal, Self, TypeVar, Unpack
 
 from ..auth import QueryAuth
@@ -47,14 +47,13 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, Order, compact, listify, segment, takes_dates, unique
+from ..util import UNIX_TIME, Order, When, compact, epoch, listify, segment, takes_dates, unique
 
 __all__ = ["StackExchange"]
 
 log = logging.getLogger("socialreaper")
 
-When = datetime | date | int | float | str | None
-Bound = datetime | date | int | float | str | None
+Bound = When
 Many = str | Iterable[str] | None
 Ids = int | str | Iterable[int | str] | None
 PostSort = Literal["activity", "creation", "votes"]
@@ -383,7 +382,7 @@ def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dic
 def _revisions(
     query: _Query, limit: int | None, since: When, until: When, params: dict[str, Any]
 ) -> Query[Item]:
-    options = {**compact({"fromdate": _epoch(since), "todate": _epoch(until)}), **params}
+    options = {**compact({"fromdate": epoch(since), "todate": epoch(until)}), **params}
     return _edge(query, "posts/{ids}/revisions", Query, limit, options)
 
 
@@ -399,38 +398,18 @@ def _window(
         {
             "sort": sort,
             "order": order,
-            "fromdate": _epoch(since),
-            "todate": _epoch(until),
+            "fromdate": epoch(since),
+            "todate": epoch(until),
             "min": _bound(min, sort),
             "max": _bound(max, sort),
         }
     )
 
 
-def _epoch(value: When) -> int | str | None:
-    """A time as the API takes it: whole seconds since 1970."""
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str):
-        if value.lstrip("-").isdigit():
-            return int(value)
-        try:
-            value = datetime.fromisoformat(value)
-        except ValueError:
-            return value
-    elif not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
-
-
 def _bound(value: Bound, sort: str | None) -> Any:
     """A ``min`` or ``max``: a time under a date sort or when given as one, otherwise as it is."""
     if isinstance(value, date) or sort in _DATE_SORTS:
-        return _epoch(value)
+        return epoch(value)
     return value
 
 

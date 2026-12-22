@@ -22,7 +22,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
-from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
 from urllib.parse import urlsplit
 
@@ -40,14 +39,13 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, listify, rfc3339, segment, unique
+from ..util import ISO_TIME, When, listify, rfc3339, segment, unique
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
 
 __all__ = ["X"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
 Ids = str | int | Iterable[str | int]
 

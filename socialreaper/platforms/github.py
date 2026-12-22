@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from datetime import date, datetime
 from typing import Any, ClassVar, Literal, TypeVar, Unpack
 from urllib.parse import urlsplit
 
@@ -48,11 +47,10 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, compact, link_header, listify, rfc3339, segment, segments
+from ..util import Order, When, compact, link_header, listify, rfc3339, segment, segments
 
 __all__ = ["GitHub"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
 RepoSort = Literal["full_name", "created", "updated", "pushed"]
 IssueState = Literal["open", "closed", "all"]

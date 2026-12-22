@@ -28,7 +28,7 @@ import html
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -62,11 +62,10 @@ from ..query import (
     State,
     _ungiven,
 )
-from ..util import ISO_TIME, compact, listify, rfc3339, unique
+from ..util import ISO_TIME, When, compact, listify, rfc3339, unique
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
 SearchSort = Literal["relevance", "date", "rating", "title", "viewCount", "videoCount"]
 CommentSort = Literal["time", "relevance"]
