@@ -298,6 +298,9 @@ is final. The old names are gone without aliases.
 - A response with a status of 400 or more is an error also when `Client._error`
   returns `None` for it. An override that only knew a 404 used to turn a 500
   into an empty list. `Ending` is for a list that the API ends with an error.
+- A `RateLimit` that names no `bucket` holds back the requests that share the
+  bucket of the one it came for. It used to hold back every request of the
+  client. `bucket=""` still does.
 - `Auth.invalidate()` is called only when the refused request carried
   credentials.
 - `Client._credential_hosts()` includes the base URL's port by default when it

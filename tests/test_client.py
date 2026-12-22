@@ -788,6 +788,30 @@ def test_a_platform_can_hold_requests_back_without_counting_them():
     assert clock.sleeps == [10.0]
 
 
+@pytest.mark.parametrize("limit", [{"remaining": 0, "reset_after": 60}, {"pause": 60}])
+@pytest.mark.parametrize(
+    ("named", "waits"),
+    [
+        ({}, {"search": 60.0, "core": 0.0}),
+        ({"bucket": "core"}, {"search": 0.0, "core": 60.0}),
+        ({"bucket": ""}, {"search": 60.0, "core": 60.0}),
+    ],
+)
+def test_a_rate_limit_holds_back_its_requests_bucket_unless_it_names_another(limit, named, waits):
+    class Bucketed(Toy):
+        def _bucket(self, request):
+            return "search" if "search" in request.url else "core"
+
+        def _rate_limit(self, response):
+            return RateLimit(**limit, **named)
+
+    client = Bucketed(transport=MockTransport([json_response({})]))
+    instant(client)
+    client.fetch("search")
+    now = client._clock()
+    assert {name: client._limiter.blocked(now, name) for name in waits} == waits
+
+
 def test_rate_limits_can_be_tracked_per_bucket():
     class Bucketed(Toy):
         def _bucket(self, request):

@@ -737,7 +737,7 @@ class Client:
                 limit = self._rate_limit(response)
                 if limit is not None and limit.remaining is not None:
                     self.stats.remaining = limit.remaining
-                self._limiter.update(limit, now)
+                self._limiter.update(limit, now, bucket)
                 error = self._error(response)
                 if error is None and response.status >= 400:
                     # An override may know only some failures. The others are no pages either.
