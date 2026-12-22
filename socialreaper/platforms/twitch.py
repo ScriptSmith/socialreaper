@@ -803,9 +803,12 @@ class Twitch(Client):
     def search_channels(
         self, query: str, *, limit: int | None = None, live_only: bool = False, **params: Any
     ) -> Users:
-        """Channels whose name or description matches ``query``.
+        """Channels whose login or display name starts with ``query``.
 
-        :param query: Text to look for in the names of channels.
+        With ``live_only`` Twitch also looks in the name of the category that
+        a channel is streaming, and matches the start of any word.
+
+        :param query: Text to look for. Twitch does not search descriptions.
         :param limit: Most channels to return.
         :param live_only: Only channels that are live now.
         """
