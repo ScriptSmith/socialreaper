@@ -162,15 +162,15 @@ file as it was. `close()` cannot tell a failure from an end without items, so
 a loop that calls it instead of using `with` replaces the file either way.
 
 With a {meth}`~socialreaper.Query.resumable` query, give `CsvWriter` the
-query's iterator as `progress`. Otherwise the query saves its progress while
+query's iterator as `iterator`. Otherwise the query saves its checkpoint while
 the rows are still in the temporary file, and if the process is killed the
-next run skips items that the CSV never got. With `progress`, the progress is
-saved once the CSV is written:
+next run skips items that the CSV never got. With `iterator`, the checkpoint
+is saved once the CSV is written:
 
 ```python
-query = query.resumable("items.progress")
+query = query.resumable("items.checkpoint")
 iterator = aiter(query)
-with CsvWriter("items.csv", append=query.continuing, progress=iterator) as out:
+with CsvWriter("items.csv", append=query.continuing, iterator=iterator) as out:
     async for item in iterator:
         out.write(item)
 ```
@@ -178,7 +178,7 @@ with CsvWriter("items.csv", append=query.continuing, progress=iterator) as out:
 {attr}`~socialreaper.Query.continuing` is false on the first run, which
 replaces a file already there, and true once an earlier run has given items
 for the next to add to. `JsonlWriter` needs `append=query.continuing` as well,
-but no `progress`. `write_csv` and `write_jsonl` do all this by themselves.
+but no `iterator`. `write_csv` and `write_jsonl` do all this by themselves.
 
 ## Flattening yourself
 

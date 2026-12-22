@@ -180,7 +180,7 @@ socialreaper youtube channel @BBCNews videos --limit 200 comments \
     -o comments.jsonl --checkpoint comments.state
 ```
 
-With `--checkpoint FILE`, progress is recorded in the file as the collection
+With `--checkpoint FILE`, a checkpoint is saved in the file as the collection
 runs. If the run stops, because of an error, a quota, Ctrl-C, `kill`, a closed
 terminal or a crash, run the same command again: it continues from where it
 stopped and adds to the output. When the collection has finished, running it
@@ -189,7 +189,7 @@ some: if they all stopped before their first item, the file is replaced as
 usual.
 
 - JSON Lines output, to a file or to standard output, gets the items a page
-  at a time, just before the next request, and progress is recorded right
+  at a time, just before the next request, and the checkpoint is saved right
   after. A run that is stopped while it writes a page, which in practice
   takes `kill -9`, running out of memory, a crash or a power cut, can leave
   part of that page in the output without recording it, and the run that
@@ -233,7 +233,7 @@ usual.
 
 | Option | Meaning |
 | --- | --- |
-| `--checkpoint FILE` | Record progress, and continue from it if the file exists. |
+| `--checkpoint FILE` | Save a checkpoint in the file, and continue from it if the file exists. |
 | `--skip-errors` | When one item or its children cannot be read (deleted, private), carry on with the next. |
 | `--max-wait SECONDS` | Longest rate-limit wait to sit out. `0` never waits, `-1` waits as long as it takes. The default is 15 minutes. |
 | `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. Not for `paginate` and `call`. |

@@ -7,7 +7,7 @@ is final. The old names are gone without aliases.
 
 ### Before you upgrade
 
-- Progress files of `.resumable()` and `--checkpoint` files from 2.0.0b1 are
+- The checkpoint files of `.resumable()` and `--checkpoint` from 2.0.0b1 are
   refused, also those of finished queries. Finish a collection on 2.0.0b1, or
   delete the file to start it again. Most checkpoints that you saved yourself
   for `.resume()` are refused too, and those that are not continue correctly.
@@ -16,7 +16,8 @@ is final. The old names are gone without aliases.
   of them.
 - Code and commands that name a date range, sort a list, read a list from CSV
   columns such as `tags.0`, set `version` on Facebook or Threads, or use a
-  renamed step of Bluesky, Hacker News or Threads have to change. See the next
+  renamed step of Bluesky, Hacker News or Threads have to change. So does code
+  that calls `save_progress()` or gives `CsvWriter` a `progress`. See the next
   two sections.
 
 ### Added
@@ -65,6 +66,14 @@ is final. The old names are gone without aliases.
   `direction="asc"` on GitHub, still works. `newest_first` is no API's own name,
   so it only gives a warning, and so does another platform's name, such as
   `order="asc"` in a Bluesky search.
+  so it only gives a warning.
+- What a query keeps to continue from is called a checkpoint everywhere, and
+  progress is only what is shown while it runs. `save_progress()` on an iterator
+  is `save_checkpoint()`, `CsvWriter` takes the iterator as `iterator` and not as
+  `progress`, and the errors and the documentation speak of checkpoint files.
+- `resume()` raises `ConfigurationError` at once for a string or a path, and says
+  that `resumable()` takes the path of a file. It used to fail at the first item
+  with an error about the steps of the query.
 - `replies()` is the direct replies and `conversation()` is every reply at any
   depth, as one flat list, on every platform that has them. Mastodon gets
   `conversation()`, and its `replies()` loses `direct`. `thread()` on Hacker News
@@ -93,7 +102,7 @@ is final. The old names are gone without aliases.
 - The writers replace a file at the first item, or when the query ends without
   any. A run that fails before that leaves the earlier file as it was.
 - `Query.continuing` is false until an earlier run has given an item or
-  finished. It used to be true as soon as there was a progress file.
+  finished. It used to be true as soon as there was a checkpoint file.
 - Appending to a CSV file written with `headers=False` needs `fields`.
 - `tools.download` raises `NetworkError` when the file does not arrive whole,
   where it raised httpx's own exceptions.
@@ -219,6 +228,8 @@ is final. The old names are gone without aliases.
 - `--limit -1` and `--total -1` are refused. They used to collect nothing and exit
   with status 0. `--max-wait -1` still waits as long as it takes.
 - `--append` without `-o` is refused, where it did nothing.
+- A run that stops with `--checkpoint` says "checkpoint saved to FILE", where it
+  said "progress saved to FILE".
 - `--no-NAME` works only for yes-or-no options. `--no-limit` used to collect
   nothing and exit with status 0.
 - `--append`, `--skip-errors` and `--flatten` take `=true` or `=false`.
@@ -240,7 +251,7 @@ is final. The old names are gone without aliases.
 - The number of a step's `--limit` can change between runs with `--checkpoint`,
   as it can with `.resumable()`. Any change used to be refused.
 - `--checkpoint` refuses the file that `-o` names. It also says so when a file
-  holds the progress of `.resumable()`, which it used to show as a garbled
+  holds the checkpoint of `.resumable()`, which it used to show as a garbled
   command.
 - `--load` says so when it is given a path or an empty name.
 - Only `socialreaper --help` lists the options that go anywhere. The help of a
@@ -266,7 +277,7 @@ is final. The old names are gone without aliases.
   their batch again.
 - A query that stopped part way through one item's children continues there
   when newer items come first.
-- Progress is saved while no items come, so a query with a rare `where()` or a
+- The checkpoint is saved while no items come, so a query with a rare `where()` or a
   mostly empty edge finishes under a daily quota.
 - A step of your own can no longer forget how many items it gave in earlier
   runs, because only `Limited` counts them.
@@ -274,7 +285,7 @@ is final. The old names are gone without aliases.
   as the other steps are, and no longer by how the client fetches them.
 - A query continues after a credential in its `params`, headers, URL or the
   arguments of a step has been renewed, or one in the body of a request of your
-  own. Its progress file used to be refused as that of a different query. A
+  own. Its checkpoint file used to be refused as that of a different query. A
   warning names a parameter such as `key` or `token` whose value has changed,
   since not every one of them is a credential. With `--checkpoint` it is a line
   on standard error, where the command used to continue without a word.
@@ -282,7 +293,7 @@ is final. The old names are gone without aliases.
   `--token`, on a platform of your own, counts. `--secret cats` and
   `--secret dogs` used to continue each other's file.
 - Changing the arguments of a step inherited from a mixin makes a different
-  query, which refuses the progress file of the old one.
+  query, which refuses the checkpoint file of the old one.
 - A higher limit on a later step, as in `videos().comments(limit=50)` after a run
   with 20, is refused once a video has been left with comments that the lower
   one cut off. It used to go on with the videos after that and then say that
@@ -295,7 +306,7 @@ is final. The old names are gone without aliases.
   on those.
 - Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
   when a later run has a higher limit.
-- Closing an old iterator no longer overwrites newer progress.
+- Closing an old iterator no longer overwrites a newer checkpoint.
 
 ### Fixed: missing and repeated items
 
@@ -397,7 +408,7 @@ is final. The old names are gone without aliases.
 
 - Closing the terminal, or losing an ssh connection, no longer loses the CSV
   file of a run that is still going. The command ends as after Ctrl-C, with its
-  output and progress saved. Under `nohup` it goes on as before.
+  output and checkpoint saved. Under `nohup` it goes on as before.
 - A run goes on when nothing reads its messages any more, as when the `tee` after
   `2>&1` has ended. It used to stop at the next message.
 - `write_csv`, `write_json` and `CsvWriter` check that they can write to the path
@@ -410,7 +421,7 @@ is final. The old names are gone without aliases.
 - A file that is replaced keeps its permissions. A JSON file that you had made
   private could be read by others after it was written again, and a CSV file
   that gained a column could no longer be read by anyone else. This goes for
-  downloads, cassettes, progress files and checkpoints too.
+  downloads, cassettes and checkpoint files too.
 - When the path of a CSV or JSON file is a symbolic link, the file that it
   points to is written. The link used to become a file of its own.
 - A file that you can write is written over in a directory where you cannot

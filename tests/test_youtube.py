@@ -786,7 +786,7 @@ def test_videos_resume_when_their_playlist_has_changed(tmp_path, source):
         start = client.channel("@x") if source == "channel" else client.playlist("UUx")
         iterator = iter(start.videos(limit=limit).resumable(progress))
         taken = [video["id"] for video in itertools.islice(iterator, take)]
-        iterator.save_progress()
+        iterator.save_checkpoint()
         return taken
 
     # A higher limit adds videos to the request the first run stopped in.

@@ -136,7 +136,7 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
     (
         ("--checkpoint",),
         "FILE",
-        "Record progress in FILE. If FILE exists, continue from it and add to what earlier runs wrote.",
+        "Save a checkpoint in FILE. If FILE exists, continue from it and add to what earlier runs wrote.",
     ),
     (
         ("--skip-errors",),
@@ -1935,7 +1935,7 @@ def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | N
         )
     if "command" not in saved and isinstance(saved.get("query"), str):
         raise UsageError(
-            f"{path} holds the progress of a query in Python code, which only resumable() can "
+            f"{path} holds the checkpoint of a query in Python code, which only resumable() can "
             "continue; use another --checkpoint file"
         )
     if saved.get("version") != _CHECKPOINT_VERSION:
@@ -1948,7 +1948,7 @@ def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | N
         if saved["command"] == about["command"] and saved["source"] != about["source"]:
             other = f"this command against {saved['source']}, not {about['source']}"
         raise UsageError(
-            f"{path} holds the progress of {other}; delete it to start this one, or use "
+            f"{path} holds the checkpoint of {other}; delete it to start this one, or use "
             "another --checkpoint file"
         )
     return saved
@@ -1961,7 +1961,7 @@ def _save_checkpoint(
     count: int,
     finished: Sequence[int | None] | None = None,
 ) -> None:
-    """Record progress in ``path``.
+    """Save a checkpoint in ``path``.
 
     :param finished: The limits of the steps, if nothing but them stopped the
         run. The same limits then have nothing more to give.
@@ -2008,7 +2008,7 @@ class _Pending:
     """Items the query has delivered that are not in the output yet.
 
     With ``hold``, they are written when the query is about to send a
-    request or wait, and progress is recorded right after, so that the
+    request or wait, and the checkpoint is saved right after, so that the
     output holds no item that the checkpoint does not cover unless the run
     is killed while it writes them. Without it, each item is written at once.
     """
@@ -2167,7 +2167,7 @@ def _run(
     signals: _Signals,
     log_handler: logging.StreamHandler[Any] | None = None,
 ) -> int:
-    """Collect ``query`` into the output, recording progress if asked to.
+    """Collect ``query`` into the output, saving a checkpoint if asked to.
 
     :param words: The words of the command that say what to collect, for a
         checkpoint to show.
@@ -2264,7 +2264,7 @@ def _run(
     # CsvWriter has its own rule for nested values, which keeps a list in one cell.
     flat = settings.flatten and not isinstance(writer, CsvWriter)
     iterator = iter(query)
-    # CSV rows reach the file only when the writer closes, so saving progress
+    # CSV rows reach the file only when the writer closes, so saving a checkpoint
     # before then could get ahead of the file.
     save_as_we_go = checkpoint_path is not None and not isinstance(writer, CsvWriter)
     pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go, output=settings.output)
@@ -2312,7 +2312,7 @@ def _run(
         message = "interrupted\n"
         status = INTERRUPTED
     except BaseException as exc:
-        # Raised again below, once the output is closed and progress saved.
+        # Raised again below, once the output is closed and the checkpoint saved.
         stopped = exc
         status = FAILED
     finally:
@@ -2336,7 +2336,7 @@ def _run(
             raise
         stopped = stopped or exc
     except BaseException:
-        # The output is not all there, so progress is not saved.
+        # The output is not all there, so the checkpoint is not saved.
         stderr.write(message)
         raise
     written = pending.written
@@ -2355,14 +2355,14 @@ def _run(
         untouched = f"no items to write, so {settings.output} {state}"
     if stopped is not None:
         if checkpoint_path and not isinstance(stopped, BrokenPipeError):
-            stderr.write(f"progress saved to {checkpoint_path}\n")
+            stderr.write(f"checkpoint saved to {checkpoint_path}\n")
         stderr.write(f"{untouched}\n" if untouched else "")
         raise stopped
     stderr.write(message)
     if checkpoint_path and all_skipped:
         stderr.write(f"{checkpoint_path} is no further; run the same command to try again\n")
     elif checkpoint_path and status:
-        stderr.write(f"progress saved to {checkpoint_path}; run the same command to continue\n")
+        stderr.write(f"checkpoint saved to {checkpoint_path}; run the same command to continue\n")
     for notice in looked.notices(resumed=before > 0) if looked else ():
         stderr.write(f"{notice}\n")
     last = untouched
@@ -2595,7 +2595,7 @@ class _Messages:
     """Standard error for a run that goes on when nobody can read it any more.
 
     Writing fails once the terminal is closed, or after what read a pipe has
-    gone. That must not keep the output and the progress from being saved.
+    gone. That must not keep the output and the checkpoint from being saved.
     """
 
     def __init__(self, stream: IO[str]) -> None:
@@ -2625,7 +2625,7 @@ class _Signals:
     """Treats ``kill`` and a closed terminal like Ctrl-C, and ignores all while the output is finished.
 
     A second signal can follow the first at once, such as an impatient
-    Ctrl-C, and must not stop what saves the output and the progress.
+    Ctrl-C, and must not stop what saves the output and the checkpoint.
     Leaving the ``with`` block puts the previous handlers back.
     """
 

@@ -825,7 +825,7 @@ def test_a_daily_quota_and_a_daily_post_do_not_keep_a_query_from_finishing(tmp_p
     assert {f"p{n}c{m}" for n in range(1, 13) for m in range(9)} <= set(got)
 
 
-def test_progress_is_saved_while_no_items_come(tmp_path):
+def test_the_checkpoint_is_saved_while_no_items_come(tmp_path):
     library = Library()
     rare(library)
     progress = tmp_path / "progress.json"

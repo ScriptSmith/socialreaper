@@ -1004,7 +1004,7 @@ def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(CliToy, "on_create", fail_on_the_fifth_request)
     status, _, err = run(*argv)
     assert status == 3
-    assert "progress saved to state.json" in err
+    assert "checkpoint saved to state.json" in err
     saved = json.loads((tmp_path / "state.json").read_text())
     assert saved["items"] > 0
     assert saved["checkpoint"]
@@ -1160,7 +1160,7 @@ def test_a_checkpoint_without_items_is_resumed_and_the_output_replaced(tmp_path,
     state = tmp_path / "state.json"
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     assert run(*argv)[0] == 3
-    # Progress can be made without items, such as past parents that have none.
+    # A checkpoint can move on without items, such as past parents that have none.
     state.write_text(json.dumps({**json.loads(state.read_text()), "items": 0}))
     before = (tmp_path / name).read_bytes()
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
@@ -1178,7 +1178,7 @@ def test_a_checkpoint_belongs_to_one_command(tmp_path):
     assert run(*argv)[0] == 0
     status, _, err = run("toy", "posts", "-o", "p.jsonl", "--checkpoint=state.json")
     assert status == 2
-    assert "holds the progress of another command (socialreaper toy posts --limit 2)" in err
+    assert "holds the checkpoint of another command (socialreaper toy posts --limit 2)" in err
     # Output options are not part of what the command collects.
     status, _, err = run(
         "-v",
@@ -1373,10 +1373,10 @@ def test_a_checkpoint_does_not_get_past_a_run_that_skipped_everything(tmp_path, 
         assert status == 1
         assert "state.json is no further; run the same command to try again\n" in err
         assert "skipped 5 errors" in err
-        assert "progress saved" not in err
+        assert "checkpoint saved" not in err
         assert json.loads(state.read_text())["checkpoint"] is None
 
-    # Progress that an earlier run made without items is kept.
+    # A checkpoint that an earlier run saved without items is kept.
     monkeypatch.setattr(CliToy, "on_create", break_from(2, stop=5))
     assert run(*argv)[0] == 3
     place = json.loads(state.read_text())["checkpoint"]
@@ -2800,13 +2800,13 @@ def test_a_command_and_a_query_in_python_refuse_each_others_file(tmp_path):
     argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
     iterator = iter(CliToy().posts().resumable(state))
     next(iterator)
-    iterator.save_progress()
+    iterator.save_checkpoint()
     status, _, err = run(*argv)
     assert status == 2
-    assert "state.json holds the progress of a query in Python code" in err
+    assert "state.json holds the checkpoint of a query in Python code" in err
     state.unlink()
     assert run(*argv, "--total", "2")[0] == 0
-    with pytest.raises(ConfigurationError, match="holds the progress of a socialreaper command"):
+    with pytest.raises(ConfigurationError, match="holds the checkpoint of a socialreaper command"):
         CliToy().posts().resumable(state).collect()
 
 
@@ -2909,7 +2909,7 @@ def test_the_word_after_a_flag_with_a_credentials_name_counts():
     assert run("toy", "find", "--secret", "cats", *options, platforms=platforms)[0] == 0
     status, out, err = run("toy", "find", "--secret", "dogs", *options, platforms=platforms)
     assert (status, out) == (2, "")
-    assert "holds the progress of another command" in err
+    assert "holds the checkpoint of another command" in err
     status, _, err = run("toy", "find", "cats", "--secret", *options[:2], platforms=platforms)
     assert status == 0, err
 
@@ -2964,7 +2964,7 @@ def test_a_checkpoint_belongs_to_where_the_data_came_from(tmp_path, monkeypatch)
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run("toy", "--region", "us", *steps)
     assert status == 2
-    assert "progress of this command against https://toy.test/api?region=eu" in err
+    assert "checkpoint of this command against https://toy.test/api?region=eu" in err
     status, _, err = run("toy", "--region", "eu", *steps)
     assert status == 0, err
     assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
@@ -2987,7 +2987,7 @@ def odd_response_on_request(number: int) -> Callable[[CliToy], None]:
     return on_create
 
 
-def test_progress_is_saved_whatever_stops_the_run(tmp_path, monkeypatch):
+def test_the_checkpoint_is_saved_whatever_stops_the_run(tmp_path, monkeypatch):
     argv = ["toy", "posts", "comments", "-o", "c.csv", "--checkpoint", "state.json"]
 
     def rows() -> list[str]:
@@ -3000,7 +3000,7 @@ def test_progress_is_saved_whatever_stops_the_run(tmp_path, monkeypatch):
     err = io.StringIO()
     with pytest.raises(KeyError):
         main(argv, platforms={"toy": CliToy}, stdout=io.StringIO(), stderr=err)
-    assert "progress saved to state.json" in err.getvalue()
+    assert "checkpoint saved to state.json" in err.getvalue()
     assert json.loads((tmp_path / "state.json").read_text())["items"] == len(rows())
 
     monkeypatch.setattr(CliToy, "on_create", None)
@@ -3142,7 +3142,7 @@ def test_a_second_signal_does_not_stop_the_output_from_being_written(tmp_path, n
         130,
         "writing 3,000 rows to p.csv\n"
         "interrupted\n"
-        "progress saved to state.json; run the same command to continue\n"
+        "checkpoint saved to state.json; run the same command to continue\n"
         "wrote 3,000 items to p.csv\n",
     )
     assert saved_ids(tmp_path / "p.csv") == [f"p{n}" for n in range(3000)]
@@ -3430,7 +3430,7 @@ def test_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, fmt):
         assert file_ids(next(temporary.iterdir())) == ALL_COMMENTS
     if fmt != "json":
         assert run(*argv, "--checkpoint", "state.json")[0] == 2
-        # Nothing was written, so no progress is saved.
+        # Nothing was written, so no checkpoint is saved.
         assert not (tmp_path / "state.json").exists()
 
 
@@ -3491,7 +3491,7 @@ def test_a_full_temporary_directory_is_named_and_the_run_can_go_on(tmp_path, sma
     status, _, err = run(*argv)
     assert (status, err) == (
         2,
-        "progress saved to state.json\n"
+        "checkpoint saved to state.json\n"
         f"socialreaper: cannot write {small_temporary}: No space left on device (the rows for "
         "p.csv wait there until it is written; TMPDIR can name another directory)\n",
     )

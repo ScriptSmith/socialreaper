@@ -185,7 +185,7 @@ from socialreaper.tools import write_jsonl
 
 stackoverflow = StackExchange.from_env()
 query = stackoverflow.questions(tagged="python", sort="votes", limit=100).answers()
-write_jsonl(query.resumable("answers.progress"), "answers.jsonl")
+write_jsonl(query.resumable("answers.checkpoint"), "answers.jsonl")
 ```
 
 Any GitHub REST operation, by its id in GitHub's OpenAPI description:

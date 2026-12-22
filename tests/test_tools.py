@@ -585,7 +585,7 @@ def test_writers_add_to_their_file_when_a_query_continues(tmp_path):
         assert [json.loads(line)["id"] for line in file] == EVERYTHING
 
 
-def test_csv_progress_is_saved_once_the_rows_are_written(tmp_path):
+def test_the_checkpoint_of_a_csv_is_saved_once_the_rows_are_written(tmp_path):
     assert _interrupted(tmp_path, write_csv, "items.csv") == 4
     assert [row["id"] for row in rows(tmp_path / "items.csv")] == EVERYTHING
 
@@ -623,15 +623,15 @@ def test_a_json_array_is_extended_when_a_query_continues(tmp_path):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_a_csv_writer_holds_the_progress_of_the_iterator_it_is_given(tmp_path, asynchronous):
-    progress = tmp_path / "posts.progress"
+def test_a_csv_writer_holds_the_checkpoint_of_the_iterator_it_is_given(tmp_path, asynchronous):
+    progress = tmp_path / "posts.checkpoint"
     path = tmp_path / "posts.csv"
     client, _, _ = toy(ToyServer(posts=10, page_size=5))
 
     async def collect(killed_after: int | None = None) -> None:
         query = client.posts().resumable(progress, every=0)
         iterator = aiter(query) if asynchronous else iter(query)
-        out = CsvWriter(path, append=True, progress=iterator)
+        out = CsvWriter(path, append=True, iterator=iterator)
         for count in range(1, 100):
             try:
                 post = await anext(iterator) if asynchronous else next(iterator)
@@ -652,7 +652,7 @@ def test_a_csv_writer_holds_the_progress_of_the_iterator_it_is_given(tmp_path, a
     assert [row["id"] for row in rows(path)] == [f"p{n}" for n in range(10)]
 
 
-def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
+def test_a_csv_writer_saves_the_checkpoint_it_holds_when_the_loop_fails(tmp_path):
     client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
     server.broken.add("p1")
     progress = tmp_path / "progress.json"
@@ -663,7 +663,7 @@ def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
     def copy() -> None:
         query = client.posts().comments().resumable(progress)
         iterator = iter(query)
-        with CsvWriter(path, append=query.continuing, progress=iterator) as out:
+        with CsvWriter(path, append=query.continuing, iterator=iterator) as out:
             for item in iterator:
                 out.write(item)
 
@@ -673,8 +673,8 @@ def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
     server.broken.clear()
     copy()
     assert [row["id"] for row in rows(path)] == EVERYTHING
-    # An iterator without a progress file has nothing to hold.
-    with CsvWriter(tmp_path / "plain.csv", progress=iter(client.posts())) as out:
+    # An iterator without a checkpoint file has nothing to hold.
+    with CsvWriter(tmp_path / "plain.csv", iterator=iter(client.posts())) as out:
         out.write({"id": "x"})
     assert [row["id"] for row in rows(tmp_path / "plain.csv")] == ["x"]
 
@@ -776,15 +776,15 @@ def test_a_query_adds_to_a_file_only_once_earlier_runs_gave_items(tmp_path, writ
 
 
 @pytest.mark.parametrize(("write", "name"), WRITERS)
-def test_progress_without_items_is_resumed_and_the_file_replaced(tmp_path, write, name):
+def test_a_checkpoint_without_items_is_resumed_and_the_file_replaced(tmp_path, write, name):
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     path, progress = tmp_path / name, tmp_path / "progress.json"
     write([{"id": "old"}], path)
     query = client.posts().comments().resumable(progress)
     iterator = iter(query)
     next(iterator), next(iterator)
-    iterator.save_progress()
-    # Progress can be made without items, such as past parents that have none.
+    iterator.save_checkpoint()
+    # A checkpoint can move on without items, such as past parents that have none.
     progress.write_text(json.dumps({**json.loads(progress.read_text()), "items": 0}))
     assert not query.continuing
     assert write(query, path) == 4
@@ -805,13 +805,13 @@ def test_a_finished_query_without_items_leaves_what_others_wrote(tmp_path, write
 
 
 @pytest.mark.parametrize("text", ["", "not json", "[]", "{}", '{"items": null}'])
-def test_a_file_that_is_no_progress_file_is_nothing_to_continue(tmp_path, text):
+def test_a_file_that_is_no_checkpoint_file_is_nothing_to_continue(tmp_path, text):
     path, progress = tmp_path / "items.jsonl", tmp_path / "progress.json"
     path.write_text("old")
     progress.write_text(text)
     query = toy()[0].posts().resumable(progress)
     assert not query.continuing
-    with pytest.raises(ConfigurationError, match="not a progress file"):
+    with pytest.raises(ConfigurationError, match="not a checkpoint file"):
         write_jsonl(query, path)
     assert path.read_text() == "old"
 
@@ -963,7 +963,9 @@ def test_write_json_keeps_the_earlier_file_when_writing_fails(tmp_path, temporar
     assert [file.name for file in tmp_path.iterdir()] == ["items.json"]
 
 
-def test_progress_is_not_saved_when_the_csv_cannot_be_written(tmp_path, monkeypatch, temporary):
+def test_the_checkpoint_is_not_saved_when_the_csv_cannot_be_written(
+    tmp_path, monkeypatch, temporary
+):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
 
@@ -978,7 +980,9 @@ def test_progress_is_not_saved_when_the_csv_cannot_be_written(tmp_path, monkeypa
     assert write_csv(client.posts().resumable(progress), tmp_path / "posts.csv") == 5
 
 
-def test_progress_is_not_saved_when_the_json_cannot_be_written(tmp_path, monkeypatch, temporary):
+def test_the_checkpoint_is_not_saved_when_the_json_cannot_be_written(
+    tmp_path, monkeypatch, temporary
+):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
     real_replace = Path.replace

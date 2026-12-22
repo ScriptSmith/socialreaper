@@ -63,7 +63,7 @@ class Forum(Client):
         return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
 ```
 
-`Forum.from_env().posts(limit=50).comments().resumable("comments.progress")`
+`Forum.from_env().posts(limit=50).comments().resumable("comments.checkpoint")`
 then works like any built-in platform.
 
 A client's `name` cannot be one of the built-in platforms' names, in any

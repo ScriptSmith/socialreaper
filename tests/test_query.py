@@ -137,7 +137,7 @@ def test_one_raises_when_there_is_none(one):
         one(Query(client, Paged(Request.get("posts/gone/comments"), client._page)))
 
 
-def test_one_leaves_a_progress_file_alone(tmp_path, one):
+def test_one_leaves_a_checkpoint_file_alone(tmp_path, one):
     client, _, _ = toy()
     progress = tmp_path / "progress.json"
     with pytest.raises(ConfigurationError, match="more than one"):
@@ -868,7 +868,7 @@ def test_a_query_that_take_while_stopped_is_finished(tmp_path):
     query = client.posts().take_while(new).resumable(progress, every=0)
     iterator = iter(query)
     assert ids([next(iterator), next(iterator)]) == ["p0", "p1"]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     assert ids(query) == ["p2"]
     assert json.loads(progress.read_text())["checkpoint"] == {"done": True}
     server.paths.clear()
@@ -1064,18 +1064,18 @@ def test_with_parent_must_come_before_map_or_select(collect):
     assert ids(collect(comments.where(lambda c: c["id"] != "p0c0").with_parent())) == ["p1c0"]
 
 
-def test_shaped_queries_keep_where_to_start_and_their_progress_file(tmp_path):
+def test_shaped_queries_keep_where_to_start_and_their_checkpoint_file(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     comments = client.posts().comments()
     iterator = iter(comments.resumable(progress, every=0).select("id"))
     assert [next(iterator) for _ in range(3)] == [{"id": "p0c0"}, {"id": "p0c1"}, {"id": "p1c0"}]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     checkpoint = iterator.checkpoint
     rest = ["p1c1", "p2c0", "p2c1"]
     assert comments.resume(checkpoint).map(lambda c: c["id"]).collect() == rest
     assert ids(comments.where(bool).resume(checkpoint).collect()) == rest
-    # The same steps, shaped another way, continue the same progress file.
+    # The same steps, shaped another way, continue the same checkpoint file.
     later = comments.where(lambda c: c["id"] != "p2c0").map(lambda c: c["id"])
     assert later.resumable(progress).collect() == ["p1c1", "p2c1"]
 
@@ -1090,7 +1090,7 @@ def test_a_where_changed_between_runs_never_gives_one_parents_children_to_anothe
 
     iterator = iter(comments(lambda post: True))
     assert ids([next(iterator) for _ in range(4)]) == ["p0c0", "p0c1", "p0c2", "p1c0"]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     rest = comments(lambda post: post["id"] != "p1").collect()
     assert [(c["id"], c["post_id"]) for c in rest] == [
         ("p2c0", "p2"),
@@ -1108,7 +1108,7 @@ def test_a_parent_gone_between_runs_leaves_the_next_ones_children_whole(tmp_path
     query = client.posts().comments().resumable(tmp_path / "progress.json", every=0)
     iterator = iter(query)
     assert ids([next(iterator) for _ in range(4)]) == ["p0c0", "p0c1", "p0c2", "p1c0"]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     del server.posts[1]
     assert ids(query.collect()) == ["p2c0", "p2c1", "p2c2"]
 
@@ -1209,7 +1209,7 @@ def test_a_resumable_query_continues_in_a_later_run(tmp_path, mode):
     assert later.collect() == []
 
 
-def test_progress_never_gets_ahead_of_the_loop(tmp_path):
+def test_the_checkpoint_never_gets_ahead_of_the_loop(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     query = client.posts().comments().resumable(progress, every=0)
@@ -1228,18 +1228,18 @@ def test_progress_never_gets_ahead_of_the_loop(tmp_path):
     assert ids(query.collect()) == ["p1c1", "p2c0", "p2c1"]
 
 
-def test_progress_is_saved_from_time_to_time(tmp_path):
+def test_the_checkpoint_is_saved_from_time_to_time(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     iterator = iter(client.posts().comments().resumable(progress, every=3600))
     next(iterator)
     next(iterator)
     assert not progress.exists()
-    iterator.save_progress()
+    iterator.save_checkpoint()
     assert json.loads(progress.read_text())["items"] == 2
 
 
-def test_progress_is_saved_while_the_loop_runs(tmp_path, mode):
+def test_the_checkpoint_is_saved_while_the_loop_runs(tmp_path, mode):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     query = client.posts().comments().resumable(progress, every=0)
@@ -1263,7 +1263,7 @@ def test_progress_is_saved_while_the_loop_runs(tmp_path, mode):
     assert counts == [0, 1, 2, 3, 4, 5]
 
 
-def test_progress_is_saved_when_the_query_stops_by_itself(tmp_path, mode):
+def test_the_checkpoint_is_saved_when_the_query_stops_by_itself(tmp_path, mode):
     client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
     query = client.posts().comments()
 
@@ -1289,13 +1289,13 @@ def test_progress_is_saved_when_the_query_stops_by_itself(tmp_path, mode):
     assert (ended["items"], ended["checkpoint"]) == (6, DONE)
 
 
-def test_a_progress_file_belongs_to_one_query(tmp_path):
+def test_a_checkpoint_file_belongs_to_one_query(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     iterator = iter(client.posts().comments().limit(10).resumable(progress, every=0))
     next(iterator)
     next(iterator)
-    iterator.save_progress()
+    iterator.save_checkpoint()
     with pytest.raises(ConfigurationError, match="different query"):
         client.posts().limit(10).resumable(progress).collect()
     # A limit is a total over every run, and can change between them.
@@ -1332,7 +1332,7 @@ def test_limits_and_page_sizes_can_change_between_runs(tmp_path):
     progress = tmp_path / "progress.json"
     iterator = iter(searchable().search("cats", limit=2).comments().resumable(progress, every=0))
     assert ids([next(iterator), next(iterator), next(iterator)]) == ["p0c0", "p0c1", "p1c0"]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     # The limit and the client's page_size both set the page size of the first request.
     later = searchable(page_size=1).search("cats", limit=3).comments().resumable(progress)
     assert ids(later.collect()) == ["p1c1", "p2c0", "p2c1"]
@@ -1381,7 +1381,7 @@ def test_the_name_of_an_argument_by_position_can_change_between_versions(tmp_pat
     progress = tmp_path / "progress.json"
     iterator = iter(before.post("a").resumable(progress, every=0))
     next(iterator)
-    iterator.save_progress()
+    iterator.save_checkpoint()
     assert ids(after.post("a").resumable(progress).collect()) == ["p1", "p2"]
     # The order they are given in still counts, and so does a parameter with the old name.
     different = [
@@ -1396,11 +1396,11 @@ def test_the_name_of_an_argument_by_position_can_change_between_versions(tmp_pat
     assert len({_fingerprint(query) for query in different}) == len(different)
 
 
-def test_a_progress_file_refuses_a_query_whose_edge_has_other_arguments(tmp_path):
+def test_a_checkpoint_file_refuses_a_query_whose_edge_has_other_arguments(tmp_path):
     progress = tmp_path / "progress.json"
     iterator = iter(searchable().search("cats").comments(order="new").resumable(progress))
     next(iterator)
-    iterator.save_progress()
+    iterator.save_checkpoint()
     with pytest.raises(ConfigurationError, match="different query"):
         searchable().search("cats").comments(order="top").resumable(progress).collect()
 
@@ -1528,11 +1528,11 @@ def test_a_query_continues_with_a_renewed_credential(tmp_path, collect):
         client = Toy(transport=transport)
         instant(client)
         given = {"params": {"access_token": token}, "headers": {"X-Api-Key": token}}
-        return client.paginate("posts", **given).resumable(tmp_path / "posts.progress", every=0)
+        return client.paginate("posts", **given).resumable(tmp_path / "posts.checkpoint", every=0)
 
     iterator = iter(posts("A1"))
     assert ids([next(iterator) for _ in range(3)]) == ["p0", "p1", "p2"]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     asked = len(transport.requests)
     assert ids(collect(posts("B2"))) == ["p3", "p4"]
     for request in transport.requests[asked:]:
@@ -1587,10 +1587,10 @@ def test_a_list_with_a_credential_in_the_body_continues_where_it_stopped(
     for password, stop in itertools.product(("OLD", "NEW"), range(1, len(whole))):
         wanted: list[Any] = []
         collect(posted(part, first(password), cursor, wanted))
-        progress = tmp_path / f"{password}{stop}.progress"
+        progress = tmp_path / f"{password}{stop}.checkpoint"
         iterator = iter(posted(part, first("OLD"), cursor, []).resumable(progress, every=0))
         taken = ids([next(iterator) for _ in range(stop)])
-        iterator.save_progress()
+        iterator.save_checkpoint()
         assert "OLD" not in progress.read_text()
 
         caplog.clear()
@@ -1662,7 +1662,7 @@ def test_a_value_that_was_hidden_and_has_changed_is_named(tmp_path, caplog, name
         iterator = iter(ask(client, value).resumable(progress, every=0))
         for _ in range(count):
             next(iterator)
-        iterator.save_progress()
+        iterator.save_checkpoint()
 
     run("Linux-hunter2", 1)
     run("Linux-hunter2", 1)
@@ -1728,7 +1728,7 @@ def test_fingerprints_are_the_same_in_every_process(tmp_path):
             check=True,
         )
         prints.add(tuple(result.stdout.split()))
-    # A change here would make progress files from earlier releases look like other queries.
+    # A change here would make checkpoint files from earlier releases look like other queries.
     assert prints == {("d87ea53e6b628a3c", "6971cd852ea724e3", "0a0b6ecda367167b")}
 
 
@@ -1738,14 +1738,23 @@ def test_adding_or_removing_a_limit_after_resumable_makes_another_query(tmp_path
     iterator = iter(client.posts().comments().resumable(progress).limit(12))
     for _ in range(4):
         next(iterator)
-    iterator.save_progress()
+    iterator.save_checkpoint()
     with pytest.raises(ConfigurationError, match="different query"):
         client.posts().comments().resumable(progress).collect()
     rest = client.posts().comments().resumable(progress).limit(5).collect()
     assert ids(rest) == ["p1c1"]
 
 
-def test_a_progress_file_from_another_version_is_refused(tmp_path):
+@pytest.mark.parametrize(
+    ("given", "kind"),
+    [("posts.checkpoint", "string"), (Path("posts.checkpoint"), "path"), (b"{}", "string")],
+)
+def test_resume_says_that_a_path_goes_to_resumable(given, kind):
+    with pytest.raises(ConfigurationError, match=f"not a {kind}.*give its path to resumable"):
+        toy()[0].posts().resume(given)
+
+
+def test_a_checkpoint_file_from_another_version_is_refused(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
     query = client.posts().resumable(progress)
@@ -1757,7 +1766,9 @@ def test_a_progress_file_from_another_version_is_refused(tmp_path):
             query.collect()
     for text in ("[]", "", '{"id": "p0"}'):
         progress.write_text(text)
-        with pytest.raises(ConfigurationError, match="is not a progress file; give this query an"):
+        with pytest.raises(
+            ConfigurationError, match="is not a checkpoint file; give this query an"
+        ):
             query.collect()
 
 
@@ -1852,7 +1863,7 @@ def test_a_cancelled_async_call_does_not_leave_the_client_waiting_for_a_token():
     assert asyncio.run(scenario()) == {"items": []}
 
 
-def test_progress_is_saved_when_the_loop_stops_between_saves(tmp_path):
+def test_the_checkpoint_is_saved_when_the_loop_stops_between_saves(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     handled = []
@@ -1893,7 +1904,7 @@ def test_giving_a_step_a_limit_or_taking_it_away_makes_another_query(tmp_path):
         iterator = iter(client.posts(limit=before).resumable(progress))
         for _ in range(7):
             next(iterator)
-        iterator.save_progress()
+        iterator.save_checkpoint()
         with pytest.raises(ConfigurationError, match="different query"):
             client.posts(limit=after).resumable(progress).collect()
     # The number itself can change.
@@ -2030,7 +2041,7 @@ def test_an_empty_step_accepts_any_checkpoint(tmp_path):
     progress = tmp_path / "progress.json"
     iterator = iter(Quiet(client, client.posts()._node).comments().resumable(progress))
     assert ids([next(iterator), next(iterator)]) == ["p0c0", "p0c1"]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     # Before the next run a post with nothing to ask for takes the saved place.
     server.posts.insert(0, {"id": "new", "quiet": True})
     rest = ids(Quiet(client, client.posts()._node).comments().resumable(progress).collect())
@@ -2038,7 +2049,7 @@ def test_an_empty_step_accepts_any_checkpoint(tmp_path):
 
 
 @pytest.mark.parametrize("ending", ["dropped", "closed", "closed asynchronously"])
-def test_an_iterator_ended_late_leaves_newer_progress_alone(tmp_path, ending):
+def test_an_iterator_ended_late_leaves_a_newer_checkpoint_alone(tmp_path, ending):
     progress = tmp_path / "progress.json"
     client, _, _ = toy(ToyServer(posts=10, page_size=5))
     query = client.posts().resumable(progress, every=3600)
@@ -2081,7 +2092,7 @@ def test_checkpoints_keep_no_credential_parameters(tmp_path):
     query = client.paginate("posts", params=secrets)
     iterator = iter(query.resumable(progress, every=0))
     taken = [next(iterator) for _ in range(3)]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     assert "SECRET" not in json.dumps(iterator.checkpoint)
     assert "SECRET" not in progress.read_text()
 

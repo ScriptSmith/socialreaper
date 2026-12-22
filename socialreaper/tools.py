@@ -228,15 +228,15 @@ class CsvWriter:
     column for each of its values, or one cell of JSON with ``fields`` or
     without ``flat``.
 
-    A :meth:`~socialreaper.Query.resumable` query saves its progress as the
-    loop goes, while the rows are still in the temporary file. If the
-    process is then killed, the progress file says those items are done and
-    the CSV does not have them. Pass the query's iterator as ``progress``
-    and its progress is saved only once the CSV is written::
+    A :meth:`~socialreaper.Query.resumable` query saves its checkpoint as
+    the loop goes, while the rows are still in the temporary file. If the
+    process is then killed, the checkpoint file says those items are done and
+    the CSV does not have them. Pass the query's iterator as ``iterator``
+    and its checkpoint is saved only once the CSV is written::
 
-        query = query.resumable("posts.progress")
+        query = query.resumable("posts.checkpoint")
         iterator = iter(query)
-        with CsvWriter("posts.csv", append=query.continuing, progress=iterator) as out:
+        with CsvWriter("posts.csv", append=query.continuing, iterator=iterator) as out:
             for post in iterator:
                 out.write(post)
 
@@ -260,8 +260,8 @@ class CsvWriter:
         names to read, so appending to it needs ``fields``, in the order the
         file was written with.
     :param encoding: Text encoding of the file.
-    :param progress: The iterator of a resumable query whose items are
-        written here, synchronous or asynchronous. Its progress is saved
+    :param iterator: The iterator of a resumable query whose items are
+        written here, synchronous or asynchronous. Its checkpoint is saved
         when the CSV has been written, and not before.
     """
 
@@ -275,7 +275,7 @@ class CsvWriter:
         separator: str = ".",
         headers: bool = True,
         encoding: str = "utf-8",
-        progress: QueryIterator[Any] | AsyncQueryIterator[Any] | None = None,
+        iterator: QueryIterator[Any] | AsyncQueryIterator[Any] | None = None,
     ) -> None:
         self.path = Path(path)
         self.count = 0
@@ -290,7 +290,7 @@ class CsvWriter:
         if append and not headers:
             self._check_headerless()
         self._special = self._open_special()
-        self._held = _hold(progress)
+        self._held = _hold(iterator)
         # Without a buffer, a row is in the file or its write has failed.
         self._spool: IO[bytes] | None = tempfile.TemporaryFile(buffering=0)  # noqa: SIM115
 
@@ -335,10 +335,10 @@ class CsvWriter:
             ) from exc
 
     def close(self) -> None:
-        """Write the CSV file, then save the progress of the ``progress`` iterator.
+        """Write the CSV file, then save the checkpoint of the ``iterator``.
 
         :raises OSError: If the file cannot be written. The error says where
-            the rows are instead, and the progress is not saved.
+            the rows are instead, and the checkpoint is not saved.
         """
         spool, self._spool = self._spool, None
         if spool is None:
@@ -483,7 +483,7 @@ def write_csv(
     fails after some items, those are written, and if it fails before the
     first, a file already at ``path`` stays as it was. A
     :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
-    run adds to the file, and its progress is saved once the file is written.
+    run adds to the file, and its checkpoint is saved once the file is written.
     See :class:`CsvWriter` for the parameters.
     """
     append = append or _continuing(items)
@@ -496,7 +496,7 @@ def write_csv(
         separator=separator,
         headers=headers,
         encoding=encoding,
-        progress=iterator if isinstance(iterator, QueryIterator) else None,
+        iterator=iterator if isinstance(iterator, QueryIterator) else None,
     ) as writer:
         for item in iterator:
             writer.write(item)
@@ -530,13 +530,13 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
     stays as it was. The items go to a temporary file first, which then takes
     its place, so the file is never left half written. A
     :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
-    run adds to the array already in the file, and its progress is saved once
-    the file is written.
+    run adds to the array already in the file, and its checkpoint is saved
+    once the file is written.
 
     If the file cannot be written, for example because the disk is full, the
     items of this run go to a JSON Lines file in the temporary directory,
-    which only its owner can read. The error names it, and the progress is not
-    saved.
+    which only its owner can read. The error names it, and the checkpoint is
+    not saved.
     """
     target = Path(path)
     check_writable(target)
@@ -668,8 +668,8 @@ def _json_array(items: Sequence[Any], indent: int | None) -> str:
 def _hold(
     iterator: Iterator[Any] | QueryIterator[Any] | AsyncQueryIterator[Any] | None,
 ) -> QueryIterator[Any] | AsyncQueryIterator[Any] | None:
-    """A resumable query's iterator, set to save progress only when told to."""
-    if isinstance(iterator, (QueryIterator, AsyncQueryIterator)) and iterator._progress is not None:
+    """A resumable query's iterator, set to save its checkpoint only when told to."""
+    if isinstance(iterator, (QueryIterator, AsyncQueryIterator)) and iterator._file is not None:
         iterator._autosave = False
         return iterator
     return None

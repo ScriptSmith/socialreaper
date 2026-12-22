@@ -30,6 +30,7 @@ import itertools
 import json
 import logging
 import operator
+import os
 import re
 import time
 from collections import Counter
@@ -81,7 +82,6 @@ from .transport import TransportError
 from .util import _signature, check_extra_keywords, get
 
 if TYPE_CHECKING:
-    import os
     from typing import Self
 
     from .client import Client
@@ -1333,12 +1333,12 @@ def _call(function: Callable[[], R]) -> R:
         raise RuntimeError("a Call's function raised StopIteration") from exc
 
 
-#: The version of the progress file's format. Files of another version are refused.
-_PROGRESS_VERSION = 3
+#: The version of the checkpoint file's format. Files of another version are refused.
+_FILE_VERSION = 3
 
 
 @dataclass
-class _Progress:
+class _CheckpointFile:
     """A file that keeps a query's checkpoint between runs."""
 
     path: Path
@@ -1373,22 +1373,22 @@ class _Progress:
             data = None
         if isinstance(data, dict) and "command" in data:
             raise ConfigurationError(
-                f"{self.path} holds the progress of a socialreaper command, which only the "
+                f"{self.path} holds the checkpoint of a socialreaper command, which only the "
                 "command can continue; give this query another file"
             )
         if not isinstance(data, dict) or "checkpoint" not in data:
             raise ConfigurationError(
-                f"{self.path} is not a progress file; give this query another file, or delete "
+                f"{self.path} is not a checkpoint file; give this query another file, or delete "
                 "this one"
             )
-        if data.get("version") != _PROGRESS_VERSION:
+        if data.get("version") != _FILE_VERSION:
             raise ConfigurationError(
                 f"{self.path} was written by another version of socialreaper, and this one "
                 "cannot continue it; delete it to start again, or give this query another file"
             )
         if data.get("query") != self.query:
             raise ConfigurationError(
-                f"{self.path} holds the progress of a different query; delete it to start "
+                f"{self.path} holds the checkpoint of a different query; delete it to start "
                 "this one, or give this query its own file"
             )
         changed = _changed(data.get("hidden"), self.traces)
@@ -1407,7 +1407,7 @@ class _Progress:
 
     def save(self, checkpoint: State | None, items: int) -> None:
         data = {
-            "version": _PROGRESS_VERSION,
+            "version": _FILE_VERSION,
             "query": self.query,
             "hidden": self.traces,
             "items": self.before + items,
@@ -1586,13 +1586,13 @@ class _Cursor(Generic[T]):
         client: Client,
         node: Node[T],
         checkpoint: State | None,
-        progress: _Progress | None = None,
+        file: _CheckpointFile | None = None,
     ) -> None:
         self._client = client
         self._node = node
         self._flow: Flow[T] | None = None
         self._finished = _is_done(checkpoint)
-        self._progress = progress
+        self._file = file
         self._autosave = True
         self._saved_at = time.monotonic()
         self._items = 0
@@ -1601,15 +1601,15 @@ class _Cursor(Generic[T]):
         #: first request.
         self.checkpoint: State | None = checkpoint
         # The checkpoint and item count as of the last item the caller has
-        # finished with, which is what the progress file records.
+        # finished with, which is what the checkpoint file records.
         self._handled: tuple[State | None, int] = (checkpoint, 0)
         self._unsaved = False
         # Called when the next item needs a request or a wait, before it is
         # made, so that whoever holds the items so far can write them out.
         self._before_io: Callable[[], None] | None = None
 
-    def save_progress(self) -> None:
-        """Write :attr:`checkpoint` to the query's progress file, if it has one.
+    def save_checkpoint(self) -> None:
+        """Write :attr:`checkpoint` to the query's checkpoint file, if it has one.
 
         Queries made with :meth:`Query.resumable` do this by themselves.
         """
@@ -1621,9 +1621,9 @@ class _Cursor(Generic[T]):
         self._unsaved = True
 
     def _save(self) -> None:
-        """Write what the caller has finished with to the progress file."""
-        if self._progress is not None:
-            self._progress.save(*self._handled)
+        """Write what the caller has finished with to the checkpoint file."""
+        if self._file is not None:
+            self._file.save(*self._handled)
             self._saved_at = time.monotonic()
         self._unsaved = False
 
@@ -1637,8 +1637,8 @@ class _Cursor(Generic[T]):
     def _save_in_time(self) -> None:
         if (
             self._autosave
-            and self._progress is not None
-            and time.monotonic() - self._saved_at >= self._progress.every
+            and self._file is not None
+            and time.monotonic() - self._saved_at >= self._file.every
         ):
             self._save()
 
@@ -1682,29 +1682,29 @@ class _Cursor(Generic[T]):
     def close(self) -> None:
         """Stop early and release the flow.
 
-        A :meth:`Query.resumable` query also writes its progress, up to the
+        A :meth:`Query.resumable` query also writes its checkpoint, as of the
         last item the loop finished with, unless something else has written
-        the progress file since this iterator last read or wrote it, such as
+        the checkpoint file since this iterator last read or wrote it, such as
         a later iteration of the same query.
         """
         if self._flow is not None:
             self._flow.close()
             self._flow = None
-        if self._autosave and self._unsaved and not self._progress_changed():
+        if self._autosave and self._unsaved and not self._file_changed():
             self._save()
 
     def __del__(self) -> None:
         # A loop that stops on an exception, Ctrl-C among them, drops its
-        # iterator without closing it. Progress since the last save would
+        # iterator without closing it. The items since the last save would
         # otherwise be collected again by the next run. An iterator kept
         # alive meanwhile, by a traceback for one, must not write over what
         # a later iteration of the same query saved.
         with contextlib.suppress(Exception):
-            if self._autosave and self._unsaved and not self._progress_changed():
+            if self._autosave and self._unsaved and not self._file_changed():
                 self._save()
 
-    def _progress_changed(self) -> bool:
-        return self._progress is not None and self._progress.changed()
+    def _file_changed(self) -> bool:
+        return self._file is not None and self._file.changed()
 
 
 class QueryIterator(_Cursor[T], Iterator[T]):
@@ -1781,7 +1781,7 @@ class Query(Generic[T]):
         self._client = client
         self._node = _keyed(node, self._key)
         self._start: State | None = None
-        self._progress: _Progress | None = None
+        self._file: _CheckpointFile | None = None
         self._known = known
         # What skip_errors() was given, for the steps that follow.
         self._skip: tuple[SkipRule, ...] = ()
@@ -1802,19 +1802,19 @@ class Query(Generic[T]):
     def __aiter__(self) -> AsyncQueryIterator[T]:
         return AsyncQueryIterator(self._client, self._node, *self._open())
 
-    def _open(self) -> tuple[State | None, _Progress | None]:
-        """Where an iteration starts, and the progress file it keeps, if any."""
-        if self._progress is None:
+    def _open(self) -> tuple[State | None, _CheckpointFile | None]:
+        """Where an iteration starts, and the checkpoint file it keeps, if any."""
+        if self._file is None:
             self._refuse_gaps(self._start, "start again without the checkpoint")
             return self._start, None
-        progress = replace(self._progress, query=_fingerprint(self), traces=_traces(self), before=0)
+        file = replace(self._file, query=_fingerprint(self), traces=_traces(self), before=0)
         if self._start is not None:
-            progress.seen = progress.read()
+            file.seen = file.read()
             start = self._start
         else:
-            start = progress.load()
-        self._refuse_gaps(start, f"delete {progress.path} to start again")
-        return start, progress
+            start = file.load()
+        self._refuse_gaps(start, f"delete {file.path} to start again")
+        return start, file
 
     def _raised(self, checkpoint: State | None) -> tuple[str, int, int | None] | None:
         """The first step whose limit is too high now to continue ``checkpoint``, if there is one.
@@ -1885,11 +1885,11 @@ class Query(Generic[T]):
         """Whether a :meth:`resumable` query is to add to the output of earlier runs.
 
         True once they have given any items, or one of them has finished.
-        Runs that failed before their first item leave a progress file too,
+        Runs that failed before their first item leave a checkpoint file too,
         and the next run continues from it, but they have no output to add
         to: a file already there holds something older, and is replaced.
         """
-        return self._progress is not None and self._progress.has_output()
+        return self._file is not None and self._file.has_output()
 
     def collect(self) -> list[T]:
         """Collect every item into a list."""
@@ -1927,7 +1927,7 @@ class Query(Generic[T]):
         :raises ConfigurationError: If it has more than one. :meth:`first`
             takes the first of several.
         """
-        iterator = iter(self._without_progress())
+        iterator = iter(self._without_file())
         try:
             return self._only(list(itertools.islice(iterator, 2)))
         finally:
@@ -1935,7 +1935,7 @@ class Query(Generic[T]):
 
     async def aone(self) -> T:
         """The only item, asynchronously. See :meth:`one`."""
-        iterator = self._without_progress().__aiter__()
+        iterator = self._without_file().__aiter__()
         found: list[T] = []
         try:
             async for item in iterator:
@@ -1946,9 +1946,9 @@ class Query(Generic[T]):
         finally:
             iterator.close()
 
-    def _without_progress(self) -> Self:
+    def _without_file(self) -> Self:
         query = self._copy(self._node)
-        query._progress = None
+        query._file = None
         return query
 
     def _only(self, found: list[T]) -> T:
@@ -1981,18 +1981,26 @@ class Query(Generic[T]):
 
         The checkpoint comes from :attr:`QueryIterator.checkpoint` or from the
         ``checkpoint`` of an :class:`~socialreaper.ApiError`, and must have
-        been made by a query built the same way as this one.
+        been made by a query built the same way as this one. To continue from
+        a checkpoint file, give its path to :meth:`resumable`.
 
-        :raises ConfigurationError: When iterated, if the checkpoint is not one
-            that this query makes, or if a step has a higher limit than the one
-            that made the query leave items out before the checkpoint.
+        :raises ConfigurationError: At once, if the checkpoint is a string or a
+            path. When iterated, if it is not one that this query makes, or if a
+            step has a higher limit than the one that made the query leave items
+            out before the checkpoint.
         """
+        if isinstance(checkpoint, (str, bytes, os.PathLike)):
+            kind = "path" if isinstance(checkpoint, os.PathLike) else "string"
+            raise ConfigurationError(
+                f"resume() takes a checkpoint, which is a dictionary, not a {kind}; to continue "
+                "from a checkpoint file, give its path to resumable()"
+            )
         query = self._copy(self._node)
         query._start = checkpoint
         return query
 
     def resumable(self, path: str | os.PathLike[str], *, every: float = 10.0) -> Self:
-        """Keep progress in a file, and continue from it when run again.
+        """Keep the checkpoint in a file, and continue from it when run again.
 
         The checkpoint is written to ``path`` every ``every`` seconds, when the
         query stops with an error, when it finishes, and when the loop stops
@@ -2009,12 +2017,12 @@ class Query(Generic[T]):
         writers in :mod:`socialreaper.tools` add to their file, instead of
         replacing it, when given a query that is :attr:`continuing`. A
         :class:`~socialreaper.tools.CsvWriter` in a loop of your own needs
-        the iterator as its ``progress``; see there.
+        the query's iterator as well; see there.
 
-        :param path: The progress file. Use one per query.
+        :param path: The checkpoint file. Use one per query.
         :param every: Seconds between saves while the query runs.
         :raises ConfigurationError: When iterated, if ``path`` holds the
-            progress of a different query: one whose steps or their
+            checkpoint of a different query: one whose steps or their
             arguments differ, that adds or drops :meth:`limit`, or that
             gives a step a limit it did not have or takes one away. The
             numbers given as limits can change between runs, and so can the
@@ -2023,7 +2031,7 @@ class Query(Generic[T]):
             the query leave items out.
         """
         query = self._copy(self._node)
-        query._progress = _Progress(Path(path), max(0.0, every))
+        query._file = _CheckpointFile(Path(path), max(0.0, every))
         return query
 
     def skip_errors(self, *errors: SkipRule) -> Self:
@@ -2206,7 +2214,7 @@ class Query(Generic[T]):
 
             threads = youtube.channel("@BBCNews").videos(limit=10).comments()
             comments = threads.map(lambda thread: thread["snippet"]["topLevelComment"])
-            write_jsonl(comments.resumable("comments.progress"), "comments.jsonl")
+            write_jsonl(comments.resumable("comments.checkpoint"), "comments.jsonl")
 
         The result is a plain :class:`Query`, because the steps that follow
         from items, such as ``.comments()``, read them as the API returned
@@ -2224,7 +2232,7 @@ class Query(Generic[T]):
         _check_function("map", fn)
         query: Query[U] = Query(self._client, Mapped(self._node, fn, keeps_keys=False))
         query._start = self._start
-        query._progress = self._progress
+        query._file = self._file
         query._steps = self._steps
         query._limits = self._limits
         query._skip = self._skip

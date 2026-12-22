@@ -65,7 +65,7 @@ Three things in this module follow from that:
   pays for a page of 100.
 - No expansions are asked for unless you name them.
 
-A query that continues from a checkpoint, or from a progress file of
+A query that continues from a checkpoint, or from a checkpoint file of
 `resumable()` or `--checkpoint`, asks again for the page it stopped in and
 skips the posts it already gave. X bills that page again, unless both runs
 fall on the same UTC day. `users()` and `posts()` ask only for the ids and

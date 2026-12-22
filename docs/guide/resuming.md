@@ -13,24 +13,24 @@ is taken from the query again when it resumes.
 
 ## Starting the same script again
 
-The simplest way is to give the query a progress file with
+The simplest way is to give the query a checkpoint file with
 {meth}`~socialreaper.Query.resumable`:
 
 ```python
 from socialreaper.tools import write_jsonl
 
 query = youtube.channel("@BBCNews").videos().comments()
-write_jsonl(query.resumable("comments.progress"), "comments.jsonl")
+write_jsonl(query.resumable("comments.checkpoint"), "comments.jsonl")
 ```
 
 The first run starts from the beginning and keeps its place in
-`comments.progress` as it goes. If it stops for any reason, an error, a
+`comments.checkpoint` as it goes. If it stops for any reason, an error, a
 quota, Ctrl-C or a crash, run the script again: it continues from where it
 stopped, and the writer adds to `comments.jsonl` instead of replacing it.
 Once the query has finished, running the script again collects nothing; delete
-the progress file to start over.
+the checkpoint file to start over.
 
-Progress is kept even while no items come, as in a query whose `where` keeps
+The checkpoint moves on even while no items come, as in a query whose `where` keeps
 one comment in a thousand, or an edge that is empty for most items. A quota
 that runs out before the next item does not make the next run repeat those
 requests.
@@ -42,11 +42,11 @@ it replaces the file once it has an item, or ends without any.
 The same works for a loop of your own:
 
 ```python
-for comment in query.resumable("comments.progress"):
+for comment in query.resumable("comments.checkpoint"):
     save(comment)
 ```
 
-Progress is written every ten seconds (`every=` changes that), when the query
+The file is written every ten seconds (`every=` changes that), when the query
 stops with an error, when it finishes, and when the loop stops early, whether
 by `break`, an exception or Ctrl-C. It only ever records items that the loop
 has asked past, so nothing is skipped: the item the loop was on when it
@@ -55,16 +55,16 @@ seconds.
 
 That holds as long as `save` has stored each item by the time the loop asks
 for the next, as `JsonlWriter` does. `CsvWriter` writes its file only when it
-is closed, so after a hard crash the progress file could say that items are
-done which the CSV never got. Give it the iterator, and it saves the progress
+is closed, so after a hard crash the checkpoint file could say that items are
+done which the CSV never got. Give it the iterator, and it saves the checkpoint
 once the CSV is written:
 
 ```python
 from socialreaper.tools import CsvWriter
 
-query = query.resumable("comments.progress")
+query = query.resumable("comments.checkpoint")
 iterator = iter(query)
-with CsvWriter("comments.csv", append=query.continuing, progress=iterator) as out:
+with CsvWriter("comments.csv", append=query.continuing, iterator=iterator) as out:
     for comment in iterator:
         out.write(comment)
 ```
@@ -76,13 +76,13 @@ itself.
 The writers can only tell that a query is continuing when they are given the
 query itself. Wrapped in a generator expression, or in a progress bar such as
 `tqdm`, it is like any other iterable: the writer replaces its file instead of
-adding to it, and `write_csv` cannot hold the progress back until the CSV is
+adding to it, and `write_csv` cannot hold the checkpoint back until the CSV is
 written. To change the items, use {meth}`~socialreaper.Query.select`,
 {meth}`~socialreaper.Query.map` or {meth}`~socialreaper.Query.where`, which
 return a query (see [](queries.md)):
 
 ```python
-query = youtube.channel("@BBCNews").videos().comments().resumable("comments.progress")
+query = youtube.channel("@BBCNews").videos().comments().resumable("comments.checkpoint")
 write_csv(query.select("id", text="snippet.topLevelComment.snippet.textOriginal"), "comments.csv")
 ```
 
@@ -93,7 +93,7 @@ any items, or one has finished. It counts the items that the loop has asked
 past, whether it wrote them or not, so leave items out with `where` instead
 of in the loop.
 
-Use one progress file per query. The file records which query it belongs to,
+Use one checkpoint file per query. The file records which query it belongs to,
 and a different query refuses it with a `ConfigurationError`. A query is known
 by its platform and its steps, with the arguments given to each, so changing
 an argument of any step, adding or removing a `.limit()`, or giving a step a
@@ -133,11 +133,11 @@ A limit on a later step counts for each parent, as in
 has finished with, so a higher limit could not get the rest of that video's
 comments. Once a query has gone past a video that had more than 20, a higher
 limit raises a `ConfigurationError` that names the step and both limits. Go on
-with the old limit, or delete the progress file to start again. As long as no
+with the old limit, or delete the checkpoint file to start again. As long as no
 video has been cut short, the limit can go up. It can always be lowered, which
 counts for the videos still to come.
 
-A progress file written by another version of socialreaper may be refused
+A checkpoint file written by another version of socialreaper may be refused
 too; delete it to start again. 2.0.0b2 refuses the files of 2.0.0b1.
 
 The command line follows the same rules with `--checkpoint FILE`, in a file of
@@ -174,6 +174,10 @@ for comment in query.resume(checkpoint):
     save(comment)
 ```
 
+`resume()` takes the checkpoint and `resumable()` the path of a file that it
+keeps by itself. The two do not mix: the file of `resumable()` holds more than
+the checkpoint.
+
 The resumed query continues with the item after the last one you received.
 It fetches the page it stopped on again and leaves out the items it has
 given, going by their ids, so nothing is repeated and nothing is lost.
@@ -199,7 +203,7 @@ while True:
     save(item)
 ```
 
-## Saving progress yourself
+## Saving checkpoints yourself
 
 To keep checkpoints somewhere other than a file, keep the iterator and store
 its `checkpoint` from time to time:

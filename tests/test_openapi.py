@@ -520,10 +520,10 @@ def test_graphql_continues_whatever_its_cursor_is_called(tmp_path, collect, curs
         )
         return Query(client, node), transport
 
-    progress = tmp_path / "issues.progress"
+    progress = tmp_path / "issues.checkpoint"
     iterator = iter(query("OLD", *pages)[0].resumable(progress, every=0))
     taken = [next(iterator) for _ in range(3)]
-    iterator.save_progress()
+    iterator.save_checkpoint()
     saved = json.loads(progress.read_text())["checkpoint"]
     assert "OLD" not in progress.read_text()
     same, renewed = query("OLD", *pages[1:]), query("NEW", *pages[1:])

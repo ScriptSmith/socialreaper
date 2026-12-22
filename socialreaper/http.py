@@ -95,8 +95,8 @@ def credential_header(name: str) -> bool:
 class Hidden(str):
     """``"REDACTED"`` in place of a value, with a trace that tells whether the value has changed.
 
-    The trace is two hex digits of the value's hash. Progress files keep it, so it must be
-    of no use for finding out a password. It lets somebody rule out guesses, and two digits
+    The trace is two hex digits of the value's hash. Checkpoint files keep it, so it must
+    be of no use for finding out a password. It lets somebody rule out guesses, and two digits
     still leave forty of the ten thousand most common passwords. The price is that one change
     in 256 goes unnoticed. A salt would make it worse: every file with a salt of its own would
     rule out more guesses.

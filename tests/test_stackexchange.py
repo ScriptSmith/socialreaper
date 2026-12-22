@@ -608,7 +608,7 @@ def test_a_lookup_by_ids_resumes_under_another_page_size(tmp_path, before, after
         client = StackExchange(None, transport=transport, min_interval=0, page_size=page_size)
         iterator = iter(client.questions([1, 2, 3, 4]).resumable(tmp_path / "progress.json"))
         found = [question["question_id"] for question in itertools.islice(iterator, take)]
-        iterator.save_progress()
+        iterator.save_checkpoint()
         requests.append(paths(transport))
         return found
 

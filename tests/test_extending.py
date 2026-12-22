@@ -1086,7 +1086,7 @@ def test_a_step_of_its_own_counts_its_limit_over_every_run(tmp_path, collect):
         checkpoint = json.loads(json.dumps(iterator.checkpoint))
         iterator.close()
         assert head + collect(threads().resume(checkpoint)) == [1, 2, 3, 4] * 2
-    path = tmp_path / "thread.progress"
+    path = tmp_path / "thread.checkpoint"
     assert collect(threads().resumable(path)) == [1, 2, 3, 4] * 2
     assert collect(threads().resumable(path)) == []
 
@@ -1157,11 +1157,11 @@ def test_a_step_from_a_mixin_tells_queries_apart(tmp_path):
     client, _, _ = toy(ToyServer(posts=2, comments=3))
     posts = _MixedPosts(client, client.posts()._node)
     posts._steps = client.posts()._steps
-    path = tmp_path / "comments.progress"
+    path = tmp_path / "comments.checkpoint"
     iterator = iter(posts.comments(sort="new").resumable(path))
     for _ in range(3):
         next(iterator)
-    iterator.save_progress()
+    iterator.save_checkpoint()
     with pytest.raises(ConfigurationError, match="a different query"):
         posts.comments(sort="top").resumable(path).collect()
     assert len(posts.comments(sort="new").resumable(path).collect()) == 3
@@ -1469,10 +1469,10 @@ def test_a_default_of_the_client_gives_way_to_the_caller_and_stays_out_of_checkp
     assert collect(later) == [{"id": "chess2"}, {"id": "chess3"}]
 
 
-def test_source_keeps_the_progress_of_one_setting_from_another(tmp_path):
+def test_source_keeps_the_checkpoint_of_one_setting_from_another(tmp_path):
     progress = tmp_path / "progress.json"
     assert len(board()[0].posts().resumable(progress).collect()) == 3
-    with pytest.raises(ConfigurationError, match="progress of a different query"):
+    with pytest.raises(ConfigurationError, match="checkpoint of a different query"):
         board("chess")[0].posts().resumable(progress).collect()
     assert board()[0].posts().resumable(progress).collect() == []
 

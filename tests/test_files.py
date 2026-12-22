@@ -13,7 +13,7 @@ import pytest
 
 from socialreaper import cli
 from socialreaper.files import replacing
-from socialreaper.query import _Progress
+from socialreaper.query import _CheckpointFile
 from socialreaper.testing import Cassette
 from socialreaper.tools import write_csv, write_json, write_jsonl
 
@@ -26,7 +26,7 @@ WRITERS: dict[str, Callable[[Path], object]] = {
     "json": lambda path: write_json([{"id": 1}], path),
     "jsonl": lambda path: write_jsonl([{"id": 1}], path),
     "cassette": lambda path: Cassette(path).save(),
-    "progress": lambda path: _Progress(path, 0).save(None, 1),
+    "checkpoint file": lambda path: _CheckpointFile(path, 0).save(None, 1),
     "checkpoint": lambda path: cli._save_checkpoint(path, {}, None, 1),
 }
 every_writer = pytest.mark.parametrize("write", list(WRITERS.values()), ids=list(WRITERS))
