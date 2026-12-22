@@ -184,6 +184,9 @@ is final. The old names are gone without aliases.
 - A parameter given with `-P` that looks like a misspelt option gives one line in
   the words of the command. It used to be Python's own warning, with a path and a
   line of code.
+- JSON on a terminal shows every control character in the text of an item as an
+  escape. Those from U+007F to U+009F went through as they were, and some
+  terminals act on them.
 - Errors no longer repeat a credential from the line, such as the value in
   `--token=...` before the platform.
 - A run that fails after some items names `--skip-errors`, if that would have

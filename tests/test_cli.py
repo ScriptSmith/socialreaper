@@ -248,6 +248,42 @@ def test_no_color_and_the_options_turn_styling_off_or_on(monkeypatch):
     assert "--color is one of auto, always, never" in err
 
 
+UNKIND = {"id": "p0", "\x9b2Jkey\x7f": "\x1b[2Jgone\r\x9b\x80\ttab \u00a0\u00e9"}
+
+
+@pytest.fixture
+def unkind(monkeypatch):
+    """Make the first post hold control characters, in a key as well as in a value."""
+
+    def on_create(client: CliToy) -> None:
+        client.server.posts[0] = dict(UNKIND)
+
+    monkeypatch.setattr(CliToy, "on_create", on_create)
+
+
+@pytest.mark.usefixtures("unkind")
+@pytest.mark.parametrize("command", ["posts --total 1", "posts --total 1 -f json", "fetch posts"])
+@pytest.mark.parametrize("style", ["", "--color always", "--color never --pretty never"])
+def test_json_on_a_terminal_holds_no_control_characters(command, style):
+    out = plain(run_on_terminal("toy", *command.split(), *style.split()))
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", out)
+    assert "\\u009b2Jkey\\u007f" in out
+    assert "\u00a0\u00e9" in out
+    data = json.loads(out)
+    items = data["items"] if command == "fetch posts" else data
+    assert (items if isinstance(items, dict) else items[0]) == UNKIND
+
+
+@pytest.mark.usefixtures("unkind")
+@pytest.mark.parametrize("style", ["", "--color always", "--pretty always"])
+def test_json_in_a_pipe_or_a_file_holds_the_text_as_it_came(tmp_path, style):
+    for output in ([], ["-o", "p.jsonl"]):
+        _, out, _ = run("toy", "posts", "--total", "1", *style.split(), *output)
+        text = plain((tmp_path / "p.jsonl").read_text(encoding="utf-8") if output else out)
+        assert "\x9b2Jkey\x7f" in text
+        assert json.loads(text) == UNKIND
+
+
 def test_a_pretty_json_array_still_parses():
     status, out, _ = run("-f", "json", "--pretty", "always", "toy", "posts", "--limit", "2")
     assert status == 0

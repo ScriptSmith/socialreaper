@@ -83,8 +83,10 @@ every item:
 socialreaper twitch top-games --limit 100 -f csv | gzip > games.csv.gz
 ```
 
-On a terminal, control characters in the text of a CSV are shown as escapes
-such as `\x1b`, so that they cannot do anything there.
+On a terminal, control characters in the text of an item are shown as escapes,
+so that they cannot do anything there: `\x9b` in a CSV, and `\u009b` in JSON,
+which any JSON reader turns back into the character. Files and pipes get the
+text as it came, also with `--color always` or `--pretty always`.
 
 When the items go to a file or a pipe, or are CSV, a progress line on the
 terminal shows how many have come and how fast, the requests sent, how many

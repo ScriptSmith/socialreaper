@@ -94,6 +94,8 @@ _HIDDEN = {name for name in dir(Client) if not name.startswith("_")} | {
 _QUERY_MAKERS = frozenset({"_each", "_look_up", "_query", "call", "paginate"})
 #: Every control character but a tab and a newline.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+#: Those that JSON text can hold as they are.
+_CONTROL_IN_JSON = re.compile(r"[\x7f-\x9f]")
 _PARAM = re.compile(r"^\s*:param (\w+):\s*(.*)$")
 _TRUE = ("true", "yes", "1")
 _FALSE = ("false", "no", "0")
@@ -1439,7 +1441,9 @@ class _Stream:
     """Writes items to a text stream as JSON Lines or as one JSON array.
 
     With ``indent``, each item is spread over several lines, which is easier
-    to read on a terminal but is no longer JSON Lines.
+    to read on a terminal but is no longer JSON Lines. On a terminal every
+    control character in the text is a JSON escape, for the reason that
+    :class:`_CsvText` has, and the output is still JSON.
     """
 
     def __init__(
@@ -1456,6 +1460,7 @@ class _Stream:
         self._close = close
         self._indent = indent
         self._color = color
+        self._terminal = _is_terminal(stream)
         self.count = 0
 
     def write(self, item: Any) -> None:
@@ -1470,6 +1475,8 @@ class _Stream:
     def _write(self, item: Any, *, ascii: bool) -> None:
         level = 1 if self._array and self._indent is not None else 0
         text = _render(item, indent=self._indent, color=self._color, level=level, ascii=ascii)
+        if self._terminal:
+            text = _CONTROL_IN_JSON.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
         if self._array:
             self._stream.write(("," if self.count else "[") + "\n  " + text)
         else:
