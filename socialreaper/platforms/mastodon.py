@@ -302,10 +302,18 @@ def _flags(**flags: bool) -> dict[str, Any]:
     return {name: True for name, on in flags.items() if on}
 
 
+def _timeline_options(local: bool, remote: bool, only_media: bool) -> dict[str, Any]:
+    if local and remote:
+        raise ConfigurationError(
+            "local and remote cannot be combined: Mastodon ignores them when it gets both"
+        )
+    return _flags(local=local, remote=remote, only_media=only_media)
+
+
 def _tag_options(
     local: bool, remote: bool, only_media: bool, any: Many, all: Many, none: Many
 ) -> dict[str, Any]:
-    options = _flags(local=local, remote=remote, only_media=only_media)
+    options = _timeline_options(local, remote, only_media)
     for name, tags in (("any[]", any), ("all[]", all), ("none[]", none)):
         names = [str(tag).lstrip("#") for tag in listify(tags)]
         if names:
@@ -626,10 +634,13 @@ class Mastodon(Client):
     ) -> Statuses:
         """Public statuses with a hashtag, newest first.
 
+        Mastodon goes by the first four hashtags in each of ``any``, ``all``
+        and ``none``, and ignores the rest.
+
         :param tag: The hashtag, with or without the ``#``.
         :param limit: Most statuses to return.
         :param local: Only statuses posted on this instance.
-        :param remote: Only statuses from other servers.
+        :param remote: Only statuses from other servers. Not with ``local``.
         :param only_media: Only statuses with media attached.
         :param any: Also statuses with any of these hashtags.
         :param all: Only statuses that have all of these hashtags too.
@@ -657,10 +668,10 @@ class Mastodon(Client):
 
         :param limit: Most statuses to return.
         :param local: Only statuses posted on this instance.
-        :param remote: Only statuses from other servers.
+        :param remote: Only statuses from other servers. Not with ``local``.
         :param only_media: Only statuses with media attached.
         """
-        options = {**_flags(local=local, remote=remote, only_media=only_media), **params}
+        options = {**_timeline_options(local, remote, only_media), **params}
         return Statuses(self, self._list("api/v1/timelines/public", limit, STATUSES, options))
 
     def search_accounts(

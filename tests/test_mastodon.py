@@ -833,6 +833,20 @@ def test_page_sizes_follow_the_limit_and_the_endpoint():
     assert sizes(lambda c: c.hashtag("python", limit=3), page_size=10) == "3"
 
 
+def test_local_and_remote_together_are_refused():
+    # Mastodon ignores each of the two when it is given both.
+    client, transport = offline(json_response([]))
+    for build in (
+        lambda: client.timeline(local=True, remote=True),
+        lambda: client.hashtag("python", local=True, remote=True),
+        lambda: client.search_hashtags("x").statuses(local=True, remote=True),
+    ):
+        with pytest.raises(ConfigurationError, match="local and remote"):
+            build()
+    client.timeline(remote=True).collect()
+    assert [request.params for request in transport.requests] == [{"remote": "true", "limit": "40"}]
+
+
 def test_extra_parameters_go_to_the_api_and_win():
     client, transport = offline(json_response([]), json_response([]))
     client.account(id="1").statuses(tagged="#Python", since_id="100").collect()

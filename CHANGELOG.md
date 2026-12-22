@@ -75,6 +75,8 @@ is final. The old names are gone without aliases.
   where it raised httpx's own exceptions.
 - `clips(until=...)` on Twitch raises `ConfigurationError` without `since`,
   since Twitch ignores an end that has no start.
+- `timeline()` and `hashtag()` on Mastodon raise `ConfigurationError` for `local`
+  and `remote` together, since Mastodon then ignores both.
 - A GraphQL query that does not select both `hasNextPage` and `endCursor`
   raises `ConfigurationError`, and a page that promises another without a
   cursor raises `SchemaError`. Both used to end the collection quietly. The
