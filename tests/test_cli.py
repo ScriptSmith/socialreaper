@@ -1012,6 +1012,41 @@ def test_generic_commands():
     assert "List the comments on a post" in out
 
 
+def describe(monkeypatch, *operations: tuple[str, str, str]) -> None:
+    """Give each client the command line creates a description of these ids, paths and summaries."""
+    index = {
+        "socialreaper_index": 1,
+        "operations": {
+            id: {"method": "GET", "path": path, "summary": summary}
+            for id, path, summary in operations
+        },
+    }
+    monkeypatch.setattr(CliToy, "on_create", lambda client: setattr(client, "_spec_source", index))
+
+
+def test_operations_on_a_terminal_hold_no_control_characters(monkeypatch):
+    describe(monkeypatch, ("a", "/a", "Plain"), ("b\x1b[2J", "/b\x9b", "In \x1b[31mred\x07"))
+    # The columns are as wide as what the terminal shows.
+    assert run_on_terminal("toy", "operations") == (
+        "a         GET /a  Plain\n" + r"b\x1b[2J  GET /b\x9b  In \x1b[31mred\x07" + "\n"
+    )
+    # A file or a pipe gets the text as it came.
+    assert run("toy", "operations")[1] == (
+        "a      GET /a  Plain\nb\x1b[2J  GET /b\x9b  In \x1b[31mred\x07\n"
+    )
+    err = Terminal()
+    argv = ["toy", "call", "b2", "--progress", "never"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=io.StringIO(), stderr=err) == 2
+    assert err.getvalue() == "socialreaper: no operation called 'b2'; closest: b\\x1b[2J\n"
+
+
+def test_each_operation_has_one_line(monkeypatch):
+    describe(monkeypatch, ("a\nb", "/a\tb", "Two\r\nlines"), ("c", "/c", ""))
+    table = "a b  GET /a b  Two lines\nc    GET /c\n"
+    assert run_on_terminal("toy", "operations") == table
+    assert run("toy", "operations")[1] == table
+
+
 def test_fetch_writes_to_a_file_and_follows_pretty(tmp_path):
     status, out, err = run("toy", "fetch", "posts", "-o", "out/r.json")
     assert (status, out, err) == (0, "", "")

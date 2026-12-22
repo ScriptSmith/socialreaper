@@ -1983,9 +1983,17 @@ def _build(
         _refuse_unused(first, words.settings)
         if first == "operations":
 
+            def in_a_row(text: str) -> str:
+                """Text of the API's description, which can come from the network, on one line."""
+                line = " ".join(text.split())
+                return _escaped(line) if _is_terminal(stdout) else line
+
             def list_operations() -> None:
                 found = client.operations(target or "")
-                rows = [(op.id, f"{op.method} {op.path}  {op.summary}") for op in found]
+                rows = [
+                    (in_a_row(op.id), f"{op.method} {in_a_row(op.path)}  {in_a_row(op.summary)}")
+                    for op in found
+                ]
                 stdout.write("\n".join(_table(rows, indent="")) + "\n")
 
             return list_operations
