@@ -855,7 +855,11 @@ class Bluesky(Client):
         return query
 
     def profiles(self, actors: Many, /, **params: Any) -> Profiles:
-        """Several accounts, by handle, DID or profile URL. Unknown ones are left out."""
+        """Several accounts, by handle, DID or profile URL. Unknown ones are left out.
+
+        :param actors: Handles (``bsky.app`` or ``@bsky.app``), DIDs
+            (``did:plc:...``) or bsky.app profile URLs.
+        """
         wanted = unique(_actor(actor) for actor in listify(actors))
         nodes = [
             Paged(
@@ -894,7 +898,10 @@ class Bluesky(Client):
         return query
 
     def posts(self, posts: Many, /, **params: Any) -> Posts:
-        """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out."""
+        """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out.
+
+        :param posts: The posts' bsky.app URLs or ``at://`` URIs.
+        """
         located = Concat([self._located(post, POST, required=False) for post in listify(posts)])
 
         def fetch(uris: list[str]) -> Node[Item]:
@@ -961,6 +968,7 @@ class Bluesky(Client):
     def search_profiles(self, query: str, *, limit: int | None = None, **params: Any) -> Profiles:
         """Accounts whose name, handle or description matches a search.
 
+        :param query: Text to look for in names, handles and descriptions.
         :param limit: Most accounts to return.
         """
         return Profiles(

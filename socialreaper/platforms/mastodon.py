@@ -265,9 +265,13 @@ class Tags(_Query):
     ) -> Statuses:
         """Public statuses with each hashtag, newest first.
 
-        Takes the same parameters as :meth:`Mastodon.hashtag`.
-
         :param limit: Most statuses per hashtag.
+        :param local: Only statuses posted on this instance.
+        :param remote: Only statuses from other servers.
+        :param only_media: Only statuses with media attached.
+        :param any: Also statuses with any of these hashtags.
+        :param all: Only statuses that have all of these hashtags too.
+        :param none: Leave out statuses with any of these hashtags.
         """
         client = self._client
         options = {**_tag_options(local, remote, only_media, any, all, none), **params}
@@ -568,16 +572,17 @@ class Mastodon(Client):
     ) -> Accounts:
         """One account, by name or by id.
 
-        A name is ``user`` for an account on this instance and ``user@host``
-        for one on another server, with or without a leading ``@``. The address
-        of a profile page works too. The instance does not go looking for an
-        account on another server that it has never seen:
-        :meth:`search_accounts` with ``resolve`` does.
+        The instance does not go looking for an account on another server that
+        it has never seen: :meth:`search_accounts` with ``resolve`` does.
 
-        An ``id`` is the instance's own: the same account has a different id
-        on every instance. With ``id``, edges such as ``.statuses()`` skip
-        the lookup and go straight to their own request.
+        With ``id``, edges such as ``.statuses()`` skip the lookup and go
+        straight to their own request.
 
+        :param account: ``user`` for an account on this instance or
+            ``user@host`` for one on another server, with or without a leading
+            ``@``, or the address of a profile page.
+        :param id: The account's id on this instance, instead of a name. The
+            same account has a different id on every instance.
         :raises NotFoundError: When iterated, if the instance knows no such account.
         """
         if (account is None) == (id is None):
@@ -592,15 +597,16 @@ class Mastodon(Client):
     def status(self, status: str, /, **params: Any) -> Statuses:
         """One status, by id or by the address of its page.
 
-        An id is this instance's own, and an address on this instance has the
-        id in it. An address on another server is resolved through the
-        instance's search, which needs an access token and makes the instance
-        fetch the status if it does not have it.
+        An address on another server is resolved through the instance's search,
+        which needs an access token and makes the instance fetch the status if
+        it does not have it.
 
         Edges such as ``.replies()`` look the status up first, also when it is
         given by id: the id may be that of a boost, and then they follow the
         status it boosts.
 
+        :param status: The status's id on this instance, or the address of its
+            page. An address on this instance has the id in it.
         :raises ConfigurationError: For an address on another server when
             the client has no access token.
         :raises NotFoundError: When iterated, if there is no such status or
@@ -685,6 +691,8 @@ class Mastodon(Client):
 
         Without a token the API gives the first 40 and no more.
 
+        :param query: Text to look for, or the address of an account, such as
+            ``user@host``.
         :param limit: Most accounts to return.
         :param resolve: If ``query`` is the address of an account on another
             server that the instance has not seen, fetch it. Needs a token.
@@ -698,12 +706,13 @@ class Mastodon(Client):
         """Statuses whose text matches ``query``, newest first.
 
         Needs a token, and an instance with full-text search set up. Without
-        either the result is empty. It covers public statuses of accounts
-        that opted in to being searched, plus the token owner's own statuses,
-        mentions, favourites and bookmarks. The query takes operators such as
-        ``from:user``, ``has:media``, ``language:en``, ``before:2026-01-01``
-        and ``after:2025-01-01``.
+        either the result is empty. It covers public statuses of accounts that
+        opted in to being searched, plus the token owner's own statuses,
+        mentions, favourites and bookmarks.
 
+        :param query: Text to look for. It takes operators such as
+            ``from:user``, ``has:media``, ``language:en``,
+            ``before:2026-01-01`` and ``after:2025-01-01``.
         :param limit: Most statuses to return.
         :param account_id: Only statuses by the account with this id.
         """
@@ -722,6 +731,7 @@ class Mastodon(Client):
 
         Without a token the API gives the first 40 and no more.
 
+        :param query: Text to look for in the names of hashtags.
         :param limit: Most hashtags to return.
         :param exclude_unreviewed: Only hashtags the instance's moderators have approved.
         """

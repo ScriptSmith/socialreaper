@@ -352,7 +352,12 @@ class SearchResults(_Query):
     ) -> CommentThreads:
         """The comment threads on each result that is a video.
 
-        Takes the same parameters as :meth:`Videos.comments`.
+        :param limit: Most threads per video.
+        :param sort: ``time`` (newest first) or ``relevance``.
+        :param search_terms: Only threads that contain this text. Not when
+            sorting by relevance.
+        :param text_format: ``html`` (the API's default) or ``plainText``, for
+            each comment's ``textDisplay``.
         """
         return _threads(self, "videoId", limit, sort, search_terms, text_format, params)
 

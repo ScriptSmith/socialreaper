@@ -354,6 +354,7 @@ class Kick(Client):
         lookup of users by name: start from :meth:`channel` and follow
         ``.users()`` instead.
 
+        :param id: The numeric user id.
         :raises NotFoundError: When iterated, if there is no such user.
         """
         query = Users(self, self._one(USERS, "user", {"id": id, **params}))
@@ -361,12 +362,17 @@ class Kick(Client):
         return query
 
     def users(self, ids: Ids, /, **params: Any) -> Users:
-        """Several users by id. Unknown ones are left out."""
+        """Several users by id. Unknown ones are left out.
+
+        :param ids: Numeric user ids.
+        """
         return Users(self, self._lookup(USERS, "id", listify(ids), USER_BATCH, params))
 
     def category(self, id: int | str, /, **params: Any) -> Categories:
         """One category by id.
 
+        :param id: The category's numeric id. :meth:`categories` finds it by
+            name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
         query = Categories(self, self._one(CATEGORIES, "category", {"id": id, **params}))

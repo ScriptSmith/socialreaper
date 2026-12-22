@@ -187,6 +187,8 @@ is final. The old names are gone without aliases.
 - Only `socialreaper --help` lists the options that go anywhere. The help of a
   step says what each step that can follow gives, and the help of a platform has
   an example and a link to its page in the documentation.
+- Every argument of a step has a description, in `--help` and in the API
+  reference. 154 had none, such as those for the comments on a Facebook photo.
 - Help fits the width of the terminal, or 79 columns where there is none. Its
   tables used to run past the edge. Square brackets in it are no longer read as
   markup.

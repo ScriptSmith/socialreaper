@@ -187,9 +187,13 @@ class Users(_Query):
     ) -> Posts:
         """The replies the user has written, newest first.
 
-        Needs the ``threads_read_replies`` permission. Takes the same
-        parameters as :meth:`posts`, with :data:`OWN_REPLY_FIELDS` as the
-        default ``fields``.
+        Needs the ``threads_read_replies`` permission.
+
+        :param limit: Most replies to return.
+        :param since: Only replies made at or after this date or time. Threads
+            opened on 2023-07-05 and the API rejects anything earlier.
+        :param until: Only replies made before this time.
+        :param fields: Fields to ask for instead of :data:`OWN_REPLY_FIELDS`.
         """
         return self._posts("replies", limit, since, until, fields, OWN_REPLY_FIELDS, params)
 
@@ -206,7 +210,13 @@ class Users(_Query):
 
         Needs the ``threads_manage_mentions`` permission. Until the app has
         passed App Review for it, only mentions made by the app's own testers
-        are returned. Takes the same parameters as :meth:`posts`.
+        are returned.
+
+        :param limit: Most posts to return.
+        :param since: Only posts made at or after this date or time. Threads
+            opened on 2023-07-05 and the API rejects anything earlier.
+        :param until: Only posts made before this time.
+        :param fields: Fields to ask for instead of :data:`POST_FIELDS`.
         """
         return self._posts("mentions", limit, since, until, fields, POST_FIELDS, params)
 
@@ -305,8 +315,12 @@ class Posts(_Query):
         """Every reply under each post, at any depth, as one flat list.
 
         Meant for top-level posts. ``replied_to`` on each reply names its
-        parent and ``root_post`` the post at the top. Takes the same
-        parameters as :meth:`replies`.
+        parent and ``root_post`` the post at the top.
+
+        :param limit: Most replies per post.
+        :param order: ``desc`` (newest first, as the API does by default) or
+            ``asc`` (oldest first).
+        :param fields: Fields to ask for instead of :data:`REPLY_FIELDS`.
         """
         return self._under("conversation", limit, order, fields, params)
 
@@ -364,7 +378,11 @@ class Profiles(_Query):
     ) -> Posts:
         """Each profile's public posts, newest first.
 
-        Takes the same parameters as :meth:`Users.posts`.
+        :param limit: Most posts per profile.
+        :param since: Only posts made at or after this date or time. Threads
+            opened on 2023-07-05 and the API rejects anything earlier.
+        :param until: Only posts made before this time.
+        :param fields: Fields to ask for instead of :data:`POST_FIELDS`.
         """
         client = self._client
         options = {"since": graph_time(since), "until": graph_time(until), **params}
@@ -573,12 +591,14 @@ class Threads(Client):
         return query
 
     def post(self, id: str | int, /, *, fields: Fields = None, **params: Any) -> Posts:
-        """One post or reply, by its numeric media id.
+        """One post or reply by id.
 
-        The id is the ``id`` field of a post from this API. The API has no
-        lookup by URL or by the shortcode in a post's address. Without App
-        Review only posts made by the app's own testers can be fetched.
+        Without App Review only posts made by the app's own testers can be
+        fetched.
 
+        :param id: The numeric media id, which is the ``id`` field of a post
+            from this API. The API has no lookup by URL or by the shortcode in
+            a post's address.
         :param fields: Fields to ask for instead of :data:`POST_OR_REPLY_FIELDS`.
         :raises NotFoundError: When iterated, if there is no such post or the
             token may not see it. The API does not tell the two apart.
@@ -643,7 +663,7 @@ class Threads(Client):
         return Posts(self, node)
 
     def profile(self, username: str, /, **params: Any) -> Profiles:
-        """One public profile, by exact username, with its follower count.
+        """One public profile, by username, with its follower count.
 
         Needs the ``threads_profile_discovery`` permission. Until the app has
         passed App Review for it, only ``meta``, ``threads``, ``instagram``
@@ -652,6 +672,7 @@ class Threads(Client):
         hours, counting the requests of ``.posts()``, which skips the
         profile request itself.
 
+        :param username: The exact username, with or without the ``@``.
         :raises NotFoundError: When iterated, if the API returns no profile.
         """
         name = username.lstrip("@")

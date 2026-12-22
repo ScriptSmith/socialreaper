@@ -518,22 +518,28 @@ class HackerNews(Client):
         A dead or deleted item comes as the API returns it, with ``dead`` or
         ``deleted`` set to true.
 
+        :param id: The item's id, the number in its address:
+            ``news.ycombinator.com/item?id=<id>``.
         :raises NotFoundError: When iterated, if there is no such item.
         """
         return Items(self, self._one(f"item/{segment(id)}.json", "item", params))
 
     def items(self, ids: Ids, /, **params: Any) -> Items:
-        """Several items by id, one request each. Ids with no item are left out."""
+        """Several items by id, one request each. Ids with no item are left out.
+
+        :param ids: Item ids.
+        """
         ids = unique(listify(ids))
         for id in ids:
             segment(id)  # Refuses a bad one before the first request.
         return Items(self, self._items(Fixed(ids), None, params))
 
     def user(self, name: str, /, **params: Any) -> Users:
-        """One user's profile, by username. Usernames are case-sensitive.
+        """One user's profile, by username.
 
         Only users who have posted something have a profile.
 
+        :param name: The username. Upper and lower case count.
         :raises NotFoundError: When iterated, if there is no such user.
         """
         return Users(self, self._one(f"user/{segment(name)}.json", "user", params))

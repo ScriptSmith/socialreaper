@@ -201,8 +201,16 @@ class Pages(Nodes):
     ) -> Posts:
         """Everything on each Page's feed: its own posts, visitors' posts and posts that tag it.
 
-        Unpublished posts are included; ask for the ``is_published`` field
-        to tell them apart. Takes the same parameters as :meth:`posts`.
+        Unpublished posts are included; ask for the ``is_published`` field to
+        tell them apart.
+
+        :param fields: Fields to return for each post. Without it the API gives
+            ``id``, ``created_time`` and ``message``. Counts are fields too:
+            ``"shares"``, ``"reactions.summary(total_count)"``,
+            ``"comments.summary(true)"``.
+        :param limit: Most posts per Page.
+        :param since: Only posts made at or after this date or time.
+        :param until: Only posts made before this time.
         """
         return _posts_of(self, "feed", fields, limit, since, until, params)
 
@@ -349,10 +357,19 @@ class Posts(Nodes):
         until: When = None,
         **params: Any,
     ) -> Nodes:
-        """Each post's own statistics, such as ``post_media_view``.
+        """Each post's own statistics, one object per metric and period.
 
-        Takes the same parameters as :meth:`Pages.insights` and has the same
-        requirements.
+        Needs the Page's token, the ``read_insights`` permission and a Page
+        with at least 100 likes. One request covers 90 days at most, and the
+        API keeps two years.
+
+        :param metrics: One metric name or several, such as
+            ``post_media_view``. Meta removes metrics often; the current list
+            is in its Page Insights reference.
+        :param period: ``day``, ``week``, ``days_28``, ``month``, ``lifetime``
+            or ``total_over_range``. All of those a metric has, if not given.
+        :param since: Start of the time range, a date or time.
+        :param until: End of the time range, a date or time.
         """
         return _insights_of(self, metrics, period, since, until, params)
 
@@ -375,7 +392,14 @@ class Comments(Nodes):
     ) -> Comments:
         """The replies to each comment.
 
-        Takes the same parameters as :meth:`Posts.comments`, apart from ``filter``.
+        :param fields: Fields to return for each reply. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most replies per comment.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param since: Only replies made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, None, since, params)
 
@@ -389,7 +413,10 @@ class Comments(Nodes):
     ) -> Nodes:
         """The reactions to each comment that the token may see.
 
-        Takes the same parameters as :meth:`Posts.reactions`.
+        :param fields: Fields to return for each reaction.
+        :param limit: Most reactions per comment.
+        :param type: Only ``LIKE``, ``LOVE``, ``WOW``, ``HAHA``, ``SORRY``,
+            ``ANGRY`` or ``NONE``.
         """
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("reactions", Nodes, limit, options)
@@ -410,7 +437,17 @@ class Photos(Nodes):
     ) -> Comments:
         """The comments on each photo.
 
-        Takes the same parameters as :meth:`Posts.comments`.
+        :param fields: Fields to return for each comment. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most comments per photo.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param filter: ``toplevel`` for comments made on the photo itself (the
+            API's default) or ``stream`` for those and every reply, in one
+            list.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -430,7 +467,17 @@ class Videos(Nodes):
     ) -> Comments:
         """The comments on each video.
 
-        Takes the same parameters as :meth:`Posts.comments`.
+        :param fields: Fields to return for each comment. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most comments per video.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param filter: ``toplevel`` for comments made on the video itself (the
+            API's default) or ``stream`` for those and every reply, in one
+            list.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -458,7 +505,17 @@ class Albums(Nodes):
     ) -> Comments:
         """The comments on each album.
 
-        Takes the same parameters as :meth:`Posts.comments`.
+        :param fields: Fields to return for each comment. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most comments per album.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param filter: ``toplevel`` for comments made on the album itself (the
+            API's default) or ``stream`` for those and every reply, in one
+            list.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -785,12 +842,14 @@ class Facebook(Client):
     # -- starting points -----------------------------------------------------
 
     def page(self, id: str, /, *, fields: Fields = None, **params: Any) -> Pages:
-        """One Page, by id or by username (the name in its ``facebook.com`` address).
+        """One Page, by id or by username.
 
         Edges such as ``.posts()`` go straight to their own request without
         fetching the Page first, so :meth:`~socialreaper.Query.with_parent` on
         them adds ``id`` as it is given here.
 
+        :param id: The Page's numeric id, or its username, the name in its
+            ``facebook.com`` address.
         :param fields: Fields to return, such as ``about``, ``category``,
             ``fan_count``, ``followers_count``, ``link`` and ``website``.
             Without it the API gives ``id`` and ``name``.
@@ -803,8 +862,9 @@ class Facebook(Client):
         return self._one(id, Pages, fields, params)
 
     def post(self, id: str, /, *, fields: Fields = None, **params: Any) -> Posts:
-        """One post, by its id, which looks like ``{page-id}_{post-id}``.
+        """One post by id.
 
+        :param id: The post's id, which looks like ``{page-id}_{post-id}``.
         :param fields: Fields to return. See :meth:`Pages.posts`.
         :raises NotFoundError: When iterated, if the post is missing or hidden from the token.
         """
@@ -813,6 +873,7 @@ class Facebook(Client):
     def comment(self, id: str, /, *, fields: Fields = None, **params: Any) -> Comments:
         """One comment by id.
 
+        :param id: The comment's id.
         :param fields: Fields to return. See :meth:`Posts.comments`.
         :raises NotFoundError: When iterated, if the comment is missing or hidden from the token.
         """
@@ -821,6 +882,7 @@ class Facebook(Client):
     def photo(self, id: str, /, *, fields: Fields = None, **params: Any) -> Photos:
         """One photo by id.
 
+        :param id: The photo's numeric id.
         :param fields: Fields to return, such as ``images``, ``name`` and ``link``.
         :raises NotFoundError: When iterated, if the photo is missing or hidden from the token.
         """
@@ -829,6 +891,7 @@ class Facebook(Client):
     def video(self, id: str, /, *, fields: Fields = None, **params: Any) -> Videos:
         """One video by id.
 
+        :param id: The video's id.
         :param fields: Fields to return, such as ``title``, ``description``,
             ``length`` and ``permalink_url``.
         :raises NotFoundError: When iterated, if the video is missing or hidden from the token.
@@ -838,6 +901,7 @@ class Facebook(Client):
     def album(self, id: str, /, *, fields: Fields = None, **params: Any) -> Albums:
         """One photo album by id.
 
+        :param id: The album's id.
         :param fields: Fields to return, such as ``name``, ``count`` and ``link``.
         :raises NotFoundError: When iterated, if the album is missing or hidden from the token.
         """
@@ -848,6 +912,7 @@ class Facebook(Client):
 
         With :meth:`Nodes.edge` this reaches what has no method of its own.
 
+        :param id: The object's id.
         :param fields: Fields to return. The API's defaults if not given.
         :raises NotFoundError: When iterated, if the object is missing or hidden from the token.
         """
@@ -890,6 +955,7 @@ class Facebook(Client):
         Metadata Access feature. Meta says the search may miss Pages with
         few followers.
 
+        :param query: Text to look for in the names of Pages.
         :param fields: Fields to return for each Page: ``id``, ``name``,
             ``link``, ``location``, ``verification_status``, ``is_unclaimed``
             and ``is_eligible_for_branded_content``.

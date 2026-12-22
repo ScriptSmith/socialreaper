@@ -623,6 +623,8 @@ class X(Client):
     ) -> Posts:
         """One post by id.
 
+        :param id: The numeric post id, which is also at the end of the post's
+            address.
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with the post, such as
             ``author_id`` or ``attachments.media_keys``. They arrive under the
@@ -647,8 +649,15 @@ class X(Client):
     ) -> Posts:
         """Several posts by id. Unknown and deleted ones are left out.
 
-        X bills each post it returns. Takes the same field and expansion
-        parameters as :meth:`post`.
+        X bills each post it returns.
+
+        :param ids: Numeric post ids.
+        :param fields: Post fields to ask for, instead of the default set.
+        :param expansions: Related objects to fetch with each post, such as
+            ``author_id`` or ``attachments.media_keys``. They arrive under the
+            post's ``includes`` key, and X bills each one.
+        :param user_fields: Fields of users that an expansion includes.
+        :param media_fields: Fields of media that an expansion includes.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
         numbers = unique(str(number) for number in listify(ids))

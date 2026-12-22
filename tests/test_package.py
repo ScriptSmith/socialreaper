@@ -142,6 +142,24 @@ def test_no_line_of_help_is_too_long():
         assert [line for line in lines if len(line) > cli.WIDTH] == [], page
 
 
+@pytest.mark.parametrize("name", PLATFORMS)
+def test_every_argument_has_a_description(name):
+    cls = PLATFORMS[name]
+    described = {cls: cli._settings_of(cls)}
+    for owner in (cls, *query_classes(inspect.getmodule(cls))):
+        for step in cli._step_names(owner):
+            method = getattr(owner, step)
+            _, *parameters = inspect.signature(method).parameters.values()
+            described[method] = [p for p in parameters if p.kind != p.VAR_KEYWORD]
+    missing = {
+        f"{target.__qualname__} {parameter.name}"
+        for target, parameters in described.items()
+        for parameter in parameters
+        if not cli._param_docs(target).get(parameter.name)
+    }
+    assert missing == set()
+
+
 def test_help_has_no_python_in_it():
     # None is a value that the command takes, as in --limit None.
     python = re.compile(r"\b(True|False|self|kwargs)\b|\w=[\"']|\bPass \w|``|:\w+:`|>>>")

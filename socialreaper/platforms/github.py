@@ -859,6 +859,7 @@ class GitHub(Client):
         Its edges, such as ``.repos()``, go straight to their own request
         without looking the user up first.
 
+        :param login: The account's login name, as in ``github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such user.
         """
         query = Users(self, self._one(f"users/{segment(login)}", params))
@@ -868,6 +869,8 @@ class GitHub(Client):
     def org(self, login: str, /, **params: Any) -> Orgs:
         """One organisation by login name.
 
+        :param login: The organisation's login name, as in
+            ``github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such organisation.
         """
         query = Orgs(self, self._one(f"orgs/{segment(login)}", params))
@@ -875,8 +878,10 @@ class GitHub(Client):
         return query
 
     def repo(self, full_name: str, /, **params: Any) -> Repos:
-        """One repository by its full name, ``"owner/name"``.
+        """One repository by its full name.
 
+        :param full_name: The names of its owner and of the repository, such as
+            ``python/cpython``.
         :raises NotFoundError: When iterated, if the repository is missing or private.
         """
         owner, _, name = full_name.strip("/").partition("/")

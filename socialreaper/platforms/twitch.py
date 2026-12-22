@@ -233,7 +233,12 @@ class Games(_Query):
     ) -> Videos:
         """Videos of each game. Twitch returns 500 per game at most.
 
-        Takes the same parameters as :meth:`Users.videos`.
+        :param limit: Most videos per game.
+        :param type: ``all``, ``archive`` (past broadcasts), ``highlight`` or
+            ``upload``.
+        :param sort: ``time``, ``trending`` or ``views``.
+        :param period: ``all``, ``day``, ``week`` or ``month``.
+        :param language: Only videos in this language, as an ISO 639-1 code.
         """
         client = self._client
         options = compact({"type": type, "sort": sort, "period": period, "language": language})
@@ -255,7 +260,12 @@ class Games(_Query):
     ) -> Clips:
         """Clips of each game, most viewed first.
 
-        Takes the same parameters as :meth:`Users.clips`.
+        :param limit: Most clips per game.
+        :param since: Only clips made at or after this time. Without ``until``,
+            it covers one week.
+        :param until: Only clips made before this time. It needs ``since``,
+            because Twitch ignores it on its own.
+        :param featured: Only featured clips (true) or only the rest (false).
         """
         client = self._client
         options = _clip_options(since, until, featured, params)
@@ -512,6 +522,8 @@ class Twitch(Client):
         With ``id``, edges such as ``.videos()`` skip the lookup and go
         straight to their own request.
 
+        :param login: The user's login name, as in ``twitch.tv/<login>``.
+        :param id: The numeric user id, instead of a login name.
         :raises NotFoundError: When iterated, if there is no such user.
         """
         if (login is None) == (id is None):
@@ -523,7 +535,11 @@ class Twitch(Client):
         return query
 
     def users(self, logins: Many = None, *, ids: Many = None, **params: Any) -> Users:
-        """Several users, by login name or by id. Unknown ones are left out."""
+        """Several users, by login name or by id. Unknown ones are left out.
+
+        :param logins: Login names.
+        :param ids: Numeric user ids.
+        """
         nodes = [
             self._lookup("users", "login", listify(logins), params),
             self._lookup("users", "id", listify(ids), params),
@@ -540,6 +556,9 @@ class Twitch(Client):
     ) -> Games:
         """One game or category, by exact name, Twitch id or IGDB id.
 
+        :param name: The exact name of the game or category.
+        :param id: Its id on Twitch, instead of a name.
+        :param igdb_id: Its id on IGDB, instead of a name.
         :raises NotFoundError: When iterated, if there is no such game.
         """
         selector = compact({"name": name, "id": id, "igdb_id": igdb_id})
@@ -551,7 +570,11 @@ class Twitch(Client):
         return query
 
     def games(self, names: Many = None, *, ids: Many = None, **params: Any) -> Games:
-        """Several games, by exact name or by id. Unknown ones are left out."""
+        """Several games, by exact name or by id. Unknown ones are left out.
+
+        :param names: Exact names of games or categories.
+        :param ids: Their ids on Twitch.
+        """
         return Games(
             self,
             Concat(
@@ -563,7 +586,10 @@ class Twitch(Client):
         )
 
     def top_games(self, *, limit: int | None = None, **params: Any) -> Games:
-        """Games ordered by how many people are watching them now."""
+        """Games ordered by how many people are watching them now.
+
+        :param limit: Most games to return.
+        """
         return Games(self, self._list("games/top", limit, params))
 
     def streams(
@@ -602,28 +628,41 @@ class Twitch(Client):
     def video(self, id: str, /, **params: Any) -> Videos:
         """One video by id.
 
+        :param id: The video's id, the number in its address:
+            ``twitch.tv/videos/<id>``.
         :raises NotFoundError: When iterated, if there is no such video.
         """
         return Videos(self, self._one("videos", "video", {"id": id, **params}))
 
     def videos(self, ids: Many, /, **params: Any) -> Videos:
-        """Several videos by id. Unknown ones are left out."""
+        """Several videos by id. Unknown ones are left out.
+
+        :param ids: Video ids.
+        """
         return Videos(self, self._lookup("videos", "id", listify(ids), params))
 
     def clip(self, id: str, /, **params: Any) -> Clips:
         """One clip by id.
 
+        :param id: The clip's id, the last part of its address:
+            ``clips.twitch.tv/<id>``.
         :raises NotFoundError: When iterated, if there is no such clip.
         """
         return Clips(self, self._one("clips", "clip", {"id": id, **params}))
 
     def clips(self, ids: Many, /, **params: Any) -> Clips:
-        """Several clips by id. Unknown ones are left out."""
+        """Several clips by id. Unknown ones are left out.
+
+        :param ids: Clip ids.
+        """
         return Clips(self, self._lookup("clips", "id", listify(ids), params))
 
     def team(self, name: str | None = None, *, id: str | None = None, **params: Any) -> Teams:
         """One team, by name or by id, with its members listed under ``users``.
 
+        :param name: The team's name, such as ``livecoders``, which can differ
+            from its display name.
+        :param id: The team's id, instead of a name.
         :raises NotFoundError: When iterated, if there is no such team.
         """
         if (name is None) == (id is None):
@@ -636,6 +675,7 @@ class Twitch(Client):
     ) -> Users:
         """Channels whose name or description matches ``query``.
 
+        :param query: Text to look for in the names of channels.
         :param limit: Most channels to return.
         :param live_only: Only channels that are live now.
         """
@@ -649,5 +689,9 @@ class Twitch(Client):
         )
 
     def search_categories(self, query: str, *, limit: int | None = None, **params: Any) -> Games:
-        """Games and categories whose name matches ``query``."""
+        """Games and categories whose name matches ``query``.
+
+        :param query: Text to look for in the names of games and categories.
+        :param limit: Most games to return.
+        """
         return Games(self, self._list("search/categories", limit, {"query": query, **params}))

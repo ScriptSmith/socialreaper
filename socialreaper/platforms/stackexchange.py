@@ -714,6 +714,7 @@ class StackExchange(Client):
 
         Its edges, such as ``.answers()``, go straight to their own request.
 
+        :param id: The question's numeric id, which is also in its address.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such question.
         """
@@ -737,8 +738,17 @@ class StackExchange(Client):
     ) -> Questions:
         """Questions with an open bounty.
 
-        Takes the same parameters as :meth:`questions`, with ``sort`` one of
-        ``activity``, ``creation`` and ``votes``.
+        :param tagged: Only questions with this tag, or with all of these (five
+            at most).
+        :param sort: ``activity``, ``creation`` or ``votes``.
+        :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
+        :param min: Least value of the field that ``sort`` names: a score for
+            ``votes``, a time for ``activity`` and ``creation``.
+        :param max: Greatest value of that field.
+        :param limit: Most questions to return.
+        :param site: The site to ask instead of the client's.
         """
         window = _window(sort, order, since, until, min, max)
         return self._questions("questions/featured", tagged, window, limit, site, params)
@@ -759,8 +769,17 @@ class StackExchange(Client):
     ) -> Questions:
         """Questions the site counts as unanswered: none of their answers has an upvote.
 
-        Takes the same parameters as :meth:`questions`, with ``sort`` one of
-        ``activity``, ``creation`` and ``votes``.
+        :param tagged: Only questions with this tag, or with all of these (five
+            at most).
+        :param sort: ``activity``, ``creation`` or ``votes``.
+        :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
+        :param min: Least value of the field that ``sort`` names: a score for
+            ``votes``, a time for ``activity`` and ``creation``.
+        :param max: Greatest value of that field.
+        :param limit: Most questions to return.
+        :param site: The site to ask instead of the client's.
         """
         window = _window(sort, order, since, until, min, max)
         return self._questions("questions/unanswered", tagged, window, limit, site, params)
@@ -781,8 +800,17 @@ class StackExchange(Client):
     ) -> Questions:
         """Questions that have no answers at all.
 
-        Takes the same parameters as :meth:`questions`, with ``sort`` one of
-        ``activity``, ``creation`` and ``votes``.
+        :param tagged: Only questions with this tag, or with all of these (five
+            at most).
+        :param sort: ``activity``, ``creation`` or ``votes``.
+        :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked at or before this time.
+        :param min: Least value of the field that ``sort`` names: a score for
+            ``votes``, a time for ``activity`` and ``creation``.
+        :param max: Greatest value of that field.
+        :param limit: Most questions to return.
+        :param site: The site to ask instead of the client's.
         """
         window = _window(sort, order, since, until, min, max)
         return self._questions("questions/no-answers", tagged, window, limit, site, params)
@@ -824,6 +852,7 @@ class StackExchange(Client):
     def answer(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Answers:
         """One answer by id.
 
+        :param id: The answer's numeric id.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such answer.
         """
@@ -871,8 +900,10 @@ class StackExchange(Client):
         return self._by_ids(Users, "users/{ids}", "user_id", ids, limit, site, options)
 
     def user(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Users:
-        """One user by id. The Community account, on every site, is ``-1``.
+        """One user by id.
 
+        :param id: The user's numeric id on the site. The Community account is
+            ``-1`` on every site.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such user.
         """

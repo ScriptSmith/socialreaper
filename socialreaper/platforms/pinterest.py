@@ -313,12 +313,13 @@ class Pinterest(Client):
         )
 
     def board(self, id: str, /, **params: Any) -> Boards:
-        """One of the account's boards, by its numeric id.
+        """One of the account's boards, by id.
 
-        The id is the number in the API's own results, not the name in the
-        board's web address. Edges such as ``.pins()`` skip the lookup and go
-        straight to their own request.
+        Edges such as ``.pins()`` skip the lookup and go straight to their own
+        request.
 
+        :param id: The board's numeric id, as the API returns it, not the name
+            in its web address.
         :raises NotFoundError: When iterated, if there is no such board or it
             belongs to another account.
         """
@@ -358,8 +359,9 @@ class Pinterest(Client):
         return Pins(self, self._list("pins", limit, {**options, **params}))
 
     def pin(self, id: str, /, *, metrics: bool = False, **params: Any) -> Pins:
-        """One of the account's pins, by its numeric id.
+        """One of the account's pins, by id.
 
+        :param id: The pin's numeric id, as the API returns it.
         :param metrics: Add 90-day and lifetime metrics, under ``pin_metrics``.
             Pinterest leaves them null on pins the account saved from others.
         :raises NotFoundError: When iterated, if there is no such pin or it

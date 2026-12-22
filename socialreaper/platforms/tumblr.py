@@ -604,10 +604,18 @@ class Tumblr(Client):
         """One post of a blog, by its id.
 
         ``.notes()`` goes straight to the notes without fetching the post.
-        The format parameters are those of :meth:`Blogs.posts`.
+        :meth:`Blogs.posts` describes the two formats.
 
         :param blog: The blog, named as for :meth:`blog`.
         :param id: The post's id, the number in its URL.
+        :param npf: Return the post in the Neue Post Format rather than the
+            legacy one.
+        :param notes_info: Include the first 50 or so notes of the post under
+            ``notes``. :meth:`Posts.notes` gets all of them.
+        :param reblog_info: Include the ``reblogged_from_*`` and
+            ``reblogged_root_*`` fields.
+        :param filter: For the legacy format, ``text`` (plain text) or ``raw``
+            (as the author typed it) instead of HTML.
         :raises NotFoundError: When iterated, if there is no such post.
         """
         identifier = _blog_name(blog)
@@ -636,6 +644,7 @@ class Tumblr(Client):
         featured posts instead, which can be years old; those are ordered by
         ``featured_timestamp``.
 
+        :param tag: The tag, written without the ``#``.
         :param limit: Most posts to return.
         :param until: Only posts published (or featured) before this time.
         :param npf: Return posts in the Neue Post Format rather than the legacy
