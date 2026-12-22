@@ -65,6 +65,7 @@ from .query import (
     _traces,
 )
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
+from .util import _is_async, _signature
 
 __all__ = ["main"]
 
@@ -73,6 +74,8 @@ WHEN = ("auto", "always", "never")
 _HIDDEN = {name for name in dir(Client) if not name.startswith("_")} | {
     name for name in dir(Query) if not name.startswith("_")
 }
+# What a method calls to make a query, other than a query class.
+_QUERY_MAKERS = frozenset({"_each", "_look_up", "_query", "call", "paginate"})
 _PARAM = re.compile(r"^\s*:param (\w+):\s*(.*)$")
 _TRUE = ("true", "yes", "1")
 _FALSE = ("false", "no", "0")
@@ -364,6 +367,66 @@ def _step_names(cls: type) -> list[str]:
 def _steps(target: object) -> dict[str, Callable[..., Any]]:
     """The step methods of a client or query, bound, by command name."""
     return {_command(name): getattr(target, name) for name in _step_names(type(target))}
+
+
+def _unannotated(cls: type) -> list[types.FunctionType]:
+    """The public methods of a client or query class that do not say what they return.
+
+    They are no steps, since nothing tells them from helpers.
+    """
+    return [
+        method
+        for name in dir(cls)
+        if not name.startswith("_")
+        and name not in _HIDDEN
+        and inspect.isfunction(method := getattr(cls, name))
+        and not _is_async(inspect.unwrap(method))
+        and _signature(method).return_annotation is inspect.Signature.empty
+    ]
+
+
+def _makes_query(method: types.FunctionType) -> bool:
+    """Whether a method names a query class, or calls something that makes a query."""
+    code = getattr(inspect.unwrap(method), "__code__", None)
+    names = code.co_names if code is not None else ()
+    module = _module(method)
+    found = [getattr(module, name, None) for name in names]
+    return not _QUERY_MAKERS.isdisjoint(names) or any(
+        isinstance(value, type) and issubclass(value, Query) for value in found
+    )
+
+
+def _explain_missing_steps(
+    cls: type[Client], command: Sequence[str], stderr: IO[str], *, shows_help: bool
+) -> None:
+    """Say why methods of a platform of somebody's own are not offered as steps.
+
+    Called where its author would miss them. After a line that was refused
+    these are the methods it names. With help they are also those that look
+    like steps, and other helpers are not mentioned.
+    """
+    if cls.__module__.startswith(f"{__package__}."):
+        return
+    named = {_command(word) for word in command}
+    missing: dict[str, None] = {}
+    classes: list[type] = [cls]
+    for one in classes:
+        for method in _unannotated(one):
+            if _command(method.__name__) in named or (shows_help and _makes_query(method)):
+                missing[f"{method.__qualname__}()"] = None
+        for step in _step_names(one):
+            following = _query_class(getattr(one, step))
+            if following is not None and following not in classes:
+                classes.append(following)
+    if not missing:
+        return
+    if len(missing) == 1:
+        text = "has no return annotation, so it is not offered as a step. If it returns a query,"
+    else:
+        text = (
+            "have no return annotation, so they are not offered as steps. If they return queries,"
+        )
+    stderr.write(f"socialreaper: {', '.join(missing)} {text} say so, as in -> Query[Item]\n")
 
 
 def _next_steps(method: Callable[..., Any]) -> list[str]:
@@ -2149,6 +2212,8 @@ def _main(
 ) -> int:
     words = _Words(command)
     client: Client | None = None
+    cls: type[Client] | None = None
+    wants_help = False
     handler: logging.StreamHandler[Any] | None = None
     log = logging.getLogger("socialreaper")
     level = log.level
@@ -2219,10 +2284,14 @@ def _main(
                 if rows
                 else ["nothing can follow this step"]
             )
+        if cls is not None:
+            _explain_missing_steps(cls, command, err, shows_help=True)
         out.write("\n".join(lines) + "\n")
         return 0
     except (UsageError, ConfigurationError) as exc:
         err.write(f"socialreaper: {exc}\n")
+        if cls is not None and isinstance(exc, UsageError):
+            _explain_missing_steps(cls, command, err, shows_help=wants_help)
         return _status(exc)
     except ApiError as exc:
         err.write(f"error: {exc}\n")

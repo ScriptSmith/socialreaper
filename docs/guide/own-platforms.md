@@ -69,7 +69,10 @@ then works like any built-in platform.
 A client's `name` cannot be one of the built-in platforms' names, in any
 case, since the name chooses the environment variables credentials are read
 from. A subclass of a built-in client, such as one that adds a method to
-`YouTube`, keeps the built-in name and its variables.
+`YouTube`, keeps the built-in name and its variables. As a shell has to be able
+to set those variables, a name has only the letters a to z, digits and `_`:
+`dev_to`, not `dev-to`. A class with any other name, or with a string as its
+`env`, raises `TypeError` when it is created.
 
 ## What you can override and call
 
@@ -406,8 +409,14 @@ not from the current directory, so that a file in whatever directory the
 command runs in cannot take their place.
 
 The command line reads the client's constructor arguments, methods and
-docstrings as it does for the built-in platforms, `--help` included. A step's
-last positional argument takes every word up to the next step if it is
+docstrings as it does for the built-in platforms, `--help` included.
+
+A method is a step if its return annotation is a query class, such as
+`-> Query[Item]`. One without a return annotation is not offered. `--help` names
+those that seem to return a query, and when a line is refused and has the name
+of such a method, the command says why.
+
+A step's last positional argument takes every word up to the next step if it is
 `*args` or its annotation has a type for several values, such as
 `str | Iterable[str]`, and one word if not. Call the words to search for
 `query`: when they are optional, a step name right after a search is refused,

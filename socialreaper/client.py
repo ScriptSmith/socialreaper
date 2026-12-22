@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import ssl
 import time
 from collections.abc import Awaitable, Callable, Generator, Mapping
@@ -210,6 +211,11 @@ class Client:
             )
         if "name" in vars(cls) and not cls.__module__.startswith(f"{__package__}.platforms."):
             _check_name(cls)
+        if isinstance(vars(cls).get("env"), str):
+            raise TypeError(
+                f"{cls.__name__}.env is a string, and has to be a tuple of argument names, "
+                f"such as ({cls.env!r},)"
+            )
         check_extra_keywords(cls)
 
     def __init__(
@@ -1036,17 +1042,23 @@ _SEALED = frozenset(
 
 
 def _check_name(cls: type[Client]) -> None:
-    """Refuse a platform of another package that takes the name of a built-in one.
+    """Refuse a platform of another package whose name is taken or cannot be used.
 
     The name picks the environment variables credentials are read from and
     the command line's platform, so taking a built-in name would read that
     platform's credentials. Names are compared as the variables spell them,
-    in capitals. A subclass of the built-in client may keep it.
+    in capitals. A subclass of the built-in client may keep it. A shell can
+    only set variables whose names are ASCII letters, digits and underscores.
     """
     from .platforms import BUILT_IN
 
     spelled = cls.name.upper()
     if spelled not in {name.upper() for name in BUILT_IN}:
+        if cls.name and not re.fullmatch(r"[A-Za-z0-9_]+", cls.name):
+            raise TypeError(
+                f"{cls.__name__} is called {cls.name!r}, which cannot be part of the name of an "
+                "environment variable; use only the letters a to z, digits and _"
+            )
         return
     if any(
         base is not cls and str(getattr(base, "name", "")).upper() == spelled

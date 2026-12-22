@@ -313,6 +313,13 @@ is final. The old names are gone without aliases.
 - A `RateLimit` that names no `bucket` holds back the requests that share the
   bucket of the one it came for. It used to hold back every request of the
   client. `bucket=""` still does.
+- A client whose `name` has anything but letters a to z, digits and `_`, or whose
+  `env` is a string, raises `TypeError` when the class is created. `dev-to`
+  asked for a variable that no shell can set, and `env = ("api_key")`, which
+  lacks a comma, for one variable for each letter.
+- The command says which methods of a platform of your own are not offered as
+  steps because they have no return annotation: with `--help`, and when a line
+  names one.
 - `Auth.invalidate()` is called only when the refused request carried
   credentials.
 - `Client._credential_hosts()` includes the base URL's port by default when it

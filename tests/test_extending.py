@@ -525,6 +525,23 @@ def test_a_platform_cannot_take_a_built_in_name_written_another_way(name):
         type("Mine", (Client,), {"name": name, "__module__": "elsewhere"})
 
 
+@pytest.mark.parametrize("name", ["dev-to", "dev.to", "dev to", "d\u00e9v"])
+def test_a_platform_cannot_have_a_name_that_no_shell_can_export(name):
+    with pytest.raises(TypeError, match=r"Mine is called .* use only the letters a to z"):
+        type("Mine", (Client,), {"name": name, "__module__": "elsewhere"})
+
+
+@pytest.mark.parametrize("name", ["", "devto", "dev_to", "DevTo", "4chan"])
+def test_a_platform_can_have_a_name_that_a_shell_can_export(name):
+    assert type("Mine", (Client,), {"name": name, "__module__": "elsewhere"}).name == name
+
+
+def test_the_variables_of_a_platform_cannot_be_one_string():
+    # The comma is missing, so this is no tuple.
+    with pytest.raises(TypeError, match=r"Mine\.env is a string.* such as \('api_key',\)"):
+        type("Mine", (Client,), {"name": "mine", "env": ("api_key"), "__module__": "elsewhere"})
+
+
 def test_a_subclass_of_a_built_in_platform_keeps_its_name():
     class Inherits(YouTube):
         pass
@@ -706,6 +723,88 @@ def test_loading_leaves_the_import_path_as_it_was():
     before = list(sys.path)
     _run("--load", "mysite.forum", "platforms")
     assert sys.path == before
+
+
+_UNANNOTATED = """
+from socialreaper import Client, Item, Query, Request
+from socialreaper.query import Fixed
+
+
+class Posts(Query[Item]):
+    def comments(self):
+        return self._each(lambda post: Fixed([{"id": 2}]), Query)
+
+    def ids(self):
+        return [post["id"] for post in self]
+
+
+class Quiet(Client):
+    name = "quiet"
+    base_url = "https://quiet.test"
+
+    def posts(self) -> Posts:
+        return Posts(self, Fixed([{"id": 1}]))
+
+    def top_posts(self):
+        return Posts(self, Fixed([{"id": 1}]))
+
+    def newest(self):
+        return self.paginate("newest")
+
+    def whoami(self):
+        return self.fetch("me")
+
+    def close_all(self) -> None:
+        self.paginate("open")
+
+    async def later(self):
+        return Posts(self, Fixed([]))
+"""
+
+
+@pytest.fixture
+def quiet(mysite, tmp_path):
+    (tmp_path / "mysite" / "quiet.py").write_text(_UNANNOTATED)
+
+
+@pytest.mark.usefixtures("quiet")
+@pytest.mark.parametrize("line", [(), ("--help",), ("posts", "--help")])
+def test_help_names_the_methods_that_look_like_steps_and_are_not_annotated(line):
+    status, out, err = _run("--load", "mysite.quiet", "quiet", *line)
+    assert (status, "top-posts" in out) == (0, False)
+    assert err == (
+        "socialreaper: Quiet.newest(), Quiet.top_posts(), Posts.comments() have no return "
+        "annotation, so they are not offered as steps. If they return queries, say so, as in "
+        "-> Query[Item]\n"
+    )
+
+
+@pytest.mark.usefixtures("quiet")
+@pytest.mark.parametrize(
+    ("line", "method"),
+    [
+        (("top-posts",), "Quiet.top_posts()"),
+        (("top_posts",), "Quiet.top_posts()"),
+        (("posts", "comments"), "Posts.comments()"),
+        # Named on the line, so it does not matter that it looks like a helper.
+        (("whoami",), "Quiet.whoami()"),
+        (("nothing",), None),
+    ],
+)
+def test_a_refused_step_that_has_no_annotation_is_explained(line, method):
+    status, _, err = _run("--load", "mysite.quiet", "quiet", *line)
+    assert status == 2
+    explained = f"socialreaper: {method} has no return annotation, so it is not offered as a step."
+    assert (explained in err) == (method is not None)
+    assert err.count("annotation") == (method is not None)
+
+
+@pytest.mark.usefixtures("quiet")
+def test_a_run_says_nothing_about_methods_without_an_annotation():
+    status, out, err = _run("--load", "mysite.quiet", "quiet", "posts")
+    assert (status, json.loads(out), err) == (0, {"id": 1}, "")
+    status, _, err = _run("--load", "mysite.quiet", "github", "--help")
+    assert (status, err) == (0, "")
 
 
 def test_from_env_reads_a_platforms_own_variables():
