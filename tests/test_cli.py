@@ -3451,8 +3451,72 @@ def test_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, fmt):
         assert file_ids(next(temporary.iterdir())) == ALL_COMMENTS
     if fmt != "json":
         assert run(*argv, "--checkpoint", "state.json")[0] == 2
-        # Nothing was written, so no checkpoint is saved.
-        assert not (tmp_path / "state.json").exists()
+        # Nothing was written, so the next run starts from the first item.
+        path = tmp_path / f"c.{fmt}"
+        assert run(*argv[:-1], str(path), "--checkpoint", "state.json")[0] == 0
+        assert saved_ids(path) == ALL_COMMENTS
+
+
+@pytest.mark.parametrize("option", ["--color=auto", "--color=always", "--pretty=always"])
+def test_a_disk_that_fills_up_is_left_with_whole_items(tmp_path, small_disk, option):
+    argv = ["toy", "posts", "comments", option]
+    room = small_disk.room
+    assert run(*argv, "-o", "whole.jsonl")[0] == 0
+    whole = (tmp_path / "whole.jsonl").read_text()
+    path = tmp_path / "c.jsonl"
+    argv += ["-o", "c.jsonl", "--checkpoint", "state.json"]
+    small_disk.room = (room - small_disk.room) // 2
+    assert run(*argv) == (
+        2,
+        "",
+        "checkpoint saved to state.json\n"
+        "socialreaper: cannot write c.jsonl: No space left on device\n",
+    )
+    found = path.read_text()
+    assert whole.startswith(found)
+    assert found not in ("", whole)
+    small_disk.room = room
+    assert run(*argv)[0] == 0
+    assert path.read_text() == whole
+
+
+def test_an_array_is_whole_after_the_disk_fills_up(tmp_path, small_disk):
+    small_disk.room = 300
+    status, _, err = run("toy", "posts", "comments", "-o", "c.json")
+    assert (status, err) == (2, "socialreaper: cannot write c.json: No space left on device\n")
+    found = [item["id"] for item in json.loads((tmp_path / "c.json").read_text())]
+    assert found
+    assert found == ALL_COMMENTS[: len(found)]
+
+
+def test_a_run_drops_an_item_that_the_last_one_did_not_finish_writing(
+    tmp_path, monkeypatch, caplog
+):
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    path = tmp_path / "c.jsonl"
+    with monkeypatch.context() as patch:
+        patch.setattr(CliToy, "on_create", fail_on_request(4))
+        assert run(*argv)[0] == 3
+    with path.open("a") as file:
+        file.write('{"id": "p2')
+    caplog.clear()
+    assert run(*argv)[0] == 0
+    assert saved_ids(path) == ALL_COMMENTS
+    assert caplog.messages == [
+        "c.jsonl ended in the middle of a line, as after a crash; dropped its last 10 bytes"
+    ]
+
+
+def test_adding_to_a_file_that_is_not_json_lines_stops_the_run_before_any_request(tmp_path):
+    path = tmp_path / "notes.txt"
+    path.write_text("Notes\n- one")
+    assert run("toy", "posts", "--append", "-o", "notes.txt") == (
+        2,
+        "",
+        "socialreaper: notes.txt ends in a line that is not JSON, so no items can be added to it; "
+        "correct or delete that line, or write to another file\n",
+    )
+    assert (SERVERS[-1].paths, path.read_text()) == ([], "Notes\n- one")
 
 
 FULL_SCRIPT = """

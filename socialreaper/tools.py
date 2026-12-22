@@ -20,6 +20,7 @@ import csv
 import json
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -28,7 +29,7 @@ from typing import IO, TYPE_CHECKING, Any
 import httpx
 
 from .exceptions import ConfigurationError, NetworkError
-from .files import check_writable, end_of, is_special, replacing
+from .files import check_writable, end_of, is_special, last_lines, replacing
 from .http import Request
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
@@ -53,6 +54,19 @@ StrPath = str | os.PathLike[str]
 log = logging.getLogger("socialreaper")
 
 _MISSING = object()
+
+#: The strings and brackets in JSON. The group is empty for a string without an end.
+_STRING_OR_BRACKET = re.compile(r'"(?:[^"\\]|\\.)*+("?)|[\[\]{}]', re.DOTALL)
+#: What finishes a string in JSON, or a key, that was cut off at any place.
+_STRING_ENDS = [
+    escape + '"' + value for escape in ("", "\\", "0", "00", "000", "0000") for value in ("", ": 0")
+]
+#: The same for anything else, but for the brackets that close it.
+_OTHER_ENDS = ["", "0", ": 0", '"": 0'] + [
+    word[length:]
+    for word in ("true", "false", "null", "NaN", "Infinity")
+    for length in range(1, len(word))
+]
 
 
 def flatten(
@@ -102,31 +116,48 @@ class LateFile:
         self._path = path
         self._append = append
         self._encoding = encoding
-        self._newline = newline
-        self._file: IO[str] | None = None
+        self._newline = newline or os.linesep
+        self._start = ""
+        self._file: IO[bytes] | None = None
+        self._special = is_special(path)
         check_writable(path)
-        if is_special(path):
+        if self._special:
             # A pipe or a device holds nothing to keep, and whatever reads a
             # pipe would take a file closed after a check for its end.
             self._open()
 
-    def _open(self) -> IO[str]:
+    def _open(self) -> IO[bytes]:
         if self._file is None:
             Path(os.path.realpath(self._path)).parent.mkdir(parents=True, exist_ok=True)
-            self._file = self._path.open(
-                "a" if self._append else "w", encoding=self._encoding, newline=self._newline
-            )
+            if self._append and not self._special:
+                self._encoding, starts_a_line = end_of(self._path, self._encoding)
+                self._start = "" if starts_a_line else "\n"
+            self._encoder = codecs.getincrementalencoder(self._encoding)()
+            # Without a buffer, text is in the file or its write has failed. A
+            # buffer would keep the rest of it and write that when it is closed.
+            self._file = self._path.open("ab" if self._append else "wb", buffering=0)
         return self._file
 
     def write(self, text: str) -> None:
-        if self._file is None and self._append:
-            self._encoding, starts_a_line = end_of(self._path, self._encoding)
-            if not starts_a_line:
-                text = "\n" + text
-        self._open().write(text)
+        """Add ``text``, or leave the file with what was in it before."""
+        file = self._open()
+        state = self._encoder.getstate()
+        size = 0 if self._special else file.seek(0, os.SEEK_END)
+        try:
+            text = (self._start + text).replace("\n", self._newline)
+            rest = memoryview(self._encoder.encode(text))
+            while rest:
+                rest = rest[file.write(rest) :]
+        except BaseException:
+            self._encoder.setstate(state)
+            if not self._special:
+                with contextlib.suppress(OSError):
+                    file.truncate(size)
+            raise
+        self._start = ""
 
     def flush(self) -> None:
-        self._open().flush()
+        """Do nothing, as no text waits to be written."""
 
     def isatty(self) -> bool:
         return self._file is not None and self._file.isatty()
@@ -146,8 +177,15 @@ class LateFile:
 class JsonlWriter:
     """Writes items to a JSON Lines file, one JSON object per line.
 
-    Each item is written and flushed as it arrives, so a collection that
-    stops half way keeps what it had, and ``append=True`` adds to it later.
+    Each item is written as it arrives, so a collection that stops half way
+    keeps what it had, and ``append=True`` adds to it later. An item that
+    cannot be written whole, for example because the disk is full, is taken
+    off the file again.
+
+    A crash can still leave a part of the last item. The next writer with
+    ``append=True`` drops it before its first item and logs a warning. If the
+    last line is something else that is not JSON, the writer raises
+    :class:`~socialreaper.ConfigurationError` at once and leaves the file as it is.
 
     A file already at ``path`` is replaced at the first item, or when the
     writer closes without one. An exception that leaves a ``with`` block
@@ -162,6 +200,9 @@ class JsonlWriter:
         self._file: LateFile | None = LateFile(
             self.path, append=append, encoding=encoding, newline="\n"
         )
+        self._continues = append and not is_special(self.path)
+        if self._continues:
+            self._cut_off()
 
     def write(self, item: Any) -> None:
         """Write one item.
@@ -171,9 +212,48 @@ class JsonlWriter:
         """
         if self._file is None:
             raise ValueError("the writer is closed")
-        self._file.write(_json_text(item, None, self._encoding) + "\n")
-        self._file.flush()
+        text = _json_text(item, None, self._encoding) + "\n"
+        if self._continues:
+            self._drop_cut_off()
+            self._continues = False
+        self._file.write(text)
         self.count += 1
+
+    def _cut_off(self) -> int:
+        """How many bytes at the end of the file are the start of a line that was not finished.
+
+        A last line that is whole and only lacks its newline is not one.
+
+        :raises ConfigurationError: If the last line is neither.
+        """
+        encoding, last, before = last_lines(self.path, self._encoding)
+        decoder = codecs.getincrementaldecoder(encoding)()
+        with contextlib.suppress(UnicodeError):
+            text = decoder.decode(last)
+            # The bytes of a character that is there in part.
+            part = decoder.getstate()[0]
+            if not part and not text.strip():
+                return 0
+            if _is_json(text) and "\n".encode(encoding).startswith(part):
+                return len(part)
+            # With no line before it, a list can be a whole file of items in JSON.
+            fits = text[:1] != "[" if before is None else _is_json(before.decode(encoding))
+            if fits and _starts_json(text):
+                return len(last)
+        raise ConfigurationError(
+            f"{self.path} ends in a line that is not JSON, so no items can be added to it; "
+            "correct or delete that line, or write to another file"
+        )
+
+    def _drop_cut_off(self) -> None:
+        size = self._cut_off()
+        if size:
+            os.truncate(self.path, self.path.stat().st_size - size)
+            log.warning(
+                "%s ended in the middle of a line, as after a crash; dropped its last %s",
+                self.path,
+                "byte" if size == 1 else f"{size:,} bytes",
+            )
 
     def close(self) -> None:
         """Close the file. If no item was written, this empties it, unless ``append`` was given."""
@@ -667,6 +747,27 @@ def _json_text(item: Any, indent: int | None, encoding: str = "utf-8") -> str:
     except UnicodeEncodeError:
         return json.dumps(item, indent=indent)
     return text
+
+
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _starts_json(text: str) -> bool:
+    """Whether ``text`` is the start of a line of JSON, so that something after it makes it whole."""
+    ends, brackets = _OTHER_ENDS, ""
+    for match in _STRING_OR_BRACKET.finditer(text):
+        if match[0] in "[{":
+            brackets = ("]" if match[0] == "[" else "}") + brackets
+        elif match[0] in "]}":
+            brackets = brackets[1:]
+        elif not match[1]:
+            ends = _STRING_ENDS
+    return not text[:1].isspace() and any(_is_json(text + end + brackets) for end in ends)
 
 
 def _json_array(items: Sequence[Any], indent: int | None) -> str:

@@ -12,7 +12,9 @@ import json
 import logging
 import os
 import stat
+import subprocess
 import sys
+import textwrap
 import threading
 from collections.abc import Callable
 from datetime import date
@@ -936,6 +938,201 @@ def test_a_file_that_cannot_be_written_is_an_error_before_any_request(tmp_path, 
     assert server.paths == []
     path.parent.chmod(0o700)
     assert [file.name for file in path.parent.iterdir()] in ([], ["items.jsonl"])
+
+
+# -- JSON Lines cut off in the middle ----------------------------------------------
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+@pytest.mark.parametrize("before", [None, "", '{"id": 0}', '{"id": 0}\n'])
+def test_an_item_that_is_written_in_part_is_taken_back(tmp_path, small_disk, encoding, before):
+    path = tmp_path / "items.jsonl"
+    if before is not None:
+        path.write_text(before, encoding=encoding, newline="")
+    old = path.read_bytes() if before is not None else b""
+    out = JsonlWriter(path, append=before is not None, encoding=encoding)
+    small_disk.room = 9
+    with pytest.raises(OSError, match="No space left on device"):
+        out.write({"id": 1})
+    assert path.read_bytes() == old
+    # Whoever catches the error can make some room and go on.
+    small_disk.room = 1000
+    out.write({"id": 2})
+    small_disk.room = 5
+    with pytest.raises(OSError, match="No space left on device"):
+        out.write({"id": 3})
+    small_disk.room = 1000
+    out.close()
+    lines = [before.strip()] if before else []
+    assert path.read_text(encoding=encoding).splitlines() == [*lines, '{"id": 2}']
+    assert out.count == 1
+
+
+def test_what_is_added_by_others_stays_when_an_item_is_taken_back(tmp_path, small_disk):
+    path = tmp_path / "items.jsonl"
+    with JsonlWriter(path, append=True) as one, JsonlWriter(path, append=True) as other:
+        one.write({"id": 1})
+        other.write({"id": 2})
+        small_disk.room = 5
+        with pytest.raises(OSError, match="No space left on device"):
+            one.write({"id": 3})
+    assert saved_ids(path) == [1, 2]
+
+
+def test_an_item_over_a_real_limit_is_taken_back(tmp_path):
+    pytest.importorskip("resource")
+    # The limit is for a whole process, so this needs one of its own.
+    script = """
+        import resource
+        from socialreaper.tools import JsonlWriter
+
+        out = JsonlWriter("items.jsonl")
+        out.write({"id": 1})
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (20, hard))
+        try:
+            out.write({"id": 2, "text": "too long"})
+        except OSError as exc:
+            print(exc.strerror)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        out.close()
+    """
+    result = subprocess.run(  # noqa: S603 - runs this interpreter
+        [sys.executable, "-c", textwrap.dedent(script)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert (result.stdout, result.stderr) == ("File too large\n", "")
+    assert (tmp_path / "items.jsonl").read_bytes() == b'{"id": 1}\n'
+
+
+LAST = {
+    "id": 2,
+    "text": 'caf\u00e9 "\U0001f44b" \\ \x01',
+    "more": [None, -1.5e-300, True, {}, [False]],
+}
+
+
+@pytest.mark.parametrize(
+    ("encoding", "inside"),
+    [
+        ("utf-8", "utf-8"),
+        ("utf-8", "utf-8-sig"),
+        ("utf-8-sig", "utf-8-sig"),
+        ("utf-16", "utf-16-le"),
+        ("utf-16", "utf-16-be"),
+        ("utf-16-be", "utf-16-be"),
+        ("utf-32", "utf-32-be"),
+        ("cp1252", "cp1252"),
+    ],
+)
+@pytest.mark.parametrize("before", ["", '{"id": 0}\n', '{"id": 0}\n{"id": 1}\r\n'])
+def test_append_drops_an_item_that_was_cut_off_anywhere(tmp_path, caplog, encoding, inside, before):
+    path = tmp_path / "items.jsonl"
+    mark = "\ufeff" if encoding in ("utf-16", "utf-32") else ""
+    start = f"{mark}{before}".encode(inside)
+    line = tools._json_text(LAST, None, encoding)
+    last, newline = (
+        line.encode(inside.removesuffix("-sig")),
+        "\n".encode(inside.removesuffix("-sig")),
+    )
+    for size in range(len(last + newline)):
+        path.write_bytes(start + (last + newline)[:size])
+        caplog.clear()
+        with JsonlWriter(path, append=True, encoding=encoding) as out:
+            assert path.read_bytes() == start + (last + newline)[:size]
+            out.write({"id": 3})
+        kept = "" if size < len(last) else f"{line}\n"
+        expected = f'{mark}{before}{kept}{{"id": 3}}\n'
+        assert path.read_bytes() == expected.encode(inside), size
+        dropped = size if size < len(last) else size - len(last)
+        amount = "byte" if dropped == 1 else f"{dropped} bytes"
+        assert caplog.messages == (
+            [f"{path} ended in the middle of a line, as after a crash; dropped its last {amount}"]
+            if dropped
+            else []
+        )
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+def test_append_to_a_file_that_ends_in_its_byte_order_mark(tmp_path, encoding):
+    path = tmp_path / "items.jsonl"
+    whole = '{"id": 1}\n'.encode(encoding)
+    for size in range(len("".encode(encoding)) + 1):
+        path.write_bytes(whole[:size])
+        with JsonlWriter(path, append=True, encoding=encoding) as out:
+            out.write({"id": 1})
+        assert path.read_bytes() == whole, size
+
+
+def test_a_long_line_that_was_cut_off_is_dropped_whole(tmp_path):
+    path = tmp_path / "items.jsonl"
+    for encoding in ("utf-8", "utf-16-le"):
+        # In UTF-16 these have the bytes of a newline between them.
+        text = "\u0a0a\u0a00" * 50_000
+        start = f'{{"id": "{text}"}}\n'.encode(encoding)
+        path.write_bytes(start + f'{{"id": "{text}'.encode(encoding))
+        with JsonlWriter(path, append=True, encoding=encoding) as out:
+            out.write({"id": 1})
+        assert path.read_bytes() == start + '{"id": 1}\n'.encode(encoding)
+
+
+def test_an_item_that_was_cut_off_stays_until_there_is_another(tmp_path, caplog):
+    client, server, _ = toy(retry=Retry(attempts=0))
+    path = tmp_path / "items.jsonl"
+    before = b'{"id": 1}\n{"id": 2, "te'
+    path.write_bytes(before)
+    server.failures.append(500)
+    with pytest.raises(ApiError):
+        write_jsonl(client.posts(), path, append=True)
+    assert write_jsonl([], path, append=True) == 0
+    assert (path.read_bytes(), caplog.messages) == (before, [])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "some words",
+        "Notes\n- one\n-",
+        'She said:\n"hello',
+        "id,text\n1,a",
+        '{"id": 1}\n{"id": 2}, {"id": 3',
+        '{"id": 1}\n{"id": 2, text: "a"',
+        '{\n  "id": 1\n}',
+        '{\n  "id": 1,\n  "te',
+        '[\n  {"id": 1},\n  {"id": 2',
+        '[{"id": 1}, {"id": 2',
+        '{"id": 1}\n\0\0\0\0',
+        '{"id": 1}\n{"text": "\udce9"}',
+    ],
+)
+def test_append_refuses_a_file_that_ends_in_something_else(tmp_path, text):
+    client, server, _ = toy()
+    path = tmp_path / "items"
+    before = text.encode("utf-8", "surrogateescape")
+    path.write_bytes(before)
+    with pytest.raises(ConfigurationError) as caught:
+        write_jsonl(client.posts(), path, append=True)
+    assert str(caught.value) == (
+        f"{path} ends in a line that is not JSON, so no items can be added to it; "
+        "correct or delete that line, or write to another file"
+    )
+    assert (server.paths, path.read_bytes()) == ([], before)
+    # Another run can still replace it.
+    assert write_jsonl(client.posts(), path) == 5
+
+
+@pytest.mark.parametrize("text", ['{"id": 1}\n  ', '{"id": 1} ', '{"id": 1}\n"two"', "12"])
+def test_a_last_line_that_is_whole_or_blank_stays(tmp_path, caplog, text):
+    path = tmp_path / "items.jsonl"
+    path.write_text(text, newline="")
+    write_jsonl([{"id": 3}], path, append=True)
+    assert path.read_text() == f'{text}\n{{"id": 3}}\n'
+    assert caplog.messages == []
 
 
 # -- text that a file cannot hold ------------------------------------------------

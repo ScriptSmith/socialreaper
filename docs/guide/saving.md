@@ -138,7 +138,13 @@ OSError: [Errno 28] No space left on device (the rows collected are in
   variable `TMPDIR` names another directory.
 
 `write_jsonl` writes each item as it comes, so its file has every item up to
-the one that failed, which can be there in part.
+the one that failed. If a part of that one was written, it is taken off again.
+
+After a crash or `kill -9`, the last item can still be there in part. The next
+run that adds to the file drops that part before its first item, and logs a
+warning with the number of bytes. A last line that is something else and not
+JSON, as in a file of notes, raises {class}`~socialreaper.ConfigurationError`
+before any request is sent, and the file stays as it is.
 
 The rows of a CSV wait in the temporary directory while the query runs. If it
 fills up before the end, the error names that directory, and the rows so far

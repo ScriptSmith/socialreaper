@@ -140,7 +140,8 @@ status 2. A CSV that it is to add rows to must be in UTF-8, and it checks that
 too. If a CSV cannot be written at the end, its rows go to a JSON Lines file
 in the temporary directory, which the message names. With `--checkpoint` the next
 run collects them again. JSON and JSON Lines are written as the items come, so
-the file has those from before the failure, and an array lacks its `]`. See
+the file has those from before the failure, each of them whole. An array lacks
+its `]` if there is no room for that either. See
 [](#when-writing-fails).
 
 A run that fails, or is stopped, before its first item leaves the file that
@@ -198,8 +199,11 @@ usual.
   before with `awk '!seen[$0]++' comments.jsonl`. An item that changed between
   the two runs, such as one with more likes, is another line. To drop that too,
   go by what identifies the items of that platform, which is not always `id`:
-  posts on Bluesky have a `uri`. Nothing is ever cut from the file. Several
-  commands can add to one file with `--append`, each with its own checkpoint.
+  posts on Bluesky have a `uri`. Nothing is ever cut from the file but an item
+  that was not written to its end, and a line on standard error says so. In
+  output with `--pretty always` or `--color always`, which is not JSON Lines,
+  that stays too. Several commands can add to one file with `--append`, each with
+  its own checkpoint.
 - CSV is written when the run ends, so after a run that crashes outright, or
   that cannot write it, the next one starts again from the last run that ended.
   Closing the terminal or losing an ssh connection ends a run like Ctrl-C, so the

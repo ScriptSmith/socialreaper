@@ -434,6 +434,16 @@ is final. The old names are gone without aliases.
 - Items added to a CSV or JSON Lines file whose last line has no newline, as
   after saving it by hand, start a line of their own. The first of them used to
   end up in that last line.
+- When an item can only be written to a JSON Lines file in part, for example
+  because the disk is full, that part is taken off again. It used to stay, or the
+  rest of the item followed when the file was closed, so that the next run wrote
+  the item a second time. The command now saves its checkpoint after such a
+  failure, and the next run goes on with the item that failed.
+- Adding to a JSON Lines file that ends in the middle of an item, as after
+  `kill -9` or a crash, drops that part and logs a warning. It used to become a
+  line of its own among the others, where whatever read the file failed. A file
+  whose last line is something else that is not JSON raises `ConfigurationError`
+  before any request is sent.
 - Items added to a CSV or JSON Lines file with `encoding="utf-16"` or `"utf-32"`
   are in the byte order of the file. Those added to a big-endian file, as some
   editors save one, could not be read on most computers.

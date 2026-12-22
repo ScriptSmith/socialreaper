@@ -9,23 +9,17 @@ import os
 import secrets
 import shutil
 import stat
+import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
-__all__ = ["check_writable", "end_of", "is_special", "replacing"]
+__all__ = ["check_writable", "end_of", "is_special", "last_lines", "replacing"]
 
 #: Why a file that can be written may still not be replaced: its directory
 #: takes no new files, or it is mounted by itself, as into a container.
 _ONLY_IN_PLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
-
-#: The encodings that start a file with a mark, and what each mark says the text after it is in.
-_MARKS = {
-    "utf-8-sig": {codecs.BOM_UTF8: "utf-8"},
-    "utf-16": {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"},
-    "utf-32": {codecs.BOM_UTF32_LE: "utf-32-le", codecs.BOM_UTF32_BE: "utf-32-be"},
-}
 
 
 def is_special(path: Path) -> bool:
@@ -150,18 +144,79 @@ def end_of(path: Path, encoding: str) -> tuple[str, bool]:
     in, which need not be what ``encoding`` gives a new file. The text starts
     a line after a newline, after nothing but a mark, and in a new file.
     """
-    marks = _MARKS.get(codecs.lookup(encoding).name, {})
     try:
         with path.open("rb") as file:
-            start = file.read(4)
-            mark = next((mark for mark in marks if start.startswith(mark)), b"")
-            encoder = codecs.getincrementalencoder(marks.get(mark, encoding))()
-            # What comes first in a file can have a byte order mark before it.
-            encoder.encode("\n")
-            newline = encoder.encode("\n")
             size = file.seek(0, os.SEEK_END)
-            file.seek(-min(size, len(newline)), os.SEEK_END)
-            return marks.get(mark, encoding), size == len(mark) or file.read() == newline
+            if not size:
+                return encoding, True
+            encoding, first = _text_in(file, encoding)
+            newline = "\n".encode(encoding)
+            file.seek(max(first, size - len(newline)))
+            return encoding, size == first or file.read() == newline
     except OSError:
         # There is no file, or one that can be added to and not read.
         return encoding, True
+
+
+def last_lines(path: Path, encoding: str) -> tuple[str, bytes, bytes | None]:
+    """The encoding of the text in ``path``, what follows its last newline, and the line before.
+
+    Nothing follows it in a file that text can be added to as it is, and in
+    one that is missing or cannot be read. The line before is ``None`` if
+    there is no other.
+    """
+    try:
+        with path.open("rb") as file:
+            encoding, first = _text_in(file, encoding)
+            newline = "\n".encode(encoding)
+            size = file.seek(0, os.SEEK_END)
+            start = _start_of_line(file, first, size, newline)
+            file.seek(start)
+            last = file.read()
+            if not last or start == first:
+                return encoding, last, None
+            end = start - len(newline)
+            before = _start_of_line(file, first, end, newline)
+            file.seek(before)
+            return encoding, last, file.read(end - before)
+    except OSError:
+        return encoding, b"", None
+
+
+def _text_in(file: IO[bytes], encoding: str) -> tuple[str, int]:
+    """The encoding of the text in ``file``, which adds no byte order mark, and where it starts."""
+    name = codecs.lookup(encoding).name
+    if not name.startswith("utf"):
+        return encoding, 0
+    found = [name.removesuffix("-sig")]
+    if name in ("utf-16", "utf-32"):
+        found = [f"{name}-le", f"{name}-be"]
+        if sys.byteorder == "big":
+            found.reverse()
+    file.seek(0)
+    start = file.read(4)
+    for each in found:
+        mark = "\ufeff".encode(each)
+        if start.startswith(mark):
+            return each, len(mark)
+    # Without a mark, the order of the bytes is that of this computer.
+    return found[0], 0
+
+
+def _start_of_line(file: IO[bytes], first: int, end: int, newline: bytes) -> int:
+    """Where the line that ends at ``end`` starts, in text that starts at ``first``."""
+    width = len(newline)
+    # The last character may be there in part.
+    end -= (end - first) % width
+    while end > first:
+        start = max(first, end - 2**16)
+        file.seek(start)
+        block = file.read(end - start)
+        found = block.rfind(newline)
+        while found % width and found != -1:
+            # Parts of two characters can look like a newline.
+            found = block.rfind(newline, 0, found + width - 1)
+        if found != -1:
+            return start + found + width
+        end = start
+    return first

@@ -107,6 +107,41 @@ def small_temporary(temporary: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return temporary
 
 
+class Disk:
+    """What is left on the disk of ``small_disk``."""
+
+    room = 10**6
+
+
+@pytest.fixture
+def small_disk(monkeypatch: pytest.MonkeyPatch) -> Disk:
+    """A disk that is full once ``room`` more bytes have gone to files opened without a buffer."""
+    disk = Disk()
+
+    class Small(io.FileIO):
+        def write(self, data: Any) -> int:
+            data = bytes(data)[: disk.room]
+            if not data:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            disk.room -= len(data)
+            return super().write(data)
+
+        def truncate(self, size: int | None = None) -> int:
+            before = self.seek(0, io.SEEK_END)
+            disk.room += before - super().truncate(size)
+            return self.seek(0, io.SEEK_END)
+
+    real = Path.open
+
+    def open_file(self: Path, mode: str = "r", buffering: int = -1, **options: Any) -> Any:
+        if buffering == 0:
+            return Small(self, mode)
+        return real(self, mode, buffering, **options)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    return disk
+
+
 @pytest.fixture(params=["sync", "async"])
 def mode(request: pytest.FixtureRequest) -> str:
     """Which API a test goes through."""
