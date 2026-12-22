@@ -160,7 +160,7 @@ class Users(_Query):
         limit: int | None = None,
         type: str = "owner",
         sort: str = "full_name",
-        direction: str | None = None,
+        order: str | None = None,
         **params: Any,
     ) -> Repos:
         """Each user's public repositories.
@@ -168,10 +168,10 @@ class Users(_Query):
         :param limit: Most repositories per user.
         :param type: ``owner``, ``member`` or ``all``.
         :param sort: ``full_name``, ``created``, ``updated`` or ``pushed``.
-        :param direction: ``asc`` or ``desc``. GitHub's default is ``asc`` for
+        :param order: ``asc`` or ``desc``. GitHub's default is ``asc`` for
             ``full_name`` and ``desc`` for the rest.
         """
-        options = compact({"type": type, "sort": sort, "direction": direction})
+        options = compact({"type": type, "sort": sort, "direction": order})
         return self._edge("repos", Repos, limit, {**options, **params})
 
     def followers(self, *, limit: int | None = None, **params: Any) -> Users:
@@ -193,7 +193,7 @@ class Users(_Query):
         *,
         limit: int | None = None,
         sort: str = "created",
-        direction: str = "desc",
+        order: str = "desc",
         timestamps: bool = False,
         **params: Any,
     ) -> Repos:
@@ -202,11 +202,11 @@ class Users(_Query):
         :param limit: Most repositories per user.
         :param sort: ``created`` (when the star was given) or ``updated``
             (when the repository was last pushed to).
-        :param direction: ``asc`` or ``desc``.
+        :param order: ``asc`` or ``desc``.
         :param timestamps: Return ``{"starred_at": ..., "repo": {...}}``
             instead of the bare repository.
         """
-        options = {"sort": sort, "direction": direction, **params}
+        options = {"sort": sort, "direction": order, **params}
         return self._edge("starred", Repos, limit, options, _STAR if timestamps else None)
 
     def orgs(self, *, limit: int | None = None, **params: Any) -> Orgs:
@@ -240,7 +240,7 @@ class Orgs(_Query):
         limit: int | None = None,
         type: str = "all",
         sort: str = "created",
-        direction: str | None = None,
+        order: str | None = None,
         **params: Any,
     ) -> Repos:
         """Each organisation's public repositories.
@@ -248,10 +248,10 @@ class Orgs(_Query):
         :param limit: Most repositories per organisation.
         :param type: ``all``, ``public``, ``forks``, ``sources`` or ``member``.
         :param sort: ``created``, ``updated``, ``pushed`` or ``full_name``.
-        :param direction: ``asc`` or ``desc``. GitHub's default is ``asc`` for
+        :param order: ``asc`` or ``desc``. GitHub's default is ``asc`` for
             ``full_name`` and ``desc`` for the rest.
         """
-        options = compact({"type": type, "sort": sort, "direction": direction})
+        options = compact({"type": type, "sort": sort, "direction": order})
         return self._edge("repos", Repos, limit, {**options, **params})
 
     def members(self, *, limit: int | None = None, **params: Any) -> Users:
@@ -284,7 +284,7 @@ class Repos(_Query):
         creator: str | None = None,
         since: When = None,
         sort: str = "created",
-        direction: str = "desc",
+        order: str = "desc",
         pull_requests: bool = True,
         **params: Any,
     ) -> Issues:
@@ -299,7 +299,7 @@ class Repos(_Query):
         :param creator: Only issues opened by this user.
         :param since: Only issues updated at or after this time.
         :param sort: ``created``, ``updated`` or ``comments``.
-        :param direction: ``asc`` or ``desc``.
+        :param order: ``asc`` or ``desc``.
         :param pull_requests: Pass ``False`` to leave pull requests out. The
             API cannot do that itself, so they are fetched and dropped.
         """
@@ -310,7 +310,7 @@ class Repos(_Query):
                 "creator": creator,
                 "since": rfc3339(since),
                 "sort": sort,
-                "direction": direction,
+                "direction": order,
             }
         )
         options.update(params)
@@ -338,7 +338,7 @@ class Repos(_Query):
         head: str | None = None,
         base: str | None = None,
         sort: str = "created",
-        direction: str | None = None,
+        order: str | None = None,
         **params: Any,
     ) -> Issues:
         """Each repository's pull requests.
@@ -348,11 +348,11 @@ class Repos(_Query):
         :param head: Only pull requests from this branch, as ``user:branch``.
         :param base: Only pull requests into this branch.
         :param sort: ``created``, ``updated``, ``popularity`` or ``long-running``.
-        :param direction: ``asc`` or ``desc``. GitHub's default is ``desc``
+        :param order: ``asc`` or ``desc``. GitHub's default is ``desc``
             when sorting by ``created`` and ``asc`` otherwise.
         """
         options = compact(
-            {"state": state, "head": head, "base": base, "sort": sort, "direction": direction}
+            {"state": state, "head": head, "base": base, "sort": sort, "direction": order}
         )
         return self._edge("pulls", Issues, limit, {**options, **params})
 
@@ -362,7 +362,7 @@ class Repos(_Query):
         limit: int | None = None,
         since: When = None,
         sort: str = "created",
-        direction: str | None = None,
+        order: str | None = None,
         **params: Any,
     ) -> Query[Item]:
         """Every comment on each repository's issues and pull requests.
@@ -374,9 +374,9 @@ class Repos(_Query):
         :param limit: Most comments per repository.
         :param since: Only comments updated at or after this time.
         :param sort: ``created`` or ``updated``.
-        :param direction: ``asc`` or ``desc``.
+        :param order: ``asc`` or ``desc``.
         """
-        options = compact({"since": rfc3339(since), "sort": sort, "direction": direction})
+        options = compact({"since": rfc3339(since), "sort": sort, "direction": order})
         return self._edge("issues/comments", Query, limit, {**options, **params})
 
     def commits(

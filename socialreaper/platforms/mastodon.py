@@ -723,15 +723,15 @@ class Mastodon(Client):
         *,
         limit: int | None = None,
         local: bool = False,
-        order: str = "active",
+        sort: str = "active",
         **params: Any,
     ) -> Accounts:
         """Accounts that chose to be listed in the instance's profile directory.
 
         :param limit: Most accounts to return.
         :param local: Only accounts of this instance.
-        :param order: ``active`` for most recently active first, ``new`` for
+        :param sort: ``active`` for most recently active first, ``new`` for
             newest accounts first.
         """
-        options = {**_flags(local=local), "order": order, **params}
+        options = {**_flags(local=local), "order": sort, **params}
         return Accounts(self, self._list("api/v1/directory", limit, ACCOUNTS, options))

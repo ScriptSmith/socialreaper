@@ -133,6 +133,10 @@ comments = github.call("pulls/list-review-comments-for-repo", owner="cli", repo=
 `user()`, `org()` and `repo()` do not look their item up when only an edge is
 used: `github.repo("cli/cli").releases()` is one request.
 
+`repos()`, `starred()`, `issues()`, `pulls()` and `issue_comments()` take
+`sort` and `order`, as the searches do. For these lists the API's own name for
+the second is `direction`.
+
 Search queries use GitHub's own syntax, the same as the search box on
 github.com: `"repo:cli/cli is:issue label:bug state:closed"`.
 

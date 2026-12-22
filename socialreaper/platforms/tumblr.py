@@ -95,7 +95,7 @@ class Blogs(_Query):
         tag: Many = None,
         since: When = None,
         until: When = None,
-        sort: str | None = None,
+        order: str | None = None,
         npf: bool = True,
         notes_info: bool = False,
         reblog_info: bool = False,
@@ -118,9 +118,9 @@ class Blogs(_Query):
         :param type: Only posts of this kind: ``text``, ``photo``, ``quote``,
             ``link``, ``chat``, ``audio``, ``video`` or ``answer``.
         :param tag: Only posts with this tag, or with all of up to four tags.
-        :param since: Only posts published after this time. Best with ``sort="asc"``.
+        :param since: Only posts published after this time. Best with ``order="asc"``.
         :param until: Only posts published before this time.
-        :param sort: ``desc`` (newest first, the default) or ``asc`` (oldest first).
+        :param order: ``desc`` (newest first, the default) or ``asc`` (oldest first).
         :param npf: Return the Neue Post Format. False returns the legacy format.
         :param notes_info: Include the first 50 or so notes of each post under
             ``notes``. :meth:`Posts.notes` gets all of them.
@@ -131,7 +131,7 @@ class Blogs(_Query):
         client = self._client
         options = {
             **_post_options(npf, notes_info, reblog_info, filter),
-            **compact({"before": _epoch(until), "after": _epoch(since), "sort": sort}),
+            **compact({"before": _epoch(until), "after": _epoch(since), "sort": order}),
             **_indexed("tag", tag),
             **params,
         }

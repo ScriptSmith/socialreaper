@@ -964,7 +964,7 @@ def test_friendly_parameters_and_extra_ones():
     client.page("1").posts(since="2026-01-31", until=1798761600, include_hidden=True).collect()
     client.page("1").photos().collect()
     client.page("1").videos(type="tagged").collect()
-    client.post("1_1").comments(order="reverse_chronological", filter="stream").collect()
+    client.post("1_1").comments(order="desc", filter="stream").collect()
     client.post("1_1").reactions(type="LOVE", summary="total_count").collect()
     paths = [request.url.removeprefix(GRAPH + "/") for request in transport.requests]
     assert paths == ["1/posts", "1/photos", "1/videos", "1_1/comments", "1_1/reactions"]
@@ -976,6 +976,27 @@ def test_friendly_parameters_and_extra_ones():
         {"order": "reverse_chronological", "filter": "stream"},
         {"type": "LOVE", "summary": "total_count"},
     ]
+
+
+def test_comments_come_in_the_order_asked_for():
+    given = (None, "asc", "desc", "chronological", "reverse_chronological")
+    comments = json_response({"data": [{"id": "1_1_1"}]})
+    client, transport = offline(comments, *[json_response({"data": []}) for _ in given])
+    post = client.post("1_1")
+    post.comments(order="asc").replies(order="desc").collect()
+    for order in given[:-1]:
+        post.comments(order=order).collect()
+    assert [request.params.get("order") for request in transport.requests] == [
+        "chronological",
+        "reverse_chronological",
+        None,
+        "chronological",
+        "reverse_chronological",
+        "chronological",
+    ]
+    for order in ("newest", "ASC", True):
+        with pytest.raises(ConfigurationError, match='order must be "asc" or "desc"'):
+            post.comments(order=order)
 
 
 def test_my_pages_asks_for_no_tokens_unless_told_to():

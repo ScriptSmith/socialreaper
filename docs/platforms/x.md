@@ -130,7 +130,7 @@ async for post in query:
 | --- | --- |
 | `user(username)`, `user(id=...)`, `users(usernames, ids=...)` | users |
 | `post(id)`, `posts(ids)` | posts |
-| `search(query, limit=..., archive=False, since=, until=, since_id=, until_id=, sort_order=)` | posts |
+| `search(query, limit=..., archive=False, since=, until=, since_id=, until_id=, sort=)` | posts |
 
 | From | Edges |
 | --- | --- |

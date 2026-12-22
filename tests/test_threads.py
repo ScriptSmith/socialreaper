@@ -153,7 +153,7 @@ def test_thread_by_id_goes_straight_to_the_edge(threads, collect, first, mode):
 
 
 def test_conversations_of_my_threads(threads, collect):
-    query = threads.me().threads(limit=2).conversation(limit=3, newest_first=False)
+    query = threads.me().threads(limit=2).conversation(limit=3, order="asc")
     replies = collect(query.with_parent("thread_id"))
     assert len(replies) <= 6
     assert len({reply["thread_id"] for reply in replies}) <= 2
@@ -679,15 +679,29 @@ def test_search_parameters():
 
 
 def test_replies_come_in_the_order_asked_for():
-    client, transport = offline(json_response({"data": []}), json_response({"data": []}))
+    client, transport = offline(*[json_response({"data": []}) for _ in range(4)])
     client.thread("7").replies().collect()
-    client.thread("7").conversation(newest_first=False, limit=5).collect()
+    client.thread("7").conversation(order="asc", limit=5).collect()
     newest, oldest = transport.requests
     assert newest.url == f"{API}/7/replies"
     assert newest.params["reverse"] == "true"
     assert oldest.url == f"{API}/7/conversation"
     assert oldest.params["reverse"] == "false"
     assert oldest.params["limit"] == "5"
+    client.thread("7").replies(order="desc").collect()
+    # The API's own name for it.
+    client.thread("7").replies(reverse=False).collect()
+    assert [request.params["reverse"] for request in transport.requests[2:]] == ["true", "false"]
+    assert all("order" not in request.params for request in transport.requests)
+
+
+@pytest.mark.parametrize("order", ["oldest", "ASC", True, None])
+def test_an_order_is_asc_or_desc(order):
+    client, transport = offline()
+    for step in (client.thread("7").replies, client.thread("7").conversation):
+        with pytest.raises(ConfigurationError, match='order must be "asc" or "desc"'):
+            step(order=order)
+    assert transport.requests == []
 
 
 def test_posts_without_replies_cost_no_request():

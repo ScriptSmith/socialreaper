@@ -200,7 +200,7 @@ def test_video_comments_follow_pages(youtube, collect):
 
 
 def test_comment_replies(youtube, collect):
-    threads = youtube.video(BUSY_VIDEO).comments(order="relevance", limit=3)
+    threads = youtube.video(BUSY_VIDEO).comments(sort="relevance", limit=3)
     replies = collect(threads.replies(limit=6).with_parent("thread_id"))
     assert replies
     assert all(reply["snippet"]["parentId"] == reply["thread_id"] for reply in replies)
@@ -212,7 +212,7 @@ def test_comment_replies(youtube, collect):
 
 
 def test_comment_thread(youtube, first, collect):
-    thread = first(youtube.video(BUSY_VIDEO).comments(order="relevance", limit=1))
+    thread = first(youtube.video(BUSY_VIDEO).comments(sort="relevance", limit=1))
     assert thread["snippet"]["totalReplyCount"] > 2
     again = first(youtube.comment_thread(thread["id"]))
     assert again["id"] == thread["id"]
@@ -494,7 +494,9 @@ def test_arguments_are_checked_before_any_request():
     with pytest.raises(ConfigurationError, match="video id"):
         client.video("https://www.youtube.com/feed/trending")
     with pytest.raises(ConfigurationError, match="relevance"):
-        client.video("v1").comments(order="relevance", search_terms="x")
+        client.video("v1").comments(sort="relevance", search_terms="x")
+    with pytest.raises(ConfigurationError, match="relevance"):
+        client.video("v1").comments(order="relevance", searchTerms="x")
     assert transport.requests == []
 
 
@@ -984,7 +986,7 @@ def test_search_parameters_get_their_api_names():
     client.search(
         "cats",
         limit=5,
-        order="date",
+        sort="date",
         since="2026-01-01",
         until="2026-06-01T12:00:00Z",
         region_code="US",
@@ -1015,6 +1017,18 @@ def test_search_parameters_get_their_api_names():
         "channelId": BBC_NEWS,
         "maxResults": "50",
     }
+
+
+def test_what_to_sort_by_is_called_order_by_the_api():
+    client, transport = offline(*[json_response(listing()) for _ in range(6)])
+    for step in (client.search, client.channel(BBC_NEWS).search, client.video("v1").comments):
+        step(sort="relevance").collect()
+        step(order="rating").collect()
+    assert [request.params["order"] for request in transport.requests] == [
+        "relevance",
+        "rating",
+    ] * 3
+    assert all("sort" not in request.params for request in transport.requests)
 
 
 def test_channel_comments_and_the_popular_chart():

@@ -236,7 +236,7 @@ class Channels(_Query):
         query: str | None = None,
         *,
         limit: int | None = None,
-        order: str = "date",
+        sort: str = "date",
         type: str = "video",
         since: When = None,
         until: When = None,
@@ -250,7 +250,7 @@ class Channels(_Query):
 
         :param query: Text to search for. Without it, everything on the channel matches.
         :param limit: Most results per channel.
-        :param order: ``date``, ``rating``, ``relevance``, ``title`` or ``viewCount``.
+        :param sort: ``date``, ``rating``, ``relevance``, ``title`` or ``viewCount``.
         :param type: ``video``, ``playlist`` or ``channel``.
         :param since: Only results published at or after this time.
         :param until: Only results published before this time.
@@ -259,7 +259,7 @@ class Channels(_Query):
         options = _search_options(
             q=query,
             type=type,
-            order=order,
+            order=sort,
             publishedAfter=rfc3339(since),
             publishedBefore=rfc3339(until),
         )
@@ -298,7 +298,7 @@ class Videos(_Query):
         self,
         *,
         limit: int | None = None,
-        order: str = "time",
+        sort: str = "time",
         search_terms: str | None = None,
         text_format: str | None = None,
         **params: Any,
@@ -311,12 +311,12 @@ class Videos(_Query):
         with a warning.
 
         :param limit: Most threads per video.
-        :param order: ``time`` (newest first) or ``relevance``.
-        :param search_terms: Only threads that contain this text. Not with ``order="relevance"``.
+        :param sort: ``time`` (newest first) or ``relevance``.
+        :param search_terms: Only threads that contain this text. Not with ``sort="relevance"``.
         :param text_format: ``html`` (the API's default) or ``plainText``, for
             each comment's ``textDisplay``.
         """
-        return _threads(self, "videoId", limit, order, search_terms, text_format, params)
+        return _threads(self, "videoId", limit, sort, search_terms, text_format, params)
 
 
 class SearchResults(_Query):
@@ -340,7 +340,7 @@ class SearchResults(_Query):
         self,
         *,
         limit: int | None = None,
-        order: str = "time",
+        sort: str = "time",
         search_terms: str | None = None,
         text_format: str | None = None,
         **params: Any,
@@ -349,7 +349,7 @@ class SearchResults(_Query):
 
         Takes the same parameters as :meth:`Videos.comments`.
         """
-        return _threads(self, "videoId", limit, order, search_terms, text_format, params)
+        return _threads(self, "videoId", limit, sort, search_terms, text_format, params)
 
 
 class CommentThreads(_Query):
@@ -438,16 +438,19 @@ def _threads(
     query: _Query,
     field: str,
     limit: int | None,
-    order: str | None,
+    sort: str | None,
     search_terms: str | None,
     text_format: str | None,
     params: dict[str, Any],
 ) -> CommentThreads:
     """The ``commentThreads.list`` edge shared by channels, videos and search results."""
-    if order == "relevance" and search_terms:
-        raise ConfigurationError("search_terms cannot be combined with order='relevance'")
+    options = {
+        **compact({"order": sort, "searchTerms": search_terms, "textFormat": text_format}),
+        **params,
+    }
+    if options.get("order") == "relevance" and options.get("searchTerms"):
+        raise ConfigurationError("search_terms cannot be combined with sort='relevance'")
     client = query._client
-    options = compact({"order": order, "searchTerms": search_terms, "textFormat": text_format})
 
     def child(parent: Item) -> Node[Item]:
         key = query._key(parent)
@@ -458,11 +461,11 @@ def _threads(
             "commentThreads",
             limit,
             COMMENT_PAGE,
-            {"part": THREAD_PARTS, field: key, **options, **params},
+            {"part": THREAD_PARTS, field: key, **options},
         )
 
     threads = query._each(child, CommentThreads, skip=UNAVAILABLE)
-    threads._text_format = params.get("textFormat", text_format)
+    threads._text_format = options.get("textFormat")
     return threads
 
 
@@ -826,7 +829,7 @@ class YouTube(Client):
         *,
         limit: int | None = None,
         type: str = "video",
-        order: str = "relevance",
+        sort: str = "relevance",
         channel_id: str | None = None,
         since: When = None,
         until: When = None,
@@ -855,7 +858,7 @@ class YouTube(Client):
         :param query: Text to search for. ``-word`` excludes and ``a|b`` matches either.
         :param limit: Most results to return.
         :param type: ``video``, ``channel`` or ``playlist``, or several separated by commas.
-        :param order: ``relevance``, ``date``, ``rating``, ``title``, ``viewCount``
+        :param sort: ``relevance``, ``date``, ``rating``, ``title``, ``viewCount``
             or, for channels, ``videoCount``.
         :param channel_id: Only results from this channel.
         :param since: Only results published at or after this time.
@@ -879,7 +882,7 @@ class YouTube(Client):
         options = _search_options(
             q=query,
             type=type,
-            order=order,
+            order=sort,
             channelId=channel_id,
             publishedAfter=rfc3339(since),
             publishedBefore=rfc3339(until),

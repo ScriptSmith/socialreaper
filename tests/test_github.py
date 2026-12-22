@@ -247,7 +247,7 @@ def test_anonymous_repo(anonymous, first):
 def test_anonymous_repo_issues_without_pull_requests(anonymous, collect):
     # The six oldest items in cli/cli are four pull requests and two issues.
     query = anonymous.repo("cli/cli").issues(
-        state="all", sort="created", direction="asc", limit=2, pull_requests=False, per_page=6
+        state="all", sort="created", order="asc", limit=2, pull_requests=False, per_page=6
     )
     issues = collect(query)
     assert [issue["number"] for issue in issues] == [2, 4]
@@ -258,7 +258,7 @@ def test_anonymous_repo_issues_without_pull_requests(anonymous, collect):
 
 def test_anonymous_issues_chain_to_their_comments(anonymous, collect):
     query = anonymous.repo("github/roadmap").issues(
-        state="all", sort="comments", direction="desc", limit=2
+        state="all", sort="comments", order="desc", limit=2
     )
     comments = collect(query.comments(limit=2).with_parent("issue"))
     assert 0 < len(comments) <= 4
@@ -272,12 +272,12 @@ def test_anonymous_issues_chain_to_their_comments(anonymous, collect):
 
 def test_anonymous_repo_pulls_and_issue_comments(anonymous, collect):
     repo = anonymous.repo("cli/cli")
-    pulls = collect(repo.pulls(state="closed", sort="created", direction="asc", limit=1))
+    pulls = collect(repo.pulls(state="closed", sort="created", order="asc", limit=1))
     assert len(pulls) == 1
     assert all(
         {"number", "head", "base", "merged_at", "comments_url"} <= pull.keys() for pull in pulls
     )
-    comments = collect(repo.issue_comments(direction="asc", limit=2))
+    comments = collect(repo.issue_comments(order="asc", limit=2))
     assert len(comments) == 2
     assert all("/repos/cli/cli/issues/" in comment["issue_url"] for comment in comments)
 
@@ -856,6 +856,17 @@ def test_friendly_parameters_and_overrides():
         "direction": "desc",
         "assignee": "none",
     }
+
+
+def test_order_is_called_direction_by_the_api_except_in_searches():
+    client, transport = offline(*[json_response([]) for _ in range(12)])
+    user, repo = client.user("octocat"), client.repo("o/r")
+    lists = (user.repos, user.starred, client.org("github").repos)
+    for step in (*lists, repo.issues, repo.pulls, repo.issue_comments):
+        step(order="asc").collect()
+        step(direction="asc").collect()
+    assert {request.params["direction"] for request in transport.requests} == {"asc"}
+    assert all("order" not in request.params for request in transport.requests)
 
 
 def test_account_names_are_escaped_and_accounts_without_one_are_skipped():

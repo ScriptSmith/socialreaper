@@ -135,7 +135,7 @@ for metric in threads.thread("17890000000000001").insights():
 | From | Edges |
 | --- | --- |
 | users | `threads()`, `replies()`, `mentions()`, `insights()` |
-| posts | `replies()`, `conversation()`, `insights()` |
+| posts | `replies(order="desc")`, `conversation(order="desc")`, `insights()` |
 | profiles | `threads()` |
 
 `me()` and `profile(username)` skip their own request when only an edge is

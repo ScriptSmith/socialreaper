@@ -223,8 +223,8 @@ what `fetch()` returns, so that they are not saved with the items. Use the
 edge, such as `.comments()`, to collect a whole list.
 
 `posts()` and `feed()` take `since` and `until`. `comments()` takes `order`
-(`chronological` or `reverse_chronological`) and `filter` (`toplevel`, the
-default, or `stream` for comments and replies in one list). `photos()`
+(`asc` for oldest first or `desc` for newest first) and `filter` (`toplevel`,
+the default, or `stream` for comments and replies in one list). `photos()`
 returns uploaded photos unless `type` says `profile` or `tagged`.
 `search_pages()` only works for apps with Page Public Content Access or Page
 Public Metadata Access.

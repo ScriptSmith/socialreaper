@@ -79,6 +79,20 @@ socialreaper does not shift the times to make them agree. Most include
 Tumblr leaves out both. Each argument's description says which it is, except
 on `insights()` of Facebook and Threads, where it is not known.
 
+## Sorting
+
+Where the API gives a choice, `sort` is what a step sorts by and `order` is the
+direction, `"asc"` or `"desc"`:
+
+```python
+stackexchange.questions(tagged="pandas", sort="votes", order="desc")
+youtube.search("solar eclipse", sort="viewCount")
+tumblr.blog("staff").posts(order="asc")  # oldest first
+```
+
+Many steps have only one of the two. The values of `sort` are the API's own, and
+each step's description lists them.
+
 ## Getting the results
 
 ```python

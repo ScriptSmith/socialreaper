@@ -239,7 +239,7 @@ def test_blog_posts_follow_pages(tumblr, collect, mode):
 
 def test_posts_of_one_type_oldest_first(tumblr, collect):
     tumblr.page_size = 2
-    posts = collect(tumblr.blog("staff").posts(type="photo", sort="asc", limit=3))
+    posts = collect(tumblr.blog("staff").posts(type="photo", order="asc", limit=3))
     assert len(posts) == 3
     assert len({post["id_string"] for post in posts}) == 3
     assert all(post["original_type"] == "photo" for post in posts)
@@ -251,14 +251,14 @@ def test_posts_of_one_type_oldest_first(tumblr, collect):
 def test_posts_with_all_of_several_tags(tumblr, collect):
     tags = ["features", "community"]
     tumblr.page_size = 1
-    posts = collect(tumblr.blog("staff").posts(tag=tags, sort="asc", limit=2))
+    posts = collect(tumblr.blog("staff").posts(tag=tags, order="asc", limit=2))
     assert 0 < len(posts) <= 2
     assert len({post["id_string"] for post in posts}) == len(posts)
     assert all(set(tags) <= set(post["tags"]) for post in posts)
 
 
 def test_posts_in_the_legacy_format_as_plain_text(tumblr, collect):
-    posts = collect(tumblr.blog("staff").posts(npf=False, filter="text", sort="asc", limit=2))
+    posts = collect(tumblr.blog("staff").posts(npf=False, filter="text", order="asc", limit=2))
     assert len(posts) == 2
     assert all(post["type"] != "blocks" and "content" not in post for post in posts)
     texts = [post.get("body") or post.get("caption") or "" for post in posts]
@@ -269,7 +269,7 @@ def test_posts_in_a_time_range(tumblr, collect):
     # The staff blog posted on 8, 15 and 16 May 2008, and only once in between.
     posts = collect(
         tumblr.blog("staff").posts(
-            since="2008-05-10", until=datetime(2008, 5, 16, tzinfo=UTC), sort="asc", limit=2
+            since="2008-05-10", until=datetime(2008, 5, 16, tzinfo=UTC), order="asc", limit=2
         )
     )
     assert [post["id_string"] for post in posts] == [OLD_STAFF_POST]
@@ -303,7 +303,7 @@ def test_post_notes(tumblr, collect, mode):
 
 
 def test_posts_chain_to_their_notes(tumblr, collect):
-    posts = tumblr.blog("staff").posts(sort="asc", limit=2)
+    posts = tumblr.blog("staff").posts(order="asc", limit=2)
     # A reblog has a post_id of its own.
     notes = collect(posts.notes(limit=2).with_parent("parent_post_id"))
     assert len(notes) == 4
@@ -349,7 +349,7 @@ def test_generic_calls(tumblr, fetch, collect):
 
 def test_resume_part_way_through(tumblr):
     tumblr.page_size = 1
-    query = tumblr.blog("staff").posts(sort="asc", limit=2)
+    query = tumblr.blog("staff").posts(order="asc", limit=2)
     everything = [post["id_string"] for post in query]
     iterator = iter(query)
     taken = [next(iterator)["id_string"]]
@@ -613,7 +613,7 @@ def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
         ok({"posts": [{"id": 5, "timestamp": 500}]}),
         page_size=2,
     )
-    posts = client.blog("staff").posts(sort="asc", until=900, offset=0).collect()
+    posts = client.blog("staff").posts(order="asc", until=900, offset=0).collect()
     assert [post["id"] for post in posts] == [1, 2, 3, 4, 5]
     assert transport.requests[1].params == {
         "limit": "2",
@@ -709,6 +709,16 @@ def test_format_options():
         client.blog("staff").posts(filter="text")
     with pytest.raises(ConfigurationError, match="npf=False"):
         client.tagged("gif", filter="text")
+
+
+def test_order_is_called_sort_by_the_api():
+    client, transport, _ = offline(*[ok({"posts": []}) for _ in range(3)])
+    blog = client.blog("staff")
+    blog.posts().collect()
+    blog.posts(order="asc").collect()
+    blog.posts(sort="asc").collect()
+    assert [request.params.get("sort") for request in transport.requests] == [None, "asc", "asc"]
+    assert all("order" not in request.params for request in transport.requests)
 
 
 def test_times_become_unix_seconds():

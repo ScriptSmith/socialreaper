@@ -17,6 +17,7 @@ from socialreaper import (
     Query,
     Request,
     StackExchange,
+    Threads,
     Tumblr,
     Twitch,
     X,
@@ -140,6 +141,7 @@ facebook = Facebook("a-token")
 github = GitHub()
 mastodon = Mastodon("https://mastodon.example")
 stackexchange = StackExchange()
+threads = Threads("a-token")
 tumblr = Tumblr("a-key")
 twitch = Twitch("an-id", "a-secret")
 x = X("a-token")
@@ -242,6 +244,27 @@ def test_cursors_and_ids_are_not_taken_for_dates(recwarn):
     facebook.page("1").posts(after="QVFIUmx0")
     mastodon.timeline(since_id="1", min_id=2, max_id="3")
     x.user(id=1).posts(limit=5, since_id=1, until_id=2)
+    assert not recwarn.list
+
+
+def test_the_former_name_of_an_argument_is_warned_about():
+    for step in (threads.search("tea").replies, threads.search("tea").conversation):
+        with pytest.warns(
+            UserWarning,
+            match="sends newest_first=False to the API as it is; did you mean order",
+        ):
+            step(newest_first=False)
+
+
+def test_the_apis_own_words_for_sorting_pass_quietly(recwarn):
+    bluesky.search("python", sort="top")
+    facebook.post("1").comments(order="reverse_chronological")
+    github.repo("a/b").issues(direction="asc")
+    mastodon.directory(order="new")
+    threads.search("tea").replies(reverse=False)
+    tumblr.blog("staff").posts(sort="asc")
+    x.search("python", limit=10, sort_order="relevancy")
+    youtube.search("python", order="rating")
     assert not recwarn.list
 
 

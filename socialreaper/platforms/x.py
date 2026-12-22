@@ -660,7 +660,7 @@ class X(Client):
         until: When = None,
         since_id: str | int | None = None,
         until_id: str | int | None = None,
-        sort_order: str | None = None,
+        sort: str | None = None,
         fields: Many = None,
         expansions: Many = None,
         user_fields: Many = None,
@@ -688,7 +688,7 @@ class X(Client):
         :param until: Only posts made before this time.
         :param since_id: Only posts newer than the post with this id.
         :param until_id: Only posts older than the post with this id.
-        :param sort_order: ``recency`` (the default) or ``relevancy``, which
+        :param sort: ``recency`` (the default) or ``relevancy``, which
             does not return every match.
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each post, such as
@@ -705,7 +705,7 @@ class X(Client):
                 "end_time": rfc3339(until),
                 "since_id": since_id,
                 "until_id": until_id,
-                "sort_order": sort_order,
+                "sort_order": sort,
                 **_post_options(fields, expansions, user_fields, media_fields),
             },
             params,

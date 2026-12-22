@@ -278,7 +278,7 @@ class Posts(_Query):
         self,
         *,
         limit: int | None = None,
-        newest_first: bool = True,
+        order: str = "desc",
         fields: Fields = None,
         **params: Any,
     ) -> Posts:
@@ -290,16 +290,17 @@ class Posts(_Query):
         no replies costs no request.
 
         :param limit: Most replies per post.
-        :param newest_first: Newest first, as the API does by default, or oldest first.
+        :param order: ``desc`` (newest first, as the API does by default) or ``asc``
+            (oldest first).
         :param fields: Fields to ask for instead of :data:`REPLY_FIELDS`.
         """
-        return self._under("replies", limit, newest_first, fields, params)
+        return self._under("replies", limit, order, fields, params)
 
     def conversation(
         self,
         *,
         limit: int | None = None,
-        newest_first: bool = True,
+        order: str = "desc",
         fields: Fields = None,
         **params: Any,
     ) -> Posts:
@@ -309,7 +310,7 @@ class Posts(_Query):
         parent and ``root_post`` the post at the top. Takes the same
         parameters as :meth:`replies`.
         """
-        return self._under("conversation", limit, newest_first, fields, params)
+        return self._under("conversation", limit, order, fields, params)
 
     def insights(self, *, metrics: Fields = None, **params: Any) -> Query[Item]:
         """Each post's metrics, one item per metric. Only for the token owner's posts.
@@ -331,12 +332,14 @@ class Posts(_Query):
         self,
         edge: str,
         limit: int | None,
-        newest_first: bool,
+        order: str,
         fields: Fields,
         params: dict[str, Any],
     ) -> Posts:
+        if order not in ("asc", "desc"):
+            raise ConfigurationError('order must be "asc" or "desc"')
         client = self._client
-        options = {"reverse": newest_first, **params}
+        options = {"reverse": order == "desc", **params}
 
         def child(post: Item) -> Node[Item]:
             if post.get("has_replies") is False:

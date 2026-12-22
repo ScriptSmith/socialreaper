@@ -68,7 +68,7 @@ from socialreaper.tools import write_csv
 
 replies = (
     youtube.video("https://www.youtube.com/watch?v=XffqnCQMxnk")
-    .comments(order="relevance", limit=20)
+    .comments(sort="relevance", limit=20)
     .replies()
     .with_parent("thread_id")
 )
@@ -104,7 +104,7 @@ except QuotaExceededError as error:
 | `video(video)`, `videos(videos)`, `popular(region_code="US", category_id=None)` | videos |
 | `playlist(playlist)` | playlists |
 | `comment_thread(thread)` | comment threads |
-| `search(query, type="video", order="relevance", ...)` | search results |
+| `search(query, type="video", sort="relevance", ...)` | search results |
 
 | From | Edges |
 | --- | --- |
@@ -137,7 +137,8 @@ its own, oldest first; it uses the replies a thread already holds when those
 are all there are, and asks the API otherwise.
 
 Both `search()` methods take `since`, which is inclusive, and `until`, which
-is not.
+is not. They and `comments()` on videos and search results take `sort`, which
+the API calls `order`. YouTube has no parameter for the direction.
 
 `parts` chooses the parts of a channel, video or playlist to ask for. The
 number of parts does not change what a request costs. Any other parameter of
@@ -214,7 +215,7 @@ by id, with replies fetched past the five a thread holds; search results
 turned into videos; the popular chart; `fetch()`, `paginate()` and resuming
 from a checkpoint. The `commentsDisabled`, `videoNotFound` and
 `playlistNotFound` errors were captured the same day. So was the
-`processingFailure` that the API returns for `order="relevance"` with
+`processingFailure` that the API returns for `sort="relevance"` with
 `search_terms`, a combination the client refuses before sending.
 
 Not seen live: throttling (`rateLimitExceeded`). The `quotaExceeded` error

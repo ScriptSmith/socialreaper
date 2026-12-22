@@ -11,9 +11,9 @@ is final. The old names are gone without aliases.
   refused, also those of finished queries. Finish a collection on 2.0.0b1, or
   delete the file to start it again. Most checkpoints that you saved yourself
   for `.resume()` are refused too, and those that are not continue correctly.
-- Code and commands that name a date range, read a list from CSV columns such
-  as `tags.0`, or set `version` on Facebook or Threads have to change. See the
-  next two sections.
+- Code and commands that name a date range, sort a list, read a list from CSV
+  columns such as `tags.0`, or set `version` on Facebook or Threads have to
+  change. See the next two sections.
 
 ### Changed: library
 
@@ -24,6 +24,14 @@ is final. The old names are gone without aliases.
   them are inclusive has not changed, and the documentation now says so for
   each platform. A date argument under a name that the method does not have
   gives a warning.
+- `sort` is what a list is sorted by and `order` is the direction, `"asc"` or
+  `"desc"`, on every platform. `sort` replaces `order` on YouTube and in
+  Mastodon's `directory()`, and `sort_order` on X. `order` replaces `direction`
+  on GitHub, `sort` on Tumblr and `newest_first` on Threads. On Facebook `order`
+  takes `"asc"` and `"desc"` as well as `"chronological"` and
+  `"reverse_chronological"`. The API's own name with the API's own value, such as
+  `direction="asc"` on GitHub, still works. `newest_first` is no API's own name,
+  so it only gives a warning.
 - `version` is `api_version` on `Facebook` and `Threads`, as on `GitHub`.
 - A list goes into one CSV cell as JSON. It used to get a column for each
   position, so the columns depended on the items. `fields=["tags.0"]` or

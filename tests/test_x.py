@@ -758,6 +758,16 @@ def test_the_time_range_of_a_search_is_sent_under_the_apis_names():
     )
 
 
+def test_what_to_sort_by_is_called_sort_order_by_the_api():
+    client, transport = offline(*[json_response(page()) for _ in range(3)])
+    client.search("python", limit=10).collect()
+    client.search("python", limit=10, sort="relevancy").collect()
+    client.search("python", limit=10, sort_order="relevancy").collect()
+    orders = [request.params.get("sort_order") for request in transport.requests]
+    assert orders == [None, "relevancy", "relevancy"]
+    assert all("sort" not in request.params for request in transport.requests)
+
+
 def test_friendly_keywords_become_api_parameters():
     client, transport = offline(json_response(page("1")), json_response(page("2")))
     client.user(id=5).posts(

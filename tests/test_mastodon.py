@@ -694,12 +694,24 @@ def test_the_directory_pages_by_an_offset_the_client_counts():
         json_response([]),
         page_size=2,
     )
-    assert [account["id"] for account in client.directory(order="new")] == ["1", "2", "3", "4"]
+    assert [account["id"] for account in client.directory(sort="new")] == ["1", "2", "3", "4"]
     assert [request.params for request in transport.requests] == [
         {"order": "new", "limit": "2"},
         {"order": "new", "limit": "2", "offset": "2"},
         {"order": "new", "limit": "2", "offset": "3"},
         {"order": "new", "limit": "2", "offset": "4"},
+    ]
+
+
+def test_what_the_directory_is_sorted_by_is_called_order_by_the_api():
+    client, transport = offline(*[json_response([]) for _ in range(3)])
+    client.directory().collect()
+    client.directory(sort="new").collect()
+    client.directory(order="new").collect()
+    assert [request.params for request in transport.requests] == [
+        {"order": "active", "limit": "80"},
+        {"order": "new", "limit": "80"},
+        {"order": "new", "limit": "80"},
     ]
 
 

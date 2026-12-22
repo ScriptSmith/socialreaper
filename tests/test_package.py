@@ -33,6 +33,11 @@ OLD_DATE_NAMES = {
 }
 
 
+#: Arguments that 2.0.0b1 had for what a list is sorted by, now sort, and for
+#: the direction, now order.
+OLD_SORT_NAMES = {"direction", "newest_first", "sort_order"}
+
+
 def public_steps(cls: type) -> dict[str, object]:
     hidden = set(dir(Client)) | set(dir(Query))
     return {
@@ -167,6 +172,20 @@ def test_date_ranges_are_called_since_and_until(name):
     # Where a list starts, not one end of a range.
     allowed = {"Users.schedule(start_time=)"} if name == "twitch" else set()
     assert used == allowed
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_sort_is_the_key_and_order_the_direction(name):
+    cls = PLATFORMS[name]
+    for owner in (cls, *query_classes(inspect.getmodule(cls))):
+        for step, method in public_steps(owner).items():
+            where = f"{owner.__name__}.{step}"
+            parameters = inspect.signature(method).parameters
+            assert parameters.keys().isdisjoint(OLD_SORT_NAMES), where
+            if "order" in parameters:
+                assert parameters["order"].default in ("asc", "desc", None), where
+            if "sort" in parameters:
+                assert parameters["sort"].default not in ("asc", "desc"), where
 
 
 @pytest.mark.parametrize("name", list(PLATFORMS))

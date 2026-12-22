@@ -52,7 +52,7 @@ A blog's photo posts from 2025, oldest first, saved to CSV:
 from socialreaper.tools import write_csv
 
 photos = tumblr.blog("staff").posts(
-    type="photo", since="2025-01-01", until="2026-01-01", sort="asc"
+    type="photo", since="2025-01-01", until="2026-01-01", order="asc"
 )
 write_csv(photos, "staff-photos-2025.csv")
 ```
@@ -90,7 +90,7 @@ async for post in tumblr.tagged("landscape photography", limit=200):
 
 | From | Edges |
 | --- | --- |
-| blogs | `posts(type=, tag=, since=, until=, sort=)`, `likes(since=, until=)` |
+| blogs | `posts(type=, tag=, since=, until=, order=)`, `likes(since=, until=)` |
 | posts | `notes(mode="all")` |
 
 A blog can be given as its name (`staff`), its hostname (`staff.tumblr.com`

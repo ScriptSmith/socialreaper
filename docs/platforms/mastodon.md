@@ -105,7 +105,7 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 | Starting point | Returns |
 | --- | --- |
 | `account(name)`, `account(id=...)` | accounts (one) |
-| `search_accounts(query, resolve=False)`, `directory(local=False, order="active")` | accounts |
+| `search_accounts(query, resolve=False)`, `directory(local=False, sort="active")` | accounts |
 | `status(id_or_url)` | statuses (one) |
 | `hashtag(tag, local=, remote=, only_media=, any=, all=, none=)` | statuses |
 | `timeline(local=, remote=, only_media=)` | statuses |

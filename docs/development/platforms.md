@@ -106,6 +106,10 @@ twitch.top_games(limit=5).streams(limit=20).users()
   "after", "at or before" or "before". If an endpoint filters by date and its
   method has no argument for it, mark the method with
   `@takes_dates("fromdate", "todate")`, giving the API's names.
+- `sort` is what a list is sorted by, in the API's own words, and `order` is the
+  direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
+  has other words for the direction, convert the two and refuse any other value
+  with `ConfigurationError`.
 - Set the API's page-size parameter with `client._page_size(limit, maximum)`,
   so that a small limit does not fetch a large page and the client's
   `page_size` option applies.

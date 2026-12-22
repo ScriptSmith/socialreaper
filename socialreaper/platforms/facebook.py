@@ -74,6 +74,8 @@ PAUSE = 300.0
 #: What ``my_pages`` asks for. The API's own default includes each Page's access token.
 MY_PAGE_FIELDS = ("id", "name", "category", "category_list", "tasks")
 
+# What the API calls the two directions of a list of comments.
+_ORDERS = {"asc": "chronological", "desc": "reverse_chronological"}
 _USAGE_KEYS = ("call_count", "total_cputime", "total_time")
 _THROTTLED = frozenset({4, 17, 32, 341, 613, *range(80000, 80015)})
 _VERSIONED = re.compile(r"/?v\d+\.\d+(/|$)")
@@ -304,7 +306,9 @@ class Posts(Nodes):
         :param fields: Fields to return for each comment. Without it the API
             gives ``id``, ``created_time``, ``message`` and, to a Page token, ``from``.
         :param limit: Most comments per post.
-        :param order: ``chronological`` or ``reverse_chronological``.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead of
+            the API's default. The API's own words for them, ``chronological`` and
+            ``reverse_chronological``, work too.
         :param filter: ``toplevel`` for comments made on the post itself (the
             API's default) or ``stream`` for those and every reply, in one list.
         :param since: Only comments made at or after this time. See :meth:`Pages.posts`.
@@ -479,12 +483,20 @@ def _comments_of(
 ) -> Comments:
     options = {
         "fields": _fields(fields),
-        "order": order,
+        "order": _order(order),
         "filter": filter,
         "since": _when(since),
         **params,
     }
     return query._follow("comments", Comments, limit, options)
+
+
+def _order(order: str | None) -> str | None:
+    if order is None or order in _ORDERS.values():
+        return order
+    if order not in _ORDERS:
+        raise ConfigurationError('order must be "asc" or "desc"')
+    return _ORDERS[order]
 
 
 def _insights_of(

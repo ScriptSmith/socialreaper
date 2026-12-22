@@ -167,8 +167,9 @@ def check_extra_keywords(cls: type) -> None:
     know straight to the API, so a misspelt argument is sent as a parameter
     and quietly ignored. Each such method is wrapped to warn when a keyword
     is close to one of the method's own arguments, when it is another
-    platform's word for the start or the end of a date range, or when
-    ``limit`` goes to a method that has none.
+    platform's word for the start or the end of a date range, when it is an
+    argument that is now called something else, or when ``limit`` goes to a
+    method that has none.
 
     This includes methods that ``cls`` inherits from classes outside the
     package, such as a mixin that gives two query classes the same step.
@@ -274,6 +275,8 @@ _DATE_WORDS = {
 }
 # These are paging cursors in some APIs, which are text.
 _CURSORS = frozenset({"after", "before"})
+# Arguments of 2.0.0b1 that no API knows, with what each is called now.
+_FORMER = {"newest_first": "order"}
 
 
 def _plain(name: str) -> str:
@@ -295,7 +298,9 @@ def _warn_about_keyword(
     if any(_plain(key) == _plain(name) for name in known):
         return
     end = next((end for end, words in _DATE_WORDS.items() if _plain(key) in words), None)
-    if end is None:
+    if _FORMER.get(key) in known:
+        close = [_FORMER[key]]
+    elif end is None:
         close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
     elif _is_meant(args, key, value, end in known):
         return
