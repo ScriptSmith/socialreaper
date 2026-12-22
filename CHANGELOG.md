@@ -276,6 +276,11 @@ is final. The old names are gone without aliases.
 
 ### Fixed: files
 
+- Closing the terminal, or losing an ssh connection, no longer loses the CSV
+  file of a run that is still going. The command ends as after Ctrl-C, with its
+  output and progress saved. Under `nohup` it goes on as before.
+- A run goes on when nothing reads its messages any more, as when the `tee` after
+  `2>&1` has ended. It used to stop at the next message.
 - `write_csv`, `write_json` and `CsvWriter` check that they can write to the path
   before any request is sent, as the JSON Lines writers did. A file that is
   read-only is now an error for all of them.

@@ -1905,10 +1905,8 @@ def _run(
             pending.flush()
         finally:
             if isinstance(writer, CsvWriter) and writer.count >= MANY_ROWS:
-                # Whatever reads the messages may be gone, which must not stop the write.
-                with contextlib.suppress(OSError):
-                    where = settings.output or "standard output"
-                    stderr.write(f"writing {writer.count:,} rows to {where}\n")
+                where = settings.output or "standard output"
+                stderr.write(f"writing {writer.count:,} rows to {where}\n")
             with _naming(settings.output):
                 if finished or writer.count:
                     writer.close()
@@ -2154,10 +2152,10 @@ class _ConsoleLines:
 def _discard(stream: IO[str]) -> None:
     """Send the rest of ``stream`` nowhere, after a write to it has failed.
 
-    Python writes out what is left in standard output when it exits, which
-    would fail again with a traceback.
+    Python writes out what is left in standard output and standard error when
+    it exits, which would fail again and change the exit status.
     """
-    if stream is sys.stdout:
+    if stream in (sys.stdout, sys.stderr):
         try:
             nowhere = os.open(os.devnull, os.O_WRONLY)
             os.dup2(nowhere, stream.fileno())
@@ -2166,8 +2164,38 @@ def _discard(stream: IO[str]) -> None:
             pass
 
 
+class _Messages:
+    """Standard error for a run that goes on when nobody can read it any more.
+
+    Writing fails once the terminal is closed, or after what read a pipe has
+    gone. That must not keep the output and the progress from being saved.
+    """
+
+    def __init__(self, stream: IO[str]) -> None:
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        with contextlib.suppress(OSError):
+            self._stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        with contextlib.suppress(OSError):
+            self._stream.flush()
+
+    def finish(self) -> None:
+        """Drop what could not be written, so that Python does not try it again."""
+        try:
+            self._stream.flush()
+        except OSError:
+            _discard(self._stream)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._stream, name)
+
+
 class _Signals:
-    """Treats ``kill`` like Ctrl-C, and ignores both while the output is finished.
+    """Treats ``kill`` and a closed terminal like Ctrl-C, and ignores all while the output is finished.
 
     A second signal can follow the first at once, such as an impatient
     Ctrl-C, and must not stop what saves the output and the progress.
@@ -2180,9 +2208,13 @@ class _Signals:
 
     def __enter__(self) -> _Signals:
         # Only the main thread can set handlers. One that something else has
-        # set stays, as does a signal ignored for a job in the background.
+        # set stays, as does a signal ignored for a job in the background or
+        # by nohup. Windows has no SIGHUP.
         if threading.current_thread() is threading.main_thread():
-            for number in (signal.SIGINT, signal.SIGTERM):
+            numbers = [signal.SIGINT, signal.SIGTERM]
+            if hasattr(signal, "SIGHUP"):
+                numbers.append(signal.SIGHUP)
+            for number in numbers:
                 handler = signal.getsignal(number)
                 if handler in (signal.SIG_DFL, signal.default_int_handler):
                     self._previous[number] = signal.signal(number, self._stop)
@@ -2282,7 +2314,8 @@ def main(
     :param stderr: Where messages go. Defaults to ``sys.stderr``.
     """
     out = stdout or sys.stdout
-    err = stderr or sys.stderr
+    messages = _Messages(stderr or sys.stderr)
+    err = cast("IO[str]", messages)
     command = list(sys.argv[1:] if argv is None else argv)
     try:
         with _Signals() as signals:
@@ -2300,6 +2333,8 @@ def main(
         # Whatever read the output stopped early, as with ``| head``.
         _discard(out)
         return PIPE_CLOSED
+    finally:
+        messages.finish()
     return status
 
 

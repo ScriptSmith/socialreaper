@@ -158,11 +158,12 @@ socialreaper youtube channel @BBCNews videos --limit 200 comments \
 ```
 
 With `--checkpoint FILE`, progress is recorded in the file as the collection
-runs. If the run stops, because of an error, a quota, Ctrl-C, `kill` or a
-crash, run the same command again: it continues from where it stopped and adds
-to the output. When the collection has finished, running it again does
-nothing. Output is added to only once an earlier run has written some: if
-they all stopped before their first item, the file is replaced as usual.
+runs. If the run stops, because of an error, a quota, Ctrl-C, `kill`, a closed
+terminal or a crash, run the same command again: it continues from where it
+stopped and adds to the output. When the collection has finished, running it
+again does nothing. Output is added to only once an earlier run has written
+some: if they all stopped before their first item, the file is replaced as
+usual.
 
 - JSON Lines output, to a file or to standard output, gets the items a page
   at a time, just before the next request, and progress is recorded right
@@ -175,6 +176,8 @@ they all stopped before their first item, the file is replaced as usual.
   add to one file with `--append`, each with its own checkpoint.
 - CSV is written when the run ends, so after a run that crashes outright, or
   that cannot write it, the next one starts again from the last run that ended.
+  Closing the terminal or losing an ssh connection ends a run like Ctrl-C, so the
+  CSV is written. Under `nohup` the run goes on.
   While the file is written, Ctrl-C and `kill` are ignored, so a second one does
   not lose it. From 1,000 rows on, a line on standard error says that the file
   is being written. On standard output each run prints a CSV of its own, with a
@@ -230,7 +233,7 @@ Scripts can depend on these:
 | 2 | The command line is wrong, an argument or a setting has a value it cannot have, or the output or the checkpoint cannot be written. |
 | 3 | It stopped, and the same command can go on later: a quota or a spending cap is used up, a rate limit lasts longer than `--max-wait`, the network failed, or the API answered with a 5xx error after every retry. |
 | 4 | Credentials are missing, or the API did not accept them. |
-| 130 | Interrupted, by Ctrl-C or `kill`. |
+| 130 | Interrupted, by Ctrl-C, `kill` or a closed terminal. |
 | 141 | Whatever read the output stopped early, as `head` does. Nothing is printed, and with `--checkpoint` the items written before it are recorded. The rows of a CSV come all at once, so none of them are. |
 
 This continues a long collection every hour until it is finished, and stops at
