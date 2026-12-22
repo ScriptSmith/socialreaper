@@ -235,6 +235,18 @@ raised while the page is read loses the items.
 items, and {class}`~socialreaper.query.Ending` ends one at an error that means
 the list is over.
 
+A method that starts from one thing that may be missing, such as a user, puts
+its request in a {class}`~socialreaper.query.Skippable`, so that `skip_errors()`
+covers it:
+
+```python
+class Forum(Client):
+    def user(self, name: str, /) -> Users:
+        """One user, by name."""
+        request = Request.get(f"users/{name}")
+        return Users(self, Skippable(Paged(request, lambda response: Page([response.json()]))))
+```
+
 A list whose pages each link to several more, such as a comment tree with a
 "more replies" link under each thread, needs a step of its own: a subclass
 of {class}`~socialreaper.query.Node`. Its `flow(client, state)` is a

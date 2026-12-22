@@ -134,7 +134,7 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
     (
         ("--skip-errors",),
         None,
-        "When one item's children cannot be read (deleted, private), carry on with the next.",
+        "When one item or its children cannot be read (deleted, private), carry on with the next.",
     ),
     (
         ("--flatten",),

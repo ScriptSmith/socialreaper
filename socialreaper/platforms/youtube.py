@@ -59,6 +59,7 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
     State,
     _ungiven,
 )
@@ -675,7 +676,7 @@ class YouTube(Client):
                 raise self._fail(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
 
     def _videos(self, parts: Many, params: dict[str, Any]) -> Callable[[list[str]], Node[Item]]:
         """What makes the node for up to 50 videos by id, in one request, in the order asked for."""

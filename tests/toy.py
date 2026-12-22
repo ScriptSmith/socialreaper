@@ -6,14 +6,14 @@ from typing import Any, Unpack
 
 from socialreaper import Client, ClientOptions, Item, Query, Request, Response
 from socialreaper.auth import BearerAuth
-from socialreaper.query import Limited, Page, Paged
+from socialreaper.query import Limited, Page, Paged, Skippable
 from socialreaper.ratelimit import RateLimit
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
 
 class ToyServer:
-    """Serves ``/posts`` and ``/posts/{id}/comments`` with cursor pagination.
+    """Serves ``/posts`` and ``/posts/{id}/comments`` with cursor pagination, and ``/posts/{id}``.
 
     ``failures`` is a queue of things to answer with before real data: a
     status code, a ``(status, headers)`` pair, or a ``TransportError``.
@@ -49,6 +49,9 @@ class ToyServer:
             if post in self.broken or post not in self.comments:
                 return json_response({"error": {"message": "no such post"}}, 404)
             return self._page(self.comments[post], request)
+        for post in self.posts:
+            if path == f"/posts/{post['id']}":
+                return json_response(post)
         return json_response({"error": {"message": "no such route"}}, 404)
 
     def _page(self, items: list[Item], request: Request) -> Response:
@@ -97,6 +100,15 @@ class Toy(Client):
 
     def posts(self, *, limit: int | None = None) -> Posts:
         return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
+
+
+class OnePost:
+    """Adds a query that starts from one post, which may be missing, to a toy client."""
+
+    def post(self: Any, id: str, /) -> Posts:
+        """One post."""
+        request = Request.get(f"posts/{id}")
+        return Posts(self, Skippable(Paged(request, lambda response: Page([response.json()]))))
 
 
 def toy(server: ToyServer | None = None, **options: Any) -> tuple[Toy, ToyServer, Any]:

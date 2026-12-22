@@ -20,8 +20,9 @@ synchronous and the asynchronous API:
 - A query is a tree of nodes (`socialreaper/query.py`). `Paged` follows pages,
   `Nested` runs a child node for each parent item (or each batch of them),
   `Lookup` gets objects by id, several to a request, `Fixed` yields items that
-  are already known, `Concat` chains nodes, and `Custom` wraps a hand-written
-  generator for anything unusual.
+  are already known, `Concat` chains nodes, `Skippable` marks a lookup that
+  `skip_errors()` can pass over, and `Custom` wraps a hand-written generator for
+  anything unusual.
 - Every item a node emits carries a checkpoint, so every query can be resumed.
   All of these give exact checkpoints but `Custom`, which resumes by running
   again and dropping what was already delivered, so prefer the others where
@@ -157,6 +158,10 @@ twitch.top_games(limit=5).streams(limit=20).users()
   Fixed([{"id": ...}])` so the edge skips the lookup request.
 - A lookup that finds nothing should raise `NotFoundError` for a single item
   and leave the item out of a batch, even where the API answers 200.
+- The request for a single item that a query starts from goes in a `Skippable`,
+  so that `skip_errors()` treats a missing account the same on every platform.
+  `tests/test_skip_errors.py` checks each method whose docstring says that it
+  raises `NotFoundError`. Lists and searches do not go in one.
 
 Keep the friendly surface to what most people need. `client.fetch()`,
 `client.paginate()` and, with an OpenAPI description, `client.call()` reach

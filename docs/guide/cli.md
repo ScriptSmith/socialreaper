@@ -221,7 +221,7 @@ usual.
 | Option | Meaning |
 | --- | --- |
 | `--checkpoint FILE` | Record progress, and continue from it if the file exists. |
-| `--skip-errors` | When one item's children cannot be read (deleted, private), carry on with the next. |
+| `--skip-errors` | When one item or its children cannot be read (deleted, private), carry on with the next. |
 | `--max-wait SECONDS` | Longest rate-limit wait to sit out. `0` never waits, `-1` waits as long as it takes. The default is 15 minutes. |
 | `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. Not for `paginate` and `call`. |
 | `-v`, `-vv` | Log waits and retries, or every request, to standard error. |

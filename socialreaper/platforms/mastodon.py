@@ -43,7 +43,16 @@ from ..exceptions import (
     _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
+from ..query import (
+    Fixed,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
 from ..util import link_header, listify, segment
 
@@ -478,7 +487,7 @@ class Mastodon(Client):
 
     def _one(self, path: str, params: dict[str, Any]) -> Node[Item]:
         """A node for an endpoint that returns one object, or 404."""
-        return Paged(Request("GET", path, params), self._page)
+        return Skippable(Paged(Request("GET", path, params), self._page))
 
     def _tagged(self, tag: Any, limit: int | None, options: dict[str, Any]) -> Node[Item]:
         name = str(tag).lstrip("#")
@@ -544,7 +553,7 @@ class Mastodon(Client):
             "api/v2/search",
             {"q": url, "type": "statuses", "resolve": True, "limit": 1, **params},
         )
-        return Paged(request, parse)
+        return Skippable(Paged(request, parse))
 
     def _acct(self, account: str) -> str:
         """The ``acct`` to look up for a name, an address or a profile URL."""

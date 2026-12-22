@@ -37,7 +37,19 @@ from ..exceptions import (
     _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query, _check_limit
+from ..query import (
+    Concat,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+    _check_limit,
+)
 from ..ratelimit import RateLimit
 from ..util import ISO_TIME, When, listify, rfc3339, segment, unique
 
@@ -534,7 +546,7 @@ class X(Client):
                 raise self._fail(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, options), parse)
+        return Skippable(Paged(Request("GET", path, options), parse))
 
     # -- starting points -----------------------------------------------------
 

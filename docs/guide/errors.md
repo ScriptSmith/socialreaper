@@ -120,7 +120,8 @@ waits at least as long as the API asked.
 What happens when a retried request still fails is a separate choice, made
 on the query: by default the error stops it with a checkpoint to continue
 from (see [](resuming.md)), and {meth}`~socialreaper.Query.skip_errors` moves
-on to the next parent instead. See [](queries.md).
+on to the next parent instead, or ends the query without items if what it
+starts from is missing. See [](queries.md).
 
 ## Exceptions
 

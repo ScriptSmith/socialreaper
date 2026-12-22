@@ -288,6 +288,20 @@ instead and logs a warning:
 query = facebook.page("YourPage").posts(limit=200).comments().skip_errors()
 ```
 
+It covers the whole chain wherever it stands, so
+`posts().skip_errors().comments()` is the same as
+`posts().comments().skip_errors()`. That includes the account, post or other
+item that the query starts from. If that is missing there is nothing to carry on
+with, and the query ends without items:
+
+```python
+mastodon.account("nobody").statuses().skip_errors().collect()  # [], and a warning
+```
+
+A list or a search that the query starts from is not covered. If one of its
+pages fails, the error stops the query, because everything after that page
+would be missing.
+
 Without arguments it skips {class}`~socialreaper.NotFoundError` and
 {class}`~socialreaper.ForbiddenError`. Pass other error classes to choose, or
 a function that takes the error and returns whether to skip it, which can also
@@ -311,7 +325,8 @@ and quotas, and network failures.
 Some edges skip a failure that is normal for them without being asked, such
 as YouTube's `comments()` on a video with comments turned off; their
 documentation says so. {meth}`~socialreaper.Query.raise_errors` turns that
-off, so the first error stops the query.
+off, so the first error stops the query. It counts for the steps before it, so
+call it last.
 
 `with_parent()` works on steps that fetch each parent's items separately.
 Steps that look up many parents in one request raise

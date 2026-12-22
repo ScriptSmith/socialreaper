@@ -52,7 +52,17 @@ from ..exceptions import (
     _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Ending, Fixed, Item, Limited, Node, Page, Paged, Query
+from ..query import (
+    Ending,
+    Fixed,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
 from ..util import When, listify, segment, segments, takes_dates
 from ._graph import SECRETS, graph_time, without_tokens
@@ -835,7 +845,7 @@ class Facebook(Client):
         if "://" in id:
             raise ConfigurationError("give an id or a username, not a URL")
         request = Request("GET", segment(id), {"fields": _fields(fields), **params})
-        query = cls(self, Paged(request, self._page))
+        query = cls(self, Skippable(Paged(request, self._page)))
         query._known = Fixed([{"id": id}])
         return query
 

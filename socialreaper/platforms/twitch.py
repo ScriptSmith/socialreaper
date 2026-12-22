@@ -31,7 +31,19 @@ from ..exceptions import (
     _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Limited, Lookup, Nested, Node, Page, Paged, Query
+from ..query import (
+    Concat,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Nested,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
 from ..util import ISO_TIME, When, compact, listify, rfc3339, unique
 
@@ -512,7 +524,7 @@ class Twitch(Client):
                 raise self._fail(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
 
     # -- starting points -----------------------------------------------------
 

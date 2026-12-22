@@ -45,6 +45,7 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
 )
 from ..ratelimit import RateLimit
 from ..util import Order, When, compact, link_header, listify, rfc3339, segment, segments
@@ -841,7 +842,7 @@ class GitHub(Client):
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object."""
-        return Paged(Request("GET", path, params), self._page)
+        return Skippable(Paged(Request("GET", path, params), self._page))
 
     def _search(
         self, what: str, query: str, limit: int | None, params: dict[str, Any]

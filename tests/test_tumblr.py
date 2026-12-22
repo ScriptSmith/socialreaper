@@ -410,7 +410,7 @@ def test_the_key_is_a_query_parameter_and_stays_out_of_requests():
     assert sent.url == "https://api.tumblr.com/v2/blog/staff/info"
     assert sent.params == {"api_key": "the-api-key"}
     assert sent.headers["User-Agent"].startswith("socialreaper/")
-    assert "api_key" not in query._node.request.params
+    assert "api_key" not in query._node.node.request.params
 
 
 def test_a_bad_key():

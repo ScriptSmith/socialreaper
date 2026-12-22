@@ -30,7 +30,18 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
+from ..query import (
+    Concat,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..util import chunks, listify, unique
 
 __all__ = ["Kick"]
@@ -308,7 +319,7 @@ class Kick(Client):
                 raise self._fail(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
 
     # -- starting points -----------------------------------------------------
 

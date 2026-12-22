@@ -39,6 +39,7 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
 )
 from ..ratelimit import RateLimit
 from ..util import UNIX_TIME, Order, When, compact, epoch, listify, segment
@@ -583,9 +584,8 @@ class Tumblr(Client):
         """
         identifier = _blog_name(name)
         options = {"fields[blogs]": ",".join(listify(fields)) or None, **params}
-        query = Blogs(
-            self, Paged(Request("GET", f"blog/{_path(identifier)}/info", options), self._blog_page)
-        )
+        request = Request("GET", f"blog/{_path(identifier)}/info", options)
+        query = Blogs(self, Skippable(Paged(request, self._blog_page)))
         query._known = Fixed([{"name": identifier}])
         return query
 
@@ -620,9 +620,8 @@ class Tumblr(Client):
         """
         identifier = _blog_name(blog)
         options = {"id": id, **_post_options(npf, notes_info, reblog_info, filter), **params}
-        query = Posts(
-            self, Paged(Request("GET", f"blog/{_path(identifier)}/posts", options), self._post_page)
-        )
+        request = Request("GET", f"blog/{_path(identifier)}/posts", options)
+        query = Posts(self, Skippable(Paged(request, self._post_page)))
         query._known = Fixed([{"blog_name": identifier, "id_string": str(id)}])
         return query
 

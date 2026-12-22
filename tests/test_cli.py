@@ -41,7 +41,7 @@ from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
 from .test_openapi import DOCUMENT
-from .toy import Posts, Toy, ToyServer
+from .toy import OnePost, Posts, Toy, ToyServer
 
 SERVERS: list[ToyServer] = []
 
@@ -1205,6 +1205,17 @@ def test_skip_errors(monkeypatch):
     # Nothing was wrong with a run that had nothing to skip.
     monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.posts.clear())
     assert run(*argv, "--skip-errors") == (0, "", "")
+
+
+def test_skip_errors_covers_what_the_steps_start_from():
+    class Single(OnePost, CliToy):
+        """The toy API, with a method that gets one post."""
+
+    argv = ["toy", "post", "gone", "comments"]
+    status, _, err = run(*argv, platforms={"toy": Single})
+    assert (status, "no such route" in err) == (1, True)
+    said = "wrote 0 items; skipped 1 error\n"
+    assert run(*argv, "--skip-errors", platforms={"toy": Single}) == (1, "", said)
 
 
 @pytest.mark.parametrize("name", ["c.jsonl", "c.csv", "c.json"])

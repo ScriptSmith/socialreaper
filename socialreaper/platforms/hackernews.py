@@ -38,6 +38,7 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
     _fits,
 )
 from ..util import When, epoch, listify, segment, unique
@@ -449,7 +450,7 @@ class HackerNews(Client):
                 raise self._fail(response, NotFoundError, message=f"no such {what}")
             return Page([body])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
 
     def _items(self, ids: Node[Any], limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """The items whose ids ``ids`` yields, one request each. Missing ones are left out."""

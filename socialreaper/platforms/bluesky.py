@@ -55,6 +55,7 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
     SkipRule,
     State,
 )
@@ -832,7 +833,7 @@ class Bluesky(Client):
     def _located(self, value: str, collection: str, required: bool = True) -> Node[Item]:
         """A node that yields ``{"uri": ...}`` for a record given as a URL or URI."""
         authority, rkey = _record(value, collection)
-        return _Located(authority, collection, rkey, required)
+        return Skippable(_Located(authority, collection, rkey, required))
 
     # -- starting points -----------------------------------------------------
 
@@ -850,7 +851,7 @@ class Bluesky(Client):
         """
         who = _actor(actor)
         request = Request("GET", "app.bsky.actor.getProfile", {"actor": who, **params})
-        query = Profiles(self, Paged(request, self._object()))
+        query = Profiles(self, Skippable(Paged(request, self._object())))
         query._known = Fixed([{"did": who}])
         return query
 
@@ -862,9 +863,11 @@ class Bluesky(Client):
         """
         wanted = unique(_actor(actor) for actor in listify(actors))
         nodes = [
-            Paged(
-                Request("GET", "app.bsky.actor.getProfiles", {"actors": list(part), **params}),
-                self._items("profiles"),
+            Skippable(
+                Paged(
+                    Request("GET", "app.bsky.actor.getProfiles", {"actors": list(part), **params}),
+                    self._items("profiles"),
+                )
             )
             for part in chunks(wanted, BATCH)
         ]

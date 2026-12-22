@@ -64,6 +64,7 @@ Steps that queries are made of, for platforms of your own:
 .. autoclass:: socialreaper.query.Lookup
 .. autoclass:: socialreaper.query.Limited
 .. autoclass:: socialreaper.query.Ending
+.. autoclass:: socialreaper.query.Skippable
 .. autoclass:: socialreaper.query.Custom
 .. autoclass:: socialreaper.query.Emit
 .. autoclass:: socialreaper.query.Place

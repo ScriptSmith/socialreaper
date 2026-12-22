@@ -91,6 +91,14 @@ is final. The old names are gone without aliases.
   they did nothing. They also raise it when an item already has something else
   under the key, which they used to replace. On Tumblr, `post_id` is such a key
   for the notes of a post, since a reblog has a `post_id` of its own.
+- `skip_errors()` and `--skip-errors` cover the account or other item that a query
+  starts from, on every platform. A missing one gives no items and a warning. It
+  used to do that on some platforms and raise `NotFoundError` on others, and on
+  Kick, Mastodon, Twitch, X and YouTube it depended on whether the account was
+  given by id or by name. A list or a search that a query starts from still
+  raises its errors.
+- `skip_errors()` counts for the steps after it too. In
+  `posts().skip_errors().comments()` it did nothing.
 - `skip_errors()` and every `limit` check what they are given at once and raise
   `ConfigurationError`. `skip_errors(404)` used to fail when the first error came,
   and `skip_errors(ValueError)` never skipped anything. `limit="3"` failed after

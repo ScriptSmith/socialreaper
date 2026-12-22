@@ -104,6 +104,7 @@ __all__ = [
     "Query",
     "QueryIterator",
     "SkipRule",
+    "Skippable",
     "State",
     "advance",
     "run_async",
@@ -520,6 +521,32 @@ class Ending(Node[T]):
 
 
 @dataclass(frozen=True)
+class Skippable(Node[T]):
+    """Another node's items, or none if it fails with an error that ``skip`` matches.
+
+    For what a query starts from when that is one thing which may be missing,
+    such as an account, so that :meth:`Query.skip_errors` covers it. A list or
+    a search does not belong in one: if it fails part way, the items that it
+    did not get to would be missing. ``skip`` is as in :class:`Nested`.
+    """
+
+    node: Node[T]
+    skip: tuple[SkipRule, ...] = ()
+
+    def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
+        return fn(replace(self, node=self.node.rewrite(fn)))
+
+    def flow(self, client: Client, state: State | None) -> Flow[T]:
+        try:
+            return (yield from self.node.flow(client, state))
+        except ApiError as exc:
+            if not _skips(self.skip, exc):
+                raise
+            log.warning("skipping after error: %s", exc)
+            return None
+
+
+@dataclass(frozen=True)
 class Nested(Node[U], Generic[T, U]):
     """For each item of ``parent``, the items of the node that ``child`` makes for it.
 
@@ -792,7 +819,7 @@ def _keyed(node: Node[T], key: Callable[[Any], Any]) -> Node[T]:
         return node if node.key is not None else replace(node, key=key)
     if isinstance(node, Nested):
         return node if node.child_key is not None else replace(node, child_key=key)
-    if isinstance(node, (Limited, Ending, Filtered)):
+    if isinstance(node, (Limited, Ending, Skippable, Filtered)):
         return replace(node, node=_keyed(node.node, key))
     if isinstance(node, Concat):
         return replace(node, nodes=[_keyed(inner, key) for inner in node.nodes])
@@ -1255,7 +1282,7 @@ def _changed_notice(path: Path, names: Sequence[str]) -> str:
 
 def _without_shaping(node: Node[Any]) -> Node[Any]:
     """``node`` without a step that changes or drops items, which never touches checkpoints."""
-    return node.node if isinstance(node, (Mapped, Filtered)) else node
+    return node.node if isinstance(node, (Mapped, Filtered, Skippable)) else node
 
 
 def _check_function(method: str, fn: Any, takes: str = "a function", each: str = "item") -> None:
@@ -1505,6 +1532,8 @@ class Query(Generic[T]):
         # A stand-in for ``_node`` when only the keys of its items are needed
         # and they are already known, so that edges skip the lookup request.
         self._known: Node[T] | None = None
+        # What skip_errors() was given, for the steps that follow.
+        self._skip: tuple[SkipRule, ...] = ()
         # The steps this query was built from, as the caller asked for them,
         # or None if it was built some other way.
         self._steps: tuple[_Step, ...] | None = None
@@ -1697,6 +1726,15 @@ class Query(Generic[T]):
     def skip_errors(self, *errors: SkipRule) -> Self:
         """Carry on with the next parent when one parent's children fail.
 
+        If the account, post or other item that the query starts from cannot
+        be fetched, there is no next one and the query ends without items. A
+        list or a search that the query starts from still raises its errors,
+        since the items it did not get to would be missing.
+
+        The whole chain is covered, wherever the call stands in it:
+        ``posts().skip_errors().comments()`` is the same as
+        ``posts().comments().skip_errors()``.
+
         Without arguments this skips :class:`~socialreaper.NotFoundError` and
         :class:`~socialreaper.ForbiddenError`, the errors that usually mean
         one item is deleted, private or has the feature turned off. Pass error
@@ -1720,26 +1758,30 @@ class Query(Generic[T]):
                 raise ConfigurationError(f"skip_errors() takes {takes}, not {rule.__name__}")
             _check_function("skip_errors", rule, takes, each="error")
         chosen = errors or (NotFoundError, ForbiddenError)
-
-        def apply(node: Node[Any]) -> Node[Any]:
-            if isinstance(node, (Nested, Lookup)):
-                return replace(node, skip=(*node.skip, *chosen))
-            return node
-
-        return self._copy(self._node.rewrite(apply))
+        return self._skipping(lambda rules: (*rules, *chosen))
 
     def raise_errors(self) -> Self:
         """Stop at the first error, even where an edge would normally skip it.
 
         Some edges carry on past failures that are normal for them, such as
         comments turned off on one video. This turns that off for every step
-        of the query.
+        of the query, and takes back :meth:`skip_errors`. A step added after
+        it has its own way of carrying on again, so call it last.
         """
+        return self._skipping(lambda rules: ())
+
+    def _skipping(self, change: Callable[[tuple[SkipRule, ...]], tuple[SkipRule, ...]]) -> Self:
+        """This query with ``change`` made to what each step skips, and to what later ones will."""
 
         def apply(node: Node[Any]) -> Node[Any]:
-            return replace(node, skip=()) if isinstance(node, (Nested, Lookup)) else node
+            if isinstance(node, (Nested, Lookup, Skippable)):
+                return replace(node, skip=change(node.skip))
+            return node
 
-        return self._copy(self._node.rewrite(apply))
+        query = self._copy(self._node.rewrite(apply))
+        query._known = None if self._known is None else self._known.rewrite(apply)
+        query._skip = change(self._skip)
+        return query
 
     def with_parent(self, key: str = "parent_id") -> Self:
         """Add the id of the item each result came from, under ``key``.
@@ -1776,7 +1818,7 @@ class Query(Generic[T]):
                 if node.key is not None:
                     found = True
                     return replace(node, parent_key=key)
-            if isinstance(node, (Limited, Ending, Mapped, Filtered)):
+            if isinstance(node, (Limited, Ending, Skippable, Mapped, Filtered)):
                 return replace(node, node=apply(node.node))
             if isinstance(node, Concat):
                 return replace(node, nodes=[apply(inner) for inner in node.nodes])
@@ -1859,6 +1901,7 @@ class Query(Generic[T]):
         query._progress = self._progress
         query._steps = self._steps
         query._limits = self._limits
+        query._skip = self._skip
         return query
 
     def select(self, /, *paths: str, **named: str | tuple[str | int, ...]) -> Query[Item]:
@@ -1952,7 +1995,11 @@ class Query(Generic[T]):
             the query, for failures that are normal for this edge.
         """
         parent = self._known if self._known is not None else self._node
-        return cls(self._client, Nested(parent, child, batch=batch, skip=skip, key=self._key))
+        rules = (*skip, *self._skip)
+        node = Nested(parent, child, batch=batch, skip=rules, key=self._key)
+        query = cls(self._client, node)
+        query._skip = self._skip
+        return query
 
     def _look_up(
         self,
@@ -1977,4 +2024,8 @@ class Query(Generic[T]):
         # A stand-in holds the key of an item and nothing else.
         known = self._known if wants is None else None
         parent = known if known is not None else self._node
-        return cls(self._client, Lookup(parent, fetch, size, wants or self._key, has, skip))
+        rules = (*skip, *self._skip)
+        node = Lookup(parent, fetch, size, wants or self._key, has, rules)
+        query = cls(self._client, node)
+        query._skip = self._skip
+        return query

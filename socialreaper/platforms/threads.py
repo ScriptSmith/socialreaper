@@ -44,7 +44,16 @@ from ..exceptions import (
     _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
+from ..query import (
+    Fixed,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
 from ..util import Order, When, compact, listify
 from ._graph import graph_time, without_tokens
@@ -586,7 +595,7 @@ class Threads(Client):
         :param fields: Fields to ask for instead of :data:`USER_FIELDS`.
         """
         request = Request("GET", "me", {"fields": _fields(fields, USER_FIELDS), **params})
-        query = Users(self, Paged(request, self._page))
+        query = Users(self, Skippable(Paged(request, self._page)))
         query._known = Fixed([{"id": "me"}])
         return query
 
@@ -612,7 +621,7 @@ class Threads(Client):
         request = Request(
             "GET", media_id, {"fields": _fields(fields, POST_OR_REPLY_FIELDS), **params}
         )
-        query = Posts(self, Paged(request, self._page))
+        query = Posts(self, Skippable(Paged(request, self._page)))
         query._known = Fixed([{"id": media_id}])
         return query
 
@@ -684,7 +693,7 @@ class Threads(Client):
             return Page([body])
 
         request = Request("GET", "profile_lookup", {"username": name, **params})
-        profiles = Profiles(self, Paged(request, parse))
+        profiles = Profiles(self, Skippable(Paged(request, parse)))
         profiles._known = Fixed([{"username": name}])
         return profiles
 
@@ -709,7 +718,7 @@ class Threads(Client):
         :raises NotFoundError: When iterated, if there is nothing public at the address.
         """
         options = {"url": url, "maxwidth": max_width, "theme": theme, **params}
-        return Query(self, Paged(Request("GET", "oembed", options), self._page))
+        return Query(self, Skippable(Paged(Request("GET", "oembed", options), self._page)))
 
     # -- the token -----------------------------------------------------------
 

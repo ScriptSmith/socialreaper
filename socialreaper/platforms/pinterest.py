@@ -44,7 +44,19 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Custom, Fixed, Item, Limited, Mapped, Node, Page, Paged, Query, _check_limit
+from ..query import (
+    Custom,
+    Fixed,
+    Item,
+    Limited,
+    Mapped,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+    _check_limit,
+)
 from ..ratelimit import RateLimit
 from ..util import compact, listify, segment
 
@@ -282,7 +294,7 @@ class Pinterest(Client):
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object. Pinterest answers 404 if there is none."""
-        return Paged(Request("GET", path, params), self._object)
+        return Skippable(Paged(Request("GET", path, params), self._object))
 
     # -- starting points -----------------------------------------------------
 

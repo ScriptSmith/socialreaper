@@ -45,6 +45,7 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
 )
 from ..ratelimit import RateLimit
 from ..util import UNIX_TIME, Order, When, compact, epoch, listify, segment, takes_dates, unique
@@ -618,7 +619,7 @@ class StackExchange(Client):
                 raise self._fail(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, {"site": site, **params}), parse)
+        return Skippable(Paged(Request("GET", path, {"site": site, **params}), parse))
 
     def _start(
         self, cls: type[S], node: Node[Item], site: str, key: str = "", ids: Sequence[Any] = ()
