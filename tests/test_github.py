@@ -18,6 +18,7 @@ from socialreaper import (
     BadRequestError,
     ConfigurationError,
     ForbiddenError,
+    NetworkError,
     NotFoundError,
     Query,
     RateLimitError,
@@ -715,6 +716,22 @@ def test_forbidden_is_not_mistaken_for_a_rate_limit():
     assert len(transport.requests) == 1
 
 
+def test_a_request_that_went_without_the_token_says_so():
+    refusals = [
+        json_response(REQUIRES_AUTHENTICATION, 401),
+        json_response(
+            RATE_LIMIT_EXCEEDED, 403, {"x-ratelimit-limit": "0", "x-ratelimit-remaining": "0"}
+        ),
+    ]
+    client, transport = offline(*refusals, base_url="https://proxy.example.com")
+    for _ in refusals:
+        with pytest.raises(
+            AuthenticationError, match=r"the token goes only to https://proxy\.example\.com"
+        ):
+            client.fetch(f"{API}/repos/octocat/Hello-World/stargazers")
+        assert "Authorization" not in transport.requests[-1].headers
+
+
 def test_a_limit_of_zero_means_a_token_is_needed():
     # GraphQL without a token answers like a used-up window whose size is zero.
     client, transport = offline(token=None)
@@ -777,6 +794,79 @@ def test_pages_follow_the_link_header_as_given():
     # The media type asked for stays on every page.
     assert following.headers["Accept"] == "application/vnd.github.star+json"
     assert transport.requests[0].params == {"per_page": "100"}
+
+
+PROXY = "https://proxy.example.com/github"
+
+
+def test_links_to_githubs_own_address_go_through_a_proxy():
+    # A proxy passes GitHub's answers on, and those name api.github.com.
+    issue = {"id": 1, "comments": 2, "comments_url": f"{API}/repos/o/r/issues/1/comments"}
+    link = f'<{API}/repositories/7/issues?per_page=100&page=2>; rel="next"'
+    client, transport = offline(
+        json_response([issue], headers={"link": link}),
+        json_response([{"id": 10}]),
+        json_response([]),
+        base_url=PROXY,
+    )
+    assert client.repo("o/r").issues().comments().collect() == [{"id": 10}]
+    assert [request.url for request in transport.requests] == [
+        f"{PROXY}/repos/o/r/issues",
+        f"{PROXY}/repos/o/r/issues/1/comments",
+        f"{PROXY}/repositories/7/issues",
+    ]
+    assert {r.headers["Authorization"] for r in transport.requests} == {"Bearer the-token"}
+    assert transport.requests[2].params == {"per_page": "100", "page": "2"}
+
+
+def test_the_search_cap_holds_through_a_proxy():
+    link = f'<{API}/search/repositories?q=a&per_page=100&page=11>; rel="next"'
+    page = {"total_count": 5892, "items": [{"id": 1}]}
+    client, transport = offline(json_response(page, headers={"link": link}), base_url=PROXY)
+    assert client.search_repos("a", page=10).collect() == [{"id": 1}]
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("base", "start"),
+    [
+        ("https://github.example.com/api/v3", "https://github.example.com/api/v3/orgs/x/repos"),
+        # Asked for by its full address, GitHub itself is followed there.
+        (PROXY, f"{API}/orgs/x/repos"),
+    ],
+)
+def test_links_that_stay_on_the_server_that_gave_them_are_followed_as_given(base, start):
+    following = start.replace("orgs/x", "organizations/1")
+    link = {"link": f'<{following}?page=2>; rel="next"'}
+    client, transport = offline(
+        json_response([{"id": 1}], headers=link), json_response([{"id": 2}]), base_url=base
+    )
+    own = {"Authorization": "Bearer my-own"}
+    assert len(client.paginate(start, headers=own).collect()) == 2
+    assert transport.requests[1].url == following
+    assert "Authorization" in transport.requests[1].headers
+
+
+def test_a_link_to_another_host_does_not_get_the_callers_credentials():
+    link = {"link": '<https://other.example.com/repos?page=2>; rel="next"'}
+    client, transport = offline(
+        json_response([{"id": 1}], headers=link), json_response([]), token=None
+    )
+    headers = {"Authorization": "Bearer my-own", "X-Api-Key": "k", "X-Mine": "1"}
+    client.paginate("orgs/x/repos", headers=headers).collect()
+    first, second = transport.requests
+    assert first.headers["Authorization"] == "Bearer my-own"
+    assert second.url == "https://other.example.com/repos"
+    assert second.headers.keys().isdisjoint({"Authorization", "X-Api-Key"})
+    assert second.headers["X-Mine"] == "1"
+
+
+def test_a_malformed_link_is_an_error_after_the_items_of_its_page():
+    client, _ = offline(json_response([{"id": 1}], headers={"link": '<https://[bad>; rel="next"'}))
+    items = iter(client.paginate("orgs/x/repos"))
+    assert next(items) == {"id": 1}
+    with pytest.raises(NetworkError, match="the URL is malformed"):
+        next(items)
 
 
 def test_search_stops_quietly_at_the_first_thousand_results():

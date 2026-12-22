@@ -38,7 +38,9 @@ github = GitHub()  # no token
 
 Two more keywords: `api_version` picks the REST API version (the default is
 `2026-03-10`; `None` sends none), and `base_url="https://HOSTNAME/api/v3"`
-points the client at a GitHub Enterprise Server.
+points the client at a GitHub Enterprise Server. With the address of a proxy as
+`base_url`, GitHub's links to `https://api.github.com`, such as those to the
+next page, are followed through the proxy.
 
 ## Examples
 

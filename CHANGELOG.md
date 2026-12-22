@@ -215,6 +215,8 @@ is final. The old names are gone without aliases.
   or `send` are dropped when a redirect leaves the platform's own hosts.
 - An API key sent as a parameter no longer goes to another host, or over plain
   HTTP, when a redirect repeats it in its address.
+- `Authorization` and similar headers passed to GitHub's `paginate` are dropped
+  when the link to the next page leads to another host.
 - With a base URL that names a port, credentials go only to that port.
 - A base URL with a user name and password in it raises `ConfigurationError` at
   the first request that has an `Authorization` header, such as one with a
@@ -279,6 +281,8 @@ is final. The old names are gone without aliases.
   `AttributeError`. So did a `float` on Facebook and Threads.
 - Facebook lists paged by time keep the client's base URL and the headers
   given.
+- With a proxy as GitHub's `base_url`, later pages and the comments of issues go
+  through it too. They went to api.github.com without the token.
 - YouTube `replies(text_format="html")` uses the replies it already has.
 - Concurrent signed-out Bluesky searches all move to the session after a
   refusal.

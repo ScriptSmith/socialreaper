@@ -881,12 +881,7 @@ class Client:
                 )
             if trusted:
                 following = _without_added(following, request, outgoing)
-            moved = _origin(urlsplit(following.url)) != _origin(urlsplit(outgoing.url))
-            if moved and not self._credentials_for(following):
-                headers = following.headers.items()
-                kept = {name: value for name, value in headers if not credential_header(name)}
-                following = following.replace(headers=kept)
-            request = following
+            request = _onward(self, following, outgoing.url)
         raise TransportError(f"more than {MAX_REDIRECTS} redirects", retryable=False)
 
     def _without_secrets(
@@ -1134,6 +1129,22 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
         return Request.from_url(url).replace(headers=request.headers)
     following = Request.from_url(url, method=request.method)
     return following.replace(headers=request.headers, json=request.json, data=request.data)
+
+
+def _onward(client: Client, following: Request, sent_to: str) -> Request:
+    """``following``, which a server named, without the credentials that may not go there.
+
+    Its headers are those of a request that went to ``sent_to``. The ones that
+    hold credentials are dropped at another origin that may not receive any.
+    A malformed URL stays as it is, and is refused when it is to be sent.
+    """
+    if not _readable(following.url):
+        return following
+    url = urljoin(sent_to, following.url)
+    if _origin(urlsplit(url)) == _origin(urlsplit(sent_to)) or client._credentials_for(following):
+        return following
+    kept = {name: value for name, value in following.headers.items() if not credential_header(name)}
+    return following.replace(headers=kept)
 
 
 def _without_added(following: Request, request: Request, outgoing: Request) -> Request:

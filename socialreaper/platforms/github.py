@@ -22,7 +22,7 @@ from typing import Any, ClassVar, Literal, TypeVar, Unpack
 from urllib.parse import urlsplit
 
 from ..auth import Auth, BearerAuth, NoAuth
-from ..client import Client, ClientOptions
+from ..client import Client, ClientOptions, _onward
 from ..exceptions import (
     ApiError,
     AuthenticationError,
@@ -546,7 +546,7 @@ class Issues(_Query):
             url = issue.get("comments_url")
             if not url or issue.get("comments") == 0:
                 return Fixed([])
-            return client._list(url, limit, options)
+            return client._list(client._rebased(url), limit, options)
 
         return self._each(child, Query)
 
@@ -680,11 +680,25 @@ class GitHub(Client):
         url = link_header(response.headers.get("link")).get("next")
         if not url:
             return None
+        sent_to = self._prepare(response.request).url
+        if not sent_to.startswith(f"{GitHub.base_url}/"):
+            url = self._rebased(url)
         following = Request.from_url(url).replace(headers=response.request.headers)
+        following = _onward(self, following, sent_to)
         # Asking past the search cap is a 422, not an empty page.
         if self._bucket(following).endswith("search") and _past_search_cap(following):
             return None
         return following
+
+    def _rebased(self, url: str) -> str:
+        """A URL that GitHub gave, at the client's base URL if it names api.github.com.
+
+        A proxy passes GitHub's own URLs on as they are. Enterprise Server's
+        name the server itself.
+        """
+        if not url.startswith(f"{GitHub.base_url}/"):
+            return url
+        return self._base_url + url.removeprefix(GitHub.base_url)
 
     def _is_graphql(self, request: Request) -> bool:
         return request.url == self._graphql_url or request.url.strip("/") == "graphql"
@@ -729,13 +743,15 @@ class GitHub(Client):
             return self._graphql_error(response) if self._is_graphql(response.request) else None
         message, code = _details(response)
         status = response.status
+        sent = self._has_token and response.credentials_sent
+        kept = f"the token goes only to {self._base_url}" if self._has_token else ""
         if status in (403, 429):
             # 403 covers three things: a secondary limit, the primary limit, and "not allowed".
             # GitHub says not to retry before a Retry-After, whatever the message.
             secondary = _SECONDARY.search(message) or response.headers.get("retry-after")
             spent = response.headers.get("x-ratelimit-remaining") == "0"
             if spent and not secondary and response.headers.get("x-ratelimit-limit") == "0":
-                if self._has_token:
+                if sent:
                     return self._fail(
                         response,
                         AuthenticationError,
@@ -745,8 +761,8 @@ class GitHub(Client):
                 return self._fail(
                     response,
                     AuthenticationError,
-                    message="this request needs a token: pass token=... "
-                    "or set SOCIALREAPER_GITHUB_TOKEN",
+                    message="this request needs a token: "
+                    + (kept or "pass token=... or set SOCIALREAPER_GITHUB_TOKEN"),
                 )
             if secondary or spent or status == 429:
                 return self._fail(
@@ -756,8 +772,8 @@ class GitHub(Client):
                     retry_after=self._secondary_wait(response),
                 )
             return self._fail(response, ForbiddenError, message=message, code=code)
-        if status == 401 and not self._has_token:
-            message = f"{message or 'Requires authentication'} (no token was given)"
+        if status == 401 and not sent:
+            message = f"{message or 'Requires authentication'} ({kept or 'no token was given'})"
         if status == 404 and urlsplit(response.request.url).path.endswith("/stargazers"):
             message = (
                 f"{message or 'Not Found'} (GitHub lists stargazers only to "
