@@ -1,0 +1,106 @@
+"""Replacing a file on disk all at once, for everything in the package that writes one."""
+
+from __future__ import annotations
+
+import contextlib
+import errno
+import os
+import secrets
+import shutil
+import stat
+import tempfile
+from collections.abc import Generator
+from pathlib import Path
+from typing import IO, Any
+
+__all__ = ["replacing"]
+
+#: Why a file that can be written may still not be replaced: its directory
+#: takes no new files, or it is mounted by itself, as into a container.
+_ONLY_IN_PLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
+
+
+@contextlib.contextmanager
+def replacing(path: Path, mode: str = "w", **options: Any) -> Generator[IO[Any], None, None]:
+    """A new file to write, which takes the place of ``path`` when the block ends.
+
+    If the block raises, ``path`` stays as it was and the new file is deleted.
+    Missing directories are created. The new file gets the permissions of the
+    old one, and only its owner can read it until then. If there is no old one
+    it has those that the umask gives. A symbolic link stays, and the file it
+    points to is replaced. A pipe or a device is written to as it is.
+
+    A file that can be written but not replaced, for example in a directory
+    that takes no new files, is written over once the block has ended.
+
+    :param mode: ``"w"`` or ``"wb"``.
+    :param options: As for :func:`open`, such as ``encoding``.
+    """
+    try:
+        old = path.stat()
+    except FileNotFoundError:
+        old = None
+    if old is not None and not stat.S_ISREG(old.st_mode):
+        with path.open(mode, **options) as file:
+            yield file
+        return
+    target = Path(os.path.realpath(path))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor, temporary = _create(target.parent, old)
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror, str(path)) from exc
+    try:
+        with os.fdopen(descriptor, mode, **options) as file:
+            yield file
+        if old is None:
+            temporary.replace(target)
+        else:
+            _copy_access(old, temporary)
+            _replace(target, temporary)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def _create(directory: Path, old: os.stat_result | None) -> tuple[int, Path]:
+    """Create the new file under a name that no other run uses, and open it."""
+    path = directory / f".socialreaper-{secrets.token_hex(4)}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        # The system takes the umask off this mode. Python could only read the
+        # umask by changing it, for every thread.
+        return os.open(path, flags, 0o666 if old is None else 0o600), path
+    except OSError as exc:
+        if old is None or exc.errno not in _ONLY_IN_PLACE:
+            raise
+    descriptor, name = tempfile.mkstemp()
+    return descriptor, Path(name)
+
+
+def _copy_access(old: os.stat_result, path: Path) -> None:
+    """Give ``path`` the permissions of the old file, and its owner and group where allowed."""
+    mode = stat.S_IMODE(old.st_mode)
+    new = path.stat()
+    if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+        try:
+            os.chown(path, old.st_uid, old.st_gid)
+        except PermissionError:
+            try:
+                os.chown(path, -1, old.st_gid)
+            except PermissionError:
+                # What the old group could do is not for another one.
+                mode &= ~stat.S_IRWXG
+    path.chmod(mode)
+
+
+def _replace(target: Path, temporary: Path) -> None:
+    try:
+        temporary.replace(target)
+    except OSError as exc:
+        if exc.errno not in _ONLY_IN_PLACE:
+            raise
+        with temporary.open("rb") as new, target.open("r+b") as file:
+            shutil.copyfileobj(new, file)
+            file.truncate()
+        temporary.unlink()

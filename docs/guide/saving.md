@@ -75,7 +75,14 @@ sheet's contents to a website. Import the file with every column as text, or
 check such cells first.
 
 **JSON** is written to a temporary file that takes the place of the old one
-once it is complete, so the file is never left half written.
+once it is complete, so the file is never left half written. The same goes for
+a CSV file, unless the new rows can be added at its end.
+
+A file that is replaced keeps its permissions, and a new one gets those that
+your umask gives. If the path is a symbolic link, the file that it points to is
+written and the link stays. In a directory where you can write the file but
+make no new one, the file is written over in place, and a failure can leave it
+half written.
 
 Some APIs cut text off in the middle of an emoji and send half of it, which
 no file can hold as it is. The writers keep it as the API sent it: JSON Lines

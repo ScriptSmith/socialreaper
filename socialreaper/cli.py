@@ -52,6 +52,7 @@ from .exceptions import (
     SocialReaperError,
     _CredentialsError,
 )
+from .files import replacing
 from .http import without_userinfo
 from .openapi import credential_argument
 from .query import (
@@ -1549,10 +1550,8 @@ def _save_checkpoint(
         run. The same limits then have nothing more to give.
     """
     data = {**about, "items": count, "finished": finished, "checkpoint": checkpoint}
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(data), encoding="utf-8")
-    temporary.replace(path)
+    with replacing(path, encoding="utf-8") as file:
+        file.write(json.dumps(data))
 
 
 def _without_credentials(words: Sequence[str]) -> list[str]:

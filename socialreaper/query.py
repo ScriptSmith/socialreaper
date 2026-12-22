@@ -49,6 +49,7 @@ from .exceptions import (
     RateLimitError,
     SchemaError,
 )
+from .files import replacing
 from .http import (
     CREDENTIAL_PARAMS,
     Call,
@@ -1157,10 +1158,8 @@ class _Progress:
             "checkpoint": checkpoint,
         }
         text = json.dumps(data)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(self.path.name + ".tmp")
-        temporary.write_text(text, "utf-8")
-        temporary.replace(self.path)
+        with replacing(self.path, encoding="utf-8") as file:
+            file.write(text)
         self.seen = text
 
 

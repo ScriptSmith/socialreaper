@@ -265,6 +265,19 @@ is final. The old names are gone without aliases.
 - Full URLs to X's full-archive search are held to one request a second when
   the client has a base URL with a path.
 
+### Fixed: files
+
+- A new CSV file gets the permissions that the umask gives, as the other files
+  do. Only its owner could read it.
+- A file that is replaced keeps its permissions. A JSON file that you had made
+  private could be read by others after it was written again, and a CSV file
+  that gained a column could no longer be read by anyone else. This goes for
+  downloads, cassettes, progress files and checkpoints too.
+- When the path of a CSV or JSON file is a symbolic link, the file that it
+  points to is written. The link used to become a file of its own.
+- A file that you can write is written over in a directory where you cannot
+  make a new one. Replacing it used to be an error.
+
 ### Fixed: other
 
 - The help of a step describes its required arguments, such as the search

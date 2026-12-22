@@ -454,6 +454,17 @@ def test_a_download_that_fails_keeps_the_file_that_was_there(tmp_path, file_serv
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_a_download_keeps_the_permissions_and_the_link_of_the_earlier_one(tmp_path, file_server):
+    path, link = tmp_path / "video.mp4", tmp_path / "latest.mp4"
+    path.write_bytes(b"the earlier download")
+    path.chmod(0o600)
+    link.symlink_to(path)
+    download(f"{file_server}/image.png", link)
+    assert link.is_symlink()
+    assert path.read_bytes() == b"\x89PNG fake image bytes"
+    assert path.stat().st_mode & 0o777 == 0o600
+
+
 def test_a_download_with_no_answer_is_a_network_error(tmp_path):
     with pytest.raises(NetworkError, match="ConnectError"):
         download("http://127.0.0.1:1/image.png", tmp_path / "a.png")

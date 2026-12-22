@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
+from .files import replacing
 from .http import CREDENTIAL_PARAMS, Headers, Request, Response
 from .retry import Retry
 from .transport import AsyncTransport, Transport, TransportError
@@ -308,7 +309,6 @@ class Cassette:
 
     def save(self) -> None:
         """Write the file, through a temporary file so that a failure keeps the old one."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         data: dict[str, Any] = {"version": self.VERSION, "interactions": self.interactions}
         if self.note:
             data["note"] = self.note
@@ -321,13 +321,8 @@ class Cassette:
             # in the middle of an emoji, has no UTF-8 form. JSON escapes keep
             # it exactly.
             content = json.dumps(data, indent=2, sort_keys=True).encode()
-        temporary = self.path.with_name(f".{self.path.name}.tmp")
-        try:
-            temporary.write_bytes(content + b"\n")
-            temporary.replace(self.path)
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
+        with replacing(self.path, "wb") as file:
+            file.write(content + b"\n")
 
 
 # -- anonymising ---------------------------------------------------------------

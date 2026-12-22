@@ -290,14 +290,12 @@ def test_a_cassette_that_cannot_be_written_keeps_the_old_file(tmp_path, monkeypa
     path = record(tmp_path, [(Request.get("https://api.test/a"), json_response({"a": 1}))])
     before = path.read_bytes()
 
-    def disk_full(self, data):
-        with self.open("wb") as file:
-            file.write(data[:10])
+    def disk_full(self, target):
         raise OSError(errno.ENOSPC, "No space left on device")
 
     cassette = Cassette.load(path)
     cassette.interactions *= 2
-    monkeypatch.setattr(Path, "write_bytes", disk_full)
+    monkeypatch.setattr(Path, "replace", disk_full)
     with pytest.raises(OSError, match="No space"):
         cassette.save()
     assert path.read_bytes() == before

@@ -28,6 +28,7 @@ from typing import IO, TYPE_CHECKING, Any
 import httpx
 
 from .exceptions import ConfigurationError, NetworkError
+from .files import replacing
 from .http import Request
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
@@ -103,12 +104,13 @@ class LateFile:
         self._encoding = encoding
         self._newline = newline
         self._file: IO[str] | None = None
-        path.parent.mkdir(parents=True, exist_ok=True)
+        directory = Path(os.path.realpath(path)).parent
+        directory.mkdir(parents=True, exist_ok=True)
         try:
             regular = stat.S_ISREG(path.stat().st_mode)
         except FileNotFoundError:
             try:
-                with tempfile.TemporaryFile(dir=path.resolve().parent):
+                with tempfile.TemporaryFile(dir=directory):
                     pass
             except OSError as exc:
                 raise OSError(exc.errno, exc.strerror, str(path)) from exc
@@ -374,7 +376,6 @@ class CsvWriter:
     def _finish(self, spool: IO[str]) -> None:
         new_fields = self._fixed if self._fixed is not None else list(self._seen)
         old_fields = self._existing_fields()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         spool.seek(0)
         rows = (json.loads(line) for line in spool)
 
@@ -386,33 +387,19 @@ class CsvWriter:
             return
 
         fields = list(dict.fromkeys([*(old_fields or []), *new_fields]))
-        directory = self.path.parent
-        with tempfile.NamedTemporaryFile(
-            "w",
-            encoding=self._encoding,
-            errors="backslashreplace",
-            newline="",
-            dir=directory,
-            delete=False,
-            suffix=".tmp",
+        with replacing(
+            self.path, encoding=self._encoding, errors="backslashreplace", newline=""
         ) as file:
-            temporary = Path(file.name)
-            try:
-                writer = self._writer(file, fields)
-                if self._headers:
-                    writer.writeheader()
-                if old_fields is not None:
-                    with (
-                        self.path.open("r", encoding=self._encoding, newline="") as old,
-                        _long_cells(),
-                    ):
-                        writer.writerows(csv.DictReader(old))
-                writer.writerows(rows)
-            except BaseException:
-                file.close()
-                temporary.unlink(missing_ok=True)
-                raise
-        temporary.replace(self.path)
+            writer = self._writer(file, fields)
+            if self._headers:
+                writer.writeheader()
+            if old_fields is not None:
+                with (
+                    self.path.open("r", encoding=self._encoding, newline="") as old,
+                    _long_cells(),
+                ):
+                    writer.writerows(csv.DictReader(old))
+            writer.writerows(rows)
 
     @staticmethod
     def _writer(file: IO[str], fields: Sequence[str]) -> csv.DictWriter[str]:
@@ -515,7 +502,9 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
         failed = False
     finally:
         if data or not failed:
-            _replace(target, _json_array(earlier + data, indent) + "\n")
+            text = _json_array(earlier + data, indent) + "\n"
+            with replacing(target, encoding="utf-8") as file:
+                file.write(text)
         if held is not None:
             held._save()
     return len(data)
@@ -569,18 +558,6 @@ def _json_array(items: Sequence[Any], indent: int | None) -> str:
     return "[\n" + ",\n".join(lines) + "\n]"
 
 
-def _replace(target: Path, text: str) -> None:
-    """Write ``target`` through a temporary file, so it is never left half written."""
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_name(f".{target.name}.tmp")
-    try:
-        temporary.write_text(text, encoding="utf-8")
-        temporary.replace(target)
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
-
-
 def _hold(
     iterator: Iterator[Any] | QueryIterator[Any] | AsyncQueryIterator[Any] | None,
 ) -> QueryIterator[Any] | AsyncQueryIterator[Any] | None:
@@ -609,22 +586,15 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
     :raises NetworkError: If the file did not arrive whole.
     """
     target = Path(path)
-    temporary = target.with_name(f".{target.name}.part")
     try:
         with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as response:
             if response.status_code != 200:
                 return None
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with temporary.open("wb") as file:
+            with replacing(target, "wb") as file:
                 for chunk in response.iter_bytes():
                     file.write(chunk)
-        temporary.replace(target)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        temporary.unlink(missing_ok=True)
         raise NetworkError(f"{type(exc).__name__}: {exc}", request=Request.from_url(url)) from exc
-    except BaseException:
-        temporary.unlink(missing_ok=True)
-        raise
     return target
 
 
