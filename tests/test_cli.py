@@ -794,6 +794,21 @@ def test_a_parameter_that_a_platform_has_no_option_for_is_one_line():
     )
 
 
+@pytest.mark.parametrize(
+    ("words", "said"),
+    [
+        ("github search-repos x -P direction=asc", "search-repos sends direction to the API as it is; did you mean --order?"),
+        ("stackexchange questions -P sort_order=votes", "questions sends sort_order to the API as it is; did you mean --sort?"),
+        ("bluesky search x -P order=asc", "search has no option for order, so it goes to the API as a parameter"),
+        ("github repo a/b issues -P direction=asc", None),
+    ],
+)  # fmt: skip
+def test_another_platforms_word_for_sorting_is_one_line(words, said):
+    out, err = io.StringIO(), io.StringIO()
+    assert main([*words.split(), "--total", "0"], stdout=out, stderr=err) == 0
+    assert err.getvalue() == (f"socialreaper: {said}\n" if said else "")
+
+
 def test_a_misspelt_parameter_does_not_show_a_credential():
     _, _, err = run("toy", "keyed", "-P", "api_kye=SECRET", platforms={"toy": KeyedPosts})
     assert err == "socialreaper: keyed sends api_kye to the API as it is; did you mean --api-key?\n"

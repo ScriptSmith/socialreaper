@@ -64,7 +64,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import When, filled, listify, segment, segments, takes_dates
+from ..util import When, filled, listify, own_words, segment, segments, takes_dates
 from ._graph import SECRETS, graph_time, without_tokens
 
 __all__ = ["Facebook"]
@@ -141,6 +141,7 @@ class Nodes(Query[Item]):
     _client: Facebook
 
     @takes_dates("since", "until")
+    @own_words("direction", "order", "reverse", "sort", "sort_order")
     def edge(
         self, name: str, /, *, fields: Fields = None, limit: int | None = None, **params: Any
     ) -> Nodes:

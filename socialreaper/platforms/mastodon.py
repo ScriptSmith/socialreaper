@@ -54,7 +54,16 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import filled, handle, link_header, refuse_empty, segment, split_list, split_url
+from ..util import (
+    filled,
+    handle,
+    link_header,
+    own_words,
+    refuse_empty,
+    segment,
+    split_list,
+    split_url,
+)
 
 __all__ = ["Mastodon"]
 
@@ -773,6 +782,7 @@ class Mastodon(Client):
         """
         return Links(self, self._list("api/v1/trends/links", limit, TRENDS, params))
 
+    @own_words("order")
     def directory(
         self,
         *,

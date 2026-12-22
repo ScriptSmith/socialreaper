@@ -58,6 +58,7 @@ from ..util import (
     filled,
     handle,
     listify,
+    own_words,
     refuse_empty,
     rfc3339,
     segment,
@@ -736,6 +737,7 @@ class X(Client):
         numbers = unique(str(_post_id(post)) for post in split_list(ids))
         return Posts(self, self._lookup("tweets", "ids", numbers, options))
 
+    @own_words("sort_order")
     def search(
         self,
         query: str,

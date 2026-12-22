@@ -57,6 +57,7 @@ from ..util import (
     filled_list,
     handle,
     link_header,
+    own_words,
     refuse_empty,
     rfc3339,
     segment,
@@ -225,6 +226,7 @@ class Users(_Query):
         # Stargazers asked for with timestamps arrive as {"starred_at", "user"}.
         return item.get("login") or (item.get("user") or {}).get("login")
 
+    @own_words("direction")
     def repos(
         self,
         *,
@@ -259,6 +261,7 @@ class Users(_Query):
         """
         return self._edge("following", Users, limit, params)
 
+    @own_words("direction")
     def starred(
         self,
         *,
@@ -305,6 +308,7 @@ class Orgs(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("login")
 
+    @own_words("direction")
     def repos(
         self,
         *,
@@ -346,6 +350,7 @@ class Repos(_Query):
         # The owner and the name, each one segment.
         return segments(key)
 
+    @own_words("direction")
     def issues(
         self,
         *,
@@ -403,6 +408,7 @@ class Repos(_Query):
 
         return self._each(child, Issues)
 
+    @own_words("direction")
     def pulls(
         self,
         *,
@@ -430,6 +436,7 @@ class Repos(_Query):
         )
         return self._edge("pulls", Issues, limit, {**options, **params})
 
+    @own_words("direction")
     def issue_comments(
         self,
         *,
@@ -1088,6 +1095,7 @@ class GitHub(Client):
         options = {"sort": sort, "order": order, **params}
         return Query(self, self._search("commits", query, limit, options))
 
+    @own_words("sort", "order")
     def search_code(self, query: str, *, limit: int | None = None, **params: Any) -> Query[Item]:
         """Files whose contents or path match a search. Needs a token.
 

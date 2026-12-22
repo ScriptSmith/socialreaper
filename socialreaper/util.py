@@ -40,6 +40,7 @@ __all__ = [
     "handle",
     "link_header",
     "listify",
+    "own_words",
     "refuse_empty",
     "rfc3339",
     "segment",
@@ -406,9 +407,9 @@ def check_extra_keywords(cls: type) -> None:
     know straight to the API, so a misspelt argument is sent as a parameter
     and quietly ignored. Each such method is wrapped to warn when a keyword
     is close to one of the method's own arguments, when it is another
-    platform's word for the start or the end of a date range, when it is an
-    argument that the method used to have, or when ``limit`` goes to a method
-    that has none. The name of an argument that can only be given by position
+    platform's word for sorting or for the start or the end of a date range,
+    when it is an argument that the method used to have, or when ``limit`` goes
+    to a method that has none. The name of an argument that can only be given by position
     raises :class:`TypeError` when that argument is missing, since the keyword
     would go to the API in its place.
 
@@ -431,6 +432,7 @@ def check_extra_keywords(cls: type) -> None:
             continue
         parameters = _signature(function).parameters.values()
         known: list[str] | None = None
+        own = _OWN_WORDS.get(function, frozenset())
         if any(p.kind is p.VAR_KEYWORD for p in parameters):
             known = [
                 p.name
@@ -441,7 +443,7 @@ def check_extra_keywords(cls: type) -> None:
         elif _is_async(function):
             # Only a plain function can hand back a query to note.
             continue
-        setattr(cls, name, _checked(function, known))
+        setattr(cls, name, _checked(function, known, own))
 
 
 _CHECKED: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
@@ -459,6 +461,26 @@ def takes_dates(*names: str) -> Callable[[F], F]:
 
     def mark(function: F) -> F:
         _TAKES_DATES[function] = names
+        return function
+
+    return mark
+
+
+_OWN_WORDS: weakref.WeakKeyDictionary[Callable[..., Any], frozenset[str]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def own_words(*names: str) -> Callable[[F], F]:
+    """Mark a method whose endpoint has parameters that look like a mistake.
+
+    ``names`` are what the API calls something that the method has another word
+    for, such as ``direction`` for ``order``. As extra keywords they give no
+    warning, and unlike the method's arguments they are not suggested either.
+    """
+
+    def mark(function: F) -> F:
+        _OWN_WORDS[function] = frozenset(names)
         return function
 
     return mark
@@ -483,7 +505,9 @@ def _is_async(function: FunctionType) -> bool:
     )
 
 
-def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., Any]:
+def _checked(
+    function: FunctionType, known: list[str] | None, own: frozenset[str]
+) -> Callable[..., Any]:
     signature = _signature(function)
     by_position = [p.name for p in signature.parameters.values() if p.kind is p.POSITIONAL_ONLY]
 
@@ -497,7 +521,7 @@ def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., A
                         f"{function.__name__}() takes {' and '.join(by_position[1:])} by position, "
                         f"so leave out {name}="
                     )
-            for key in kwargs.keys() - set(known):
+            for key in kwargs.keys() - set(known) - own:
                 _warn_about_keyword(function, args, key, kwargs[key], known, absent)
         result = function(*args, **kwargs)
         note = getattr(result, "_note_step", None)
@@ -544,6 +568,9 @@ _DATE_WORDS = {
         {"before", "beforetimestamp", "endedat", "endtime", "publishedbefore", "todate", "until"}
     ),
 }
+# Their words for what a list is sorted by and for the direction, as _plain() gives them.
+_SORT_WORDS = frozenset({"direction", "order", "reverse", "sort", "sortorder"})
+_DIRECTIONS = frozenset({"asc", "ascending", "desc", "descending"})
 # These are paging cursors in some APIs, which are text.
 _CURSORS = frozenset({"after", "before"})
 # Arguments of 2.0.0b1 that no API knows, with what each is called now, if it is still there.
@@ -591,6 +618,12 @@ def _warn_about_keyword(
         return
     end = next((end for end, words in _DATE_WORDS.items() if _plain(key) in words), None)
     former = _FORMER.get(key)
+    # The API of a client from elsewhere may have a parameter by any of these names.
+    ours = function.__module__.startswith(f"{__package__}.platforms.")
+    if ours and _plain(key) in _SORT_WORDS:
+        if value is not None:
+            _warn_about_sorting(method, key, value, known)
+        return
     if former in known:
         close = [former]
     elif end is None:
@@ -609,8 +642,7 @@ def _warn_about_keyword(
             ),
             stacklevel=3,
         )
-    # The API of a client from elsewhere may have a parameter by that name.
-    elif (end or key in _FORMER) and function.__module__.startswith(f"{__package__}.platforms."):
+    elif (end or key in _FORMER) and ours:
         dates = any(_plain(name) in words for name in known for words in _DATE_WORDS.values())
         missing = key if end is None else end if dates else "date filter"
         warnings.warn(
@@ -620,6 +652,22 @@ def _warn_about_keyword(
             ),
             stacklevel=3,
         )
+
+
+def _warn_about_sorting(method: str, key: str, value: Any, known: list[str]) -> None:
+    directs = _plain(key) in ("direction", "reverse") or str(value).lower() in _DIRECTIONS
+    name = "order" if directs else "sort"
+    meant = name if name in known else None
+    warnings.warn(
+        KeywordWarning(
+            f"{method}() sends {key}={value!r} to the API as it is; did you mean {meant}?"
+            if meant
+            else f"{method}() has no {key}, so {key}={value!r} is sent to the API as a parameter",
+            key,
+            meant,
+        ),
+        stacklevel=4,
+    )
 
 
 def _is_meant(args: Sequence[Any], key: str, value: Any, has_argument: bool) -> bool:

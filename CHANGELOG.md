@@ -62,7 +62,8 @@ is final. The old names are gone without aliases.
   takes `"asc"` and `"desc"` as well as `"chronological"` and
   `"reverse_chronological"`. The API's own name with the API's own value, such as
   `direction="asc"` on GitHub, still works. `newest_first` is no API's own name,
-  so it only gives a warning.
+  so it only gives a warning, and so does another platform's name, such as
+  `order="asc"` in a Bluesky search.
 - `replies()` is the direct replies and `conversation()` is every reply at any
   depth, as one flat list, on every platform that has them. Mastodon gets
   `conversation()`, and its `replies()` loses `direct`. `thread()` on Hacker News

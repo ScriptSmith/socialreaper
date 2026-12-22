@@ -57,6 +57,7 @@ from ..util import (
     epoch,
     filled,
     listify,
+    own_words,
     refuse_empty,
     segment,
     split_list,
@@ -769,6 +770,7 @@ class StackExchange(Client):
             Questions, "questions/{ids}", "question_id", ids, limit, self._site_for(site), options
         )
 
+    @own_words("sort", "order")
     def question(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Questions:
         """One question, by id or by its address.
 
@@ -912,6 +914,7 @@ class StackExchange(Client):
             return self._start(Answers, self._list("answers", limit, site, options), site)
         return self._by_ids(Answers, "answers/{ids}", "answer_id", ids, limit, site, options)
 
+    @own_words("sort", "order")
     def answer(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Answers:
         """One answer, by id or by its address.
 
@@ -965,6 +968,7 @@ class StackExchange(Client):
             raise ConfigurationError("inname does not apply to users fetched by id")
         return self._by_ids(Users, "users/{ids}", "user_id", ids, limit, site, options)
 
+    @own_words("sort", "order")
     def user(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Users:
         """One user, by id or by the address of the profile.
 

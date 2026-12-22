@@ -55,7 +55,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, When, address, compact, filled, handle, listify, split_url
+from ..util import Order, When, address, compact, filled, handle, listify, own_words, split_url
 from ._graph import graph_time, without_tokens
 
 __all__ = ["Threads"]
@@ -293,6 +293,7 @@ class Users(_Query):
 class Posts(_Query):
     """Posts and replies. The API calls both media objects."""
 
+    @own_words("reverse")
     def replies(
         self,
         *,
@@ -315,6 +316,7 @@ class Posts(_Query):
         """
         return self._under("replies", limit, order, fields, params)
 
+    @own_words("reverse")
     def conversation(
         self,
         *,

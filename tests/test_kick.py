@@ -382,7 +382,7 @@ def test_an_app_token_on_a_user_endpoint_is_forbidden_and_gets_no_new_token():
 def test_a_bad_parameter():
     client, _ = offline(TOKEN, json_response({"data": {}, "message": "Invalid request"}, 400))
     with pytest.raises(BadRequestError, match="Invalid request") as caught:
-        client.livestreams(limit=5000, sort="bogus").collect()
+        client.livestreams(limit=5000, language="bogus").collect()
     assert caught.value.status == 400
 
 

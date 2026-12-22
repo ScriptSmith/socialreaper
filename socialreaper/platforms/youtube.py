@@ -70,6 +70,7 @@ from ..util import (
     filled,
     handle,
     listify,
+    own_words,
     refuse_empty,
     rfc3339,
     split_list,
@@ -221,6 +222,7 @@ class Channels(_Query):
         # The uploads playlist of a channel that has never uploaded may not exist.
         return self._each(child, Query, skip=(ResourceNotFoundError,))
 
+    @own_words("order")
     def comments(
         self,
         *,
@@ -247,6 +249,7 @@ class Channels(_Query):
             self, "allThreadsRelatedToChannelId", limit, None, search_terms, text_format, params
         )
 
+    @own_words("order")
     def search(
         self,
         query: str | None = None,
@@ -311,6 +314,7 @@ class Channels(_Query):
 class Videos(_Query):
     """YouTube videos."""
 
+    @own_words("order")
     def comments(
         self,
         *,
@@ -354,6 +358,7 @@ class SearchResults(_Query):
         """
         return self._look_up(self._client._videos(parts, params), Videos, size=BATCH)
 
+    @own_words("order")
     def comments(
         self,
         *,
@@ -842,6 +847,7 @@ class YouTube(Client):
         query._text_format = params.get("textFormat", text_format)
         return query
 
+    @own_words("order")
     def search(
         self,
         query: str | None = None,

@@ -50,6 +50,7 @@ from ..util import (
     filled,
     handle,
     listify,
+    own_words,
     segment,
     split_list,
     split_url,
@@ -98,6 +99,7 @@ class Blogs(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("name")
 
+    @own_words("sort")
     def posts(
         self,
         *,

@@ -198,7 +198,9 @@ twitch.streams(language="en", first=50)  # `first` is Twitch's own page-size par
 - A keyword that looks like a misspelling of one of the method's arguments,
   such as `exclude_replys`, is still sent but gives a warning. So does another
   platform's word for a date, such as `start_time` on Bluesky, whether the
-  method has `since` and `until` or no date filter at all.
+  method has `since` and `until` or no date filter at all. The same goes for
+  another platform's word for sorting, such as `direction="asc"` in a GitHub
+  search, which calls it `order`.
 - `limit` on a method that has none gives a warning too. To stop after a
   number of items there, use `.limit(n)`.
 

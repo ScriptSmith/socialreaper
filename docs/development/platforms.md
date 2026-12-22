@@ -118,6 +118,10 @@ twitch.top_games(limit=5).streams(limit=20).users()
   direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
   has other words for the direction, convert the two and refuse any other value
   with `ConfigurationError`.
+- `sort`, `order`, `direction`, `sort_order` and `reverse` give a warning where
+  they are not an argument. If the endpoint takes one of them, mark the method
+  with it, as in `@own_words("direction")`. This also silences the warning about
+  another name of the API's that looks like a misspelt argument.
 - An argument with a fixed set of values has them as its type, such as
   `sort: Literal["created", "updated"] = "created"`, and its docstring names
   each of them. Give a set that several methods share a name at the top of the

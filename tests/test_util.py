@@ -889,13 +889,78 @@ def test_an_argument_that_is_gone_is_warned_about():
 def test_the_apis_own_words_for_sorting_pass_quietly(recwarn):
     bluesky.search("python", sort="top")
     facebook.post("1").comments(order="reverse_chronological")
-    github.repo("a/b").issues(direction="asc")
+    facebook.page("1").edge("ratings", order="chronological", sort="x", direction="asc")
+    for step in (github.user("a").repos, github.org("a").repos, github.user("a").starred):
+        step(direction="asc")
+    repo = github.repo("a/b")
+    for step in (repo.issues, repo.pulls, repo.issue_comments):
+        step(direction="asc", sort="created")
+    github.search_repos("python", sort="stars", order="asc")
+    GitHub("a-token").search_code("python", sort="indexed", order="asc")
     mastodon.directory(order="new")
+    for start in (stackexchange.question, stackexchange.answer, stackexchange.user):
+        start(1, sort="creation", order="asc")
+    stackexchange.questions([1], sort="votes", order="asc")
     threads.search("tea").replies(reverse=False)
+    threads.search("tea").conversation(reverse=False)
     tumblr.blog("staff").posts(sort="asc")
+    twitch.user(id=1).videos(sort="views")
     x.search("python", limit=10, sort_order="relevancy")
     youtube.search("python", order="rating")
+    channel = youtube.channel("UC1")
+    channel.search("python", order="rating")
+    for step in (channel.comments, channel.search().comments, youtube.video("a").comments):
+        step(order="relevance")
+    # None leaves the parameter out.
+    bluesky.search("python", order=None)
     assert not recwarn.list
+
+
+@pytest.mark.parametrize(
+    ("step", "word", "value", "meant"),
+    [
+        (github.search_repos, "direction", "asc", "order"),
+        (github.search_issues, "reverse", True, "order"),
+        (github.repo("a/b").issues, "sort_order", "ASC", "order"),
+        (stackexchange.questions, "direction", "asc", "order"),
+        (stackexchange.questions, "sort_order", "votes", "sort"),
+        (threads.search("tea").replies, "sort", "asc", "order"),
+        (tumblr.blog("staff").posts, "direction", "desc", "order"),
+        (bluesky.search, "order", "top", "sort"),
+        (mastodon.directory, "sort_order", "new", "sort"),
+        (twitch.user(id=1).videos, "order", "views", "sort"),
+        (youtube.search, "sort_order", "rating", "sort"),
+    ],
+)
+def test_another_platforms_word_for_sorting_is_warned_about(step, word, value, meant):
+    given = ("python",) if step.__name__.startswith("search") else ()
+    message = f"sends {word}={value!r} to the API as it is; did you mean {meant}?"
+    with pytest.warns(KeywordWarning, match=re.escape(message)) as caught:
+        step(*given, **{word: value})
+    assert [warning.filename for warning in caught] == [__file__]
+
+
+@pytest.mark.parametrize(
+    ("step", "word", "value"),
+    [
+        (bluesky.search, "order", "asc"),
+        (bluesky.search, "direction", "asc"),
+        (facebook.page("1").posts, "order", "chronological"),
+        (github.repo("a/b").forks, "direction", "asc"),
+        (github.repo("a/b").commits, "sort", "author-date"),
+        (mastodon.timeline, "order", "asc"),
+        (threads.me().posts, "reverse", True),
+        (youtube.search, "direction", "asc"),
+        (youtube.channel("UC1").videos, "order", "date"),
+    ],
+)
+def test_sorting_a_list_that_has_no_such_choice_is_warned_about(step, word, value):
+    given = ("python",) if step.__name__.startswith("search") else ()
+    message = (
+        f"{step.__name__}() has no {word}, so {word}={value!r} is sent to the API as a parameter"
+    )
+    with pytest.warns(UserWarning, match=re.escape(message)):
+        step(*given, **{word: value})
 
 
 def test_a_warning_about_a_keyword_carries_its_parts():
@@ -918,12 +983,13 @@ def test_a_clients_own_words_are_its_own_business(recwarn):
         def replies(self, **params):
             return params
 
-        def posts(self, *, since=None, **params):
+        def posts(self, *, since=None, sort=None, **params):
             return params
 
     check_extra_keywords(Elsewhere)
     assert Elsewhere().events(start_time="2030-01-01") == {"start_time": "2030-01-01"}
     assert Elsewhere().replies(direct=True) == {"direct": True}
+    assert Elsewhere().posts(order="new", direction="asc") == {"order": "new", "direction": "asc"}
     assert not recwarn.list
     with pytest.warns(UserWarning, match=r"did you mean since\?"):
         Elsewhere().posts(start_time="2030-01-01")
