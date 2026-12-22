@@ -61,7 +61,6 @@ from ..util import (
     refuse_empty,
     segment,
     split_list,
-    takes_dates,
     unique,
 )
 
@@ -357,26 +356,35 @@ class Users(_Query):
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/badges", Query, limit, options)
 
-    @takes_dates("fromdate", "todate")
     def tags(
         self,
         *,
         limit: int | None = None,
         sort: TagSort = "popular",
         order: Order = "desc",
+        since: When = None,
+        until: When = None,
         **params: Any,
     ) -> Query[Item]:
         """The tags each user has been active in.
 
         Batched like :meth:`Questions.answers`. Each tag names its user in
-        ``user_id``, and ``count`` is how many of the user's posts carry it.
+        ``user_id``, and ``count`` is how many of the user's questions and
+        answers carry it. An answer has the tags of its question. With
+        ``since`` or ``until`` only those posted in that time count, whenever
+        they were edited, and tags that none of them carries are left out.
 
         :param limit: Most tags per user.
         :param sort: ``popular``, ``activity`` or ``name``.
         :param order: ``desc`` or ``asc``.
+        :param since: Only count questions and answers posted at or after this time.
+        :param until: Only count questions and answers posted before this time.
         """
-        options = {**_window(sort, order), **params}
-        return _edge(self, "users/{ids}/tags", Query, limit, options)
+        options = _window(sort, order, since, until)
+        if until is not None:
+            # The API can answer a todate alone with what it answered to the same fromdate.
+            options.setdefault("fromdate", 0)
+        return _edge(self, "users/{ids}/tags", Query, limit, {**options, **params})
 
 
 def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dict[str, Any]) -> Q:

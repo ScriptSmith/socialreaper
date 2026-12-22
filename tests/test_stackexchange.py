@@ -754,19 +754,37 @@ def test_raw_calls_get_the_site_only_where_the_method_takes_one():
 
 
 def test_every_date_range_is_sent_under_the_apis_names():
-    client, transport = offline(*[page() for _ in range(18)])
+    client, transport = offline(*[page() for _ in range(19)])
     for start in (client, client.question(1), client.answer(1), client.user(1)):
         for name, step in inspect.getmembers(type(start), inspect.isfunction):
             if "since" in inspect.signature(step).parameters:
                 given = ("How do I get a key",) if name == "similar" else ()
                 getattr(start, name)(*given, since="2026-01-01", until=date(2026, 1, 2)).collect()
-    assert len(transport.requests) == 18
+    assert len(transport.requests) == 19
     for request in transport.requests:
         assert (request.params["fromdate"], request.params["todate"]) == (
             "1767225600",
             "1767312000",
         )
         assert request.params.keys().isdisjoint({"since", "until"})
+
+
+def test_one_end_of_a_range_of_tags_is_not_taken_for_the_other():
+    # The API answers a request with one date from its cache, whichever end the date was.
+    answers: dict[str, object] = {}
+
+    def answer(request):
+        dates = [request.params[name] for name in ("fromdate", "todate") if name in request.params]
+        made = page({"name": "older" if "todate" in request.params else "newer", "count": 1})
+        return answers.setdefault("+".join(dates), made)
+
+    client = StackExchange(transport=MockTransport(answer), min_interval=0)
+    instant(client)
+    tags = client.user(1).tags
+    assert [tag["name"] for tag in tags(since="2026-01-01")] == ["newer"]
+    assert [tag["name"] for tag in tags(until="2026-01-01")] == ["older"]
+    assert tags(until="2026-01-01", fromdate=5).first() == {"name": "older", "count": 1}
+    assert client._transport.requests[-1].params["fromdate"] == "5"
 
 
 def test_times_become_seconds_since_1970():

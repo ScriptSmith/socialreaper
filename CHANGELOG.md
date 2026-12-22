@@ -41,7 +41,8 @@ is final. The old names are gone without aliases.
   a question, as in `x.post("https://x.com/jack/status/20")`. They did already on
   Bluesky, Mastodon, Tumblr and YouTube. An address on another site, or of
   something else on the same one, raises `ConfigurationError`.
-- Stack Exchange `similar()` takes `since` and `until`.
+- Stack Exchange `similar()` and `users().tags()` take `since` and `until`. The
+  tags are then counted over the questions and answers posted in that time.
 
 ### Changed: library
 

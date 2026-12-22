@@ -114,7 +114,9 @@ Every starting point except `sites()` takes `site=` to ask a site other than
 the client's, and edges ask the site their parents came from. Times
 (`since`, `until`, and `min` and `max` when `sort` is `activity`,
 `creation` or `modified`) are a `datetime`, a `date`, an ISO 8601 string or
-seconds since 1970. `since` and `until` are both inclusive.
+seconds since 1970. `since` and `until` are both inclusive. On a user's `tags()`
+they go by when a question or an answer was posted, later edits do not count,
+and `until` itself is left out.
 
 `question(id)`, `answer(id)` and `user(id)`, and the lookups by `ids`, skip
 their own request when only their edges are used. A lookup by `ids` with
