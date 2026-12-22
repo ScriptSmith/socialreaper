@@ -117,7 +117,10 @@ class ClientOptions(TypedDict, total=False):
     """Keyword arguments every platform client accepts.
 
     :param base_url: Send requests to this address instead of the platform's
-        usual one, such as a sandbox or a self-hosted server.
+        usual one, such as a sandbox or a self-hosted server. A user name and
+        password in it go out in the ``Authorization`` header, so a client
+        that sends a token there raises
+        :class:`~socialreaper.ConfigurationError` at its first request.
     :param min_interval: Least seconds between requests. Each platform has a
         default that suits its documented limits.
     :param retry: When to send a failed request again and how long to wait
@@ -543,8 +546,8 @@ class Client:
             port = url.port
         except ValueError:
             return False
-        hosts = self._credential_hosts()
-        named = url.netloc.lower() in hosts
+        hosts = {_host(name) for name in self._credential_hosts()}
+        named = _host(url.netloc).lower() in hosts
         if not named and url.hostname not in hosts:
             return False
         if _origin(url) == _origin(urlsplit(self._base_url)):
@@ -910,8 +913,22 @@ class Client:
             return
 
     def _outgoing(self, request: Request) -> Request:
-        """Last touch before a request leaves, credentials already added."""
-        if any(name.lower() == "user-agent" for name in request.headers):
+        """Last touch before a request leaves, credentials already added.
+
+        A user name and password in the URL go out as Basic authentication,
+        in the header that a token goes in. The HTTP library would replace the
+        token with them and say nothing, so a request with both is refused.
+        """
+        given = {name.lower() for name in request.headers}
+        if "authorization" in given:
+            url = urlsplit(request.url)
+            if url.username or url.password:
+                raise ConfigurationError(
+                    "the user name and password in the URL would replace the Authorization header "
+                    f"of the request to {_host(url.netloc)}. Take them out of the URL, which is "
+                    "base_url unless the request has one of its own, or give the client no token."
+                )
+        if "user-agent" in given:
             return request
         return request.with_headers(**{"User-Agent": self.user_agent})
 
@@ -1034,6 +1051,11 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return asyncio.get_running_loop()
     except RuntimeError:
         return None
+
+
+def _host(netloc: str) -> str:
+    """The host and port of a URL's ``netloc``, without a user name and password."""
+    return netloc.rpartition("@")[2]
 
 
 def _origin(url: SplitResult) -> tuple[str, str | None, int | None]:

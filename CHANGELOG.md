@@ -211,6 +211,9 @@ is final. The old names are gone without aliases.
 - An API key sent as a parameter no longer goes to another host, or over plain
   HTTP, when a redirect repeats it in its address.
 - With a base URL that names a port, credentials go only to that port.
+- A base URL with a user name and password in it raises `ConfigurationError` at
+  the first request that has an `Authorization` header, such as one with a
+  token. They used to replace the header, and the API then refused the request.
 - Passwords in URLs and the value of any `QueryAuth` parameter are hidden in
   logs and error messages.
 - A credential that the API repeats in its answer is hidden in error messages,

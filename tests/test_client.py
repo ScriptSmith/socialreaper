@@ -1358,6 +1358,59 @@ def test_credentials_go_over_https_or_to_the_base_urls_own_address():
     ]
 
 
+@pytest.mark.parametrize("address", ["api.test", "api.test:8443", "[::1]:8443"])
+def test_a_password_in_the_base_url_does_not_keep_the_key_from_its_host(address):
+    class Named(Client):
+        def _credential_hosts(self):
+            return {f"user:pa55@{address}"}
+
+    for kind in (Client, Named):
+        transport = MockTransport(lambda request: json_response({}))
+        base_url = f"https://user:pa55@{address}"
+        client = kind(HeaderAuth("X-Api-Key", "k"), base_url=base_url, transport=transport)
+        client.fetch("posts")
+        client.fetch(f"https://{address}/posts")
+        client.fetch("https://user:pa55@api.test:9443/posts")
+        assert ["X-Api-Key" in r.headers for r in transport.requests] == [True, True, False]
+
+
+def test_a_password_in_the_base_url_and_a_key_both_reach_the_api(mode):
+    with serve(Answer) as (address, server):
+        base_url = address.replace("http://", "http://user:pa55@")
+        run(Client(HeaderAuth("X-Api-Key", "k"), base_url=base_url), mode, "posts")
+    (_, headers), *_ = server.seen
+    assert (headers["authorization"], headers["x-api-key"]) == ("Basic dXNlcjpwYTU1", "k")
+
+
+@pytest.mark.parametrize("login", ["user:pa55'word", "pa55'word", ":pa55'word"])
+def test_a_password_in_the_base_url_is_refused_next_to_a_token(fetch, login):
+    def tokens(request: Request):
+        return json_response({"access_token": "t", "expires_in": 3600})
+
+    for auth, sent in [
+        (BearerAuth("tok"), 0),
+        (HeaderAuth("authorization", "tok"), 0),
+        # Whether it sends the header is known once it has a token.
+        (ClientCredentialsAuth("https://id.test/token", "id", "secret"), 1),
+    ]:
+        transport = MockTransport(tokens)
+        client = Client(auth, base_url=f"https://{login}@gw.test:8443/v1", transport=transport)
+        with pytest.raises(ConfigurationError, match=r"request to gw\.test:8443\.") as caught:
+            fetch(client, "posts")
+        assert "pa55" not in str(caught.value)
+        assert len(transport.requests) == sent
+
+
+def test_a_password_in_the_base_url_is_for_clients_without_a_token():
+    transport = MockTransport(lambda request: json_response({}))
+    client = Client(base_url="https://user:pa55@gw.test/v1", transport=transport)
+    client.fetch("posts")
+    assert transport.requests[0].url == "https://user:pa55@gw.test/v1/posts"
+    # The caller's own header would be replaced as well.
+    with pytest.raises(ConfigurationError, match="Authorization"):
+        client.fetch("posts", headers={"Authorization": "Bearer tok"})
+
+
 @pytest.mark.parametrize(
     ("base_url", "location"),
     [
