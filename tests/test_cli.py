@@ -1894,7 +1894,8 @@ def test_a_wait_that_shows_already_is_not_announced(tmp_path, monkeypatch):
     for argv in (("posts",), ("fetch", "posts")):
         status, _, err = run("toy", *argv, "-v")
         assert status == 0
-        assert "toy: waiting 760s for the rate limit\n" in err
+        assert err.count("760s") == 1
+        assert "toy: throttled; waiting 760s\n" in err
         assert "rate limit reached" not in err
     monkeypatch.setenv("TERM", "xterm-256color")
     err = Terminal()

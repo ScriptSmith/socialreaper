@@ -520,6 +520,34 @@ def test_a_throttled_request_waits_for_retry_after(fetch):
     assert clock.sleeps == [30.0]
 
 
+def test_each_wait_for_a_rate_limit_is_logged_once(fetch, caplog):
+    caplog.set_level(logging.INFO, logger="socialreaper")
+    client, server, clock = toy()
+    reset = {"x-remaining": "0", "x-reset": str(client._time() + 60)}
+    server.failures += [(429, {"Retry-After": "6"}), (429, {"Retry-After": "2"}), (429, reset)]
+    fetch(client, "posts")
+    # A window that a response closes without a throttle has its own line.
+    client._limiter.block(90.0, client._clock())
+    fetch(client, "posts")
+    assert caplog.messages == [
+        "toy: throttled; waiting 6s",
+        "toy: throttled; waiting 2s",
+        # The API gave a longer wait in its headers than the client's own.
+        "toy: throttled; waiting 52s",
+        "toy: waiting 90s for the rate limit",
+    ]
+    assert clock.sleeps == [6.0, 2.0, 52.0, 90.0]
+
+
+def test_a_throttle_that_ends_the_run_is_not_logged_as_a_wait(caplog):
+    caplog.set_level(logging.INFO, logger="socialreaper")
+    client, server, _ = toy(max_wait=30)
+    server.failures.append((429, {"x-remaining": "0", "x-reset": str(client._time() + 60)}))
+    with pytest.raises(RateLimitError, match="longer than max_wait"):
+        client.fetch("posts")
+    assert caplog.messages == []
+
+
 def test_retry_after_as_a_date():
     client, server, clock = toy()
     clock.now = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC

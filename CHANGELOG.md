@@ -236,6 +236,8 @@ is final. The old names are gone without aliases.
   shows no progress line. Such a wait can last 15 minutes and looked like a
   hang. It also says when the progress line is missing because rich is not
   installed.
+- `-v`, or logging at `INFO`, has one line for a throttle, with the time that the
+  client really waits. It had two for a wait of five seconds or more.
 - No retry is sent before the time in `Retry-After`, whatever the retry policy
   returns.
 - After a throttle that is not retried, later requests on the same client wait

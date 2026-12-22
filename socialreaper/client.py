@@ -688,6 +688,7 @@ class Client:
         """
         failures = 0
         throttles = 0
+        just_throttled = False
         refreshed = False
         recovered = False
         # The hooks read the URL as well, so it is checked before they do.
@@ -710,9 +711,13 @@ class Client:
                 )
             asked = self._clock()
             wait = self._limiter.acquire(asked, bucket)
+            # A wait has one line. After a throttle it has one however short it is.
+            if just_throttled:
+                log.info("%s: throttled; waiting %.0fs", self.name, wait)
+                just_throttled = False
+            elif wait >= 5:
+                log.info("%s: waiting %.0fs for the rate limit", self.name, wait)
             if wait > 0:
-                if wait >= 5:
-                    log.info("%s: waiting %.0fs for the rate limit", self.name, wait)
                 yield from self._pause(wait, "rate limit")
                 # Another request may have closed the window meanwhile. The
                 # check is at the start that was reserved, since a timer can
@@ -790,7 +795,7 @@ class Client:
                 self._limiter.block(hold, self._clock(), bucket)
                 if pause is None or (self.max_wait is not None and hold > self.max_wait):
                     raise error
-                log.info("%s: throttled; waiting %.0fs", self.name, hold)
+                just_throttled = True
                 self.stats.retries += 1
                 continue
             failures += 1
