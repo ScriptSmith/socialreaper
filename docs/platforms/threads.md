@@ -68,7 +68,7 @@ another 60 days, returns the API's answer with the new token for you to
 store, and switches the client to it. A token left for 60 days without a
 refresh is dead, and you go through the OAuth flow again.
 
-`Threads(access_token, version="v1.0", base_url="https://graph.threads.com")`
+`Threads(access_token, api_version="v1.0", base_url="https://graph.threads.com")`
 are the defaults. Meta serves the same API at `https://graph.threads.net`.
 
 The client takes no app id or secret. They would add trending topics

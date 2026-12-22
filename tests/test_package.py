@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import socialreaper
-from socialreaper import Client, Query, credentials
+from socialreaper import Client, Query, cli, credentials
 from socialreaper.platforms import all_platforms
 
 ROOT = Path(__file__).parent.parent
@@ -72,6 +72,18 @@ def test_platform_has_tests_docs_and_credentials_documented(name):
         assert re.search(rf"^(# )?{variable}=", ENV_EXAMPLE, re.MULTILINE), (
             f"{variable} not in .env.example"
         )
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_no_setting_or_step_option_has_a_run_wide_name(name):
+    # The command line reads the run-wide option wherever it is on the line.
+    taken = {option.lstrip("-") for names, _, _ in cli.OPTIONS for option in names}
+    cls = PLATFORMS[name]
+    used = {f"{name} --{cli._command(p.name)}" for p in cli._settings_of(cls)}
+    for owner in (cls, *query_classes(inspect.getmodule(cls))):
+        for step, method in public_steps(owner).items():
+            used |= {f"{step} --{cli._command(p)}" for p in inspect.signature(method).parameters}
+    assert {option for option in used if option.split(" --")[1] in taken} == set()
 
 
 @pytest.mark.parametrize("name", list(PLATFORMS))

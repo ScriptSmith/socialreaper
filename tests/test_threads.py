@@ -392,7 +392,7 @@ def test_the_token_stays_on_the_threads_hosts():
 
 def test_version_and_base_url():
     client, transport = offline(
-        json_response({"id": "1"}), version="v2.0", base_url="https://graph.threads.net/"
+        json_response({"id": "1"}), api_version="v2.0", base_url="https://graph.threads.net/"
     )
     client.me().collect()
     assert transport.requests[0].url == "https://graph.threads.net/v2.0/me"
@@ -408,7 +408,7 @@ def test_version_and_base_url():
     client.fetch("v1.0/me")
     client.fetch("/me/threads")
     assert [r.url for r in transport.requests] == [f"{API}/me", f"{API}/me/threads"]
-    client, transport = offline(json_response({"id": "1"}), version="")
+    client, transport = offline(json_response({"id": "1"}), api_version="")
     client.me().collect()
     assert transport.requests[0].url == "https://graph.threads.com/me"
 

@@ -374,6 +374,12 @@ command runs in cannot take their place.
 The command line reads the client's constructor arguments, methods and
 docstrings as it does for the built-in platforms, `--help` included.
 
+The names of the options that go anywhere on the line, such as `--format`,
+`--load`, `--select` and `--version`, are taken. On the command line, a
+constructor argument or a step's argument with one of those names can be read
+as the option for the whole run, so call it something else, such as
+`api_version`.
+
 A script of your own can call `socialreaper.cli.main` with the platforms to
 offer, in place of the built-in ones:
 

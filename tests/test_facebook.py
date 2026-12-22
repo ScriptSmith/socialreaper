@@ -573,7 +573,7 @@ def test_the_proof_is_of_the_token_that_is_sent():
 
 
 def test_the_version_is_part_of_the_path():
-    client, transport = offline(*[json_response({"id": "1"}) for _ in range(3)], version="26.0")
+    client, transport = offline(*[json_response({"id": "1"}) for _ in range(3)], api_version="26.0")
     client.me().collect()
     client.fetch("v25.0/me")
     client.fetch("/me")
@@ -588,14 +588,14 @@ def test_the_version_is_part_of_the_path():
 def test_a_retired_version_is_reported_once(caplog):
     # Live: a call to v2.9 was answered with "facebook-api-version: v21.0".
     answer = json_response({"id": "1"}, headers={"facebook-api-version": "v21.0"})
-    client, _ = offline(answer, answer, version="v2.9")
+    client, _ = offline(answer, answer, api_version="v2.9")
     with caplog.at_level(logging.WARNING, logger="socialreaper"):
         client.me().collect()
         client.me().collect()
     warnings = [record.getMessage() for record in caplog.records]
     assert warnings == [
         "facebook: asked for Graph API v2.9 and was answered by v21.0; "
-        "set version= to a current one"
+        "set api_version= to a current one"
     ]
 
 

@@ -548,7 +548,7 @@ class Facebook(Client):
     """Client for the Facebook Graph API.
 
     :param access_token: A user, Page, system user or app access token.
-    :param version: The Graph API version to call. Meta retires a version
+    :param api_version: The Graph API version to call. Meta retires a version
         about two years after the next one comes out and then answers with
         the oldest version still alive, which the client logs as a warning.
     :param app_secret: The app's secret. When given, every request carries
@@ -569,7 +569,7 @@ class Facebook(Client):
         self,
         access_token: str,
         *,
-        version: str = "v27.0",
+        api_version: str = "v27.0",
         app_secret: str | None = None,
         **options: Unpack[ClientOptions],
     ) -> None:
@@ -579,7 +579,7 @@ class Facebook(Client):
             _ProofAuth(access_token, app_secret) if app_secret else BearerAuth(access_token)
         )
         super().__init__(auth, **options)
-        self.version = version if version.startswith("v") else f"v{version}"
+        self.api_version = api_version if api_version.startswith("v") else f"v{api_version}"
         self._app_secret = app_secret
         self._options = options
         self._other_versions: set[str] = set()
@@ -623,7 +623,7 @@ class Facebook(Client):
         if not request.url.startswith(("http://", "https://")) and not _VERSIONED.match(
             request.url
         ):
-            request = request.replace(url=f"{self.version}/{request.url.lstrip('/')}")
+            request = request.replace(url=f"{self.api_version}/{request.url.lstrip('/')}")
         request = super()._prepare(request)
         if request.url.endswith("/picture") and "redirect" not in request.params:
             # Without this the edge answers with a redirect to the image file.
@@ -740,14 +740,14 @@ class Facebook(Client):
     def _check_version(self, response: Response) -> None:
         answered = response.headers.get("facebook-api-version")
         asked = _VERSIONED.search(urlsplit(response.request.url).path)
-        if not answered or (asked and asked.group().strip("/") != self.version):
+        if not answered or (asked and asked.group().strip("/") != self.api_version):
             return
-        if answered != self.version and answered not in self._other_versions:
+        if answered != self.api_version and answered not in self._other_versions:
             self._other_versions.add(answered)
             log.warning(
-                "%s: asked for Graph API %s and was answered by %s; set version= to a current one",
+                "%s: asked for Graph API %s and was answered by %s; set api_version= to a current one",
                 self.name,
-                self.version,
+                self.api_version,
                 answered,
             )
 
@@ -917,4 +917,6 @@ class Facebook(Client):
         options = self._options.copy()
         # As it is now, which may not be what the constructor was given.
         options["page_size"] = self.page_size
-        return type(self)(str(token), version=self.version, app_secret=self._app_secret, **options)
+        return type(self)(
+            str(token), api_version=self.api_version, app_secret=self._app_secret, **options
+        )

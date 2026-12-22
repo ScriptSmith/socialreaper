@@ -419,7 +419,7 @@ class Threads(Client):
 
     :param access_token: A Threads user access token. A long-lived one lasts
         60 days; :meth:`refresh_token` extends it.
-    :param version: API version, which goes in the path after the host.
+    :param api_version: API version, which goes in the path after the host.
     :param options: See :class:`~socialreaper.ClientOptions`. ``base_url`` is
         the address without the version; Meta serves the same API at
         ``https://graph.threads.net``.
@@ -434,7 +434,7 @@ class Threads(Client):
         self,
         access_token: str,
         *,
-        version: str = "v1.0",
+        api_version: str = "v1.0",
         **options: Unpack[ClientOptions],
     ) -> None:
         if not access_token:
@@ -442,7 +442,7 @@ class Threads(Client):
         host = urlsplit(options.get("base_url") or self.base_url).netloc.lower()
         self._token = _TokenAuth(access_token, _HOSTS | {host})
         super().__init__(self._token, **options)
-        self.version = version.strip("/")
+        self.api_version = api_version.strip("/")
 
     # -- generic calls -------------------------------------------------------
 
@@ -484,8 +484,8 @@ class Threads(Client):
 
     def _prepare(self, request: Request) -> Request:
         versioned = request.url.startswith(("http://", "https://")) or _VERSIONED.match(request.url)
-        if self.version and not versioned:
-            request = request.replace(url=f"{self.version}/{request.url.lstrip('/')}")
+        if self.api_version and not versioned:
+            request = request.replace(url=f"{self.api_version}/{request.url.lstrip('/')}")
         return super()._prepare(request)
 
     def _page(self, response: Response) -> Page[Item]:

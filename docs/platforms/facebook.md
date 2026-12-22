@@ -85,7 +85,7 @@ how to trade it for a
 | Constructor argument | Environment variable |
 | --- | --- |
 | `access_token` | `SOCIALREAPER_FACEBOOK_ACCESS_TOKEN` |
-| `version` (optional, `"v27.0"`) | |
+| `api_version` (optional, `"v27.0"`) | |
 | `app_secret` (optional) | `SOCIALREAPER_FACEBOOK_APP_SECRET` |
 
 ```python
@@ -254,7 +254,7 @@ writes them, such as `"me/permissions"`.
 - Each release of socialreaper pins a Graph API version (`v27.0` here). Meta
   retires a version about two years after the next one appears and then
   answers with the oldest version still alive. The client logs a warning when
-  that happens; pass `version=` to choose another.
+  that happens; pass `api_version=` to choose another.
 - A Page the token may not read raises `ForbiddenError`, and a username or
   id that matches nothing raises `NotFoundError`. For other objects, such as
   posts and comments, the API words a missing object and a hidden one the
