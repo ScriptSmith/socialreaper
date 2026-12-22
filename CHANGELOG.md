@@ -401,6 +401,8 @@ is final. The old names are gone without aliases.
   the parameters that it adds in `credential_params()`.
 - Cassettes no longer keep the URL-encoded form of a credential or a password in a
   URL.
+- Hiding passwords in URLs no longer takes seconds for a long text with many dots
+  in an error or a log line.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that

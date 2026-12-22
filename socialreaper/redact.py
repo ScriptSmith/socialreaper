@@ -114,7 +114,8 @@ class Hidden(str):
         return hidden
 
 
-_USERINFO = re.compile(r"(?i)([\"']?)\b([a-z][a-z0-9+.-]*://)([^\s/?#]+@)")
+# It starts at the first character of a scheme only, so a long text takes no longer than its length.
+_USERINFO = re.compile(r"(?i)([\"']?)(?<![a-z0-9+.-])([a-z0-9+.-]+://)([^\s/?#]+@)")
 
 
 def without_userinfo(text: str) -> str:

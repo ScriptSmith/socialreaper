@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import pickle
+import time
 from typing import Any
 
 import pytest
@@ -13,7 +14,7 @@ import pytest
 from socialreaper import Client, Item, NotFoundError, Request, Response, cli
 from socialreaper.auth import Auth, QueryAuth
 from socialreaper.query import Page
-from socialreaper.redact import BY_NAME
+from socialreaper.redact import BY_NAME, Redactor
 from socialreaper.testing import MockTransport, Scrubber, instant, json_response
 from socialreaper.transport import HttpxTransport
 
@@ -309,6 +310,21 @@ def test_what_the_client_holds_is_not_in_a_checkpoint_if_the_caller_gave_it():
     client.requests.clear()
     client.paginate("x", params={"q": SECRET, "sort": "new"}).resume(saved).collect()
     assert {str(request.params["q"]) for request in client.requests} == {SECRET}
+
+
+@pytest.mark.parametrize("before", ["", "'https://", "https://api.test/x?token="])
+@pytest.mark.parametrize(
+    "unit",
+    ["a.", "a", "aB", "-", "@", "a:", "://", "a://", "a://b@", "'a://b", "'a://b@'c", "a=", "%2F"],
+)
+def test_a_long_text_takes_no_longer_than_its_length(unit, before):
+    redactor = Redactor(["app_key"], lambda: [SECRET])
+    text = before + unit * (200_000 // len(unit))
+    started = time.process_time()
+    redactor.links(text)
+    redactor.words([text])
+    # It takes some tenths of a second, or minutes if it grows with the square of the length.
+    assert time.process_time() - started < 5
 
 
 @pytest.mark.parametrize(
