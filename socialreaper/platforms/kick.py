@@ -270,10 +270,10 @@ class Kick(Client):
             and any(part in response.request.url for part in _USER_TOKEN_ONLY)
         ):
             # Kick says no more than "Unauthorized", but a new app token would not help.
-            return self._fail(
+            return self._failure(
                 response, ForbiddenError, message="this endpoint needs a user access token"
             )
-        return self._fail(response, message=message)
+        return self._failure(response, message=message)
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
@@ -316,7 +316,7 @@ class Kick(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
         return Skippable(Paged(Request("GET", path, params), parse))
@@ -339,10 +339,9 @@ class Kick(Client):
         if (slug is None) == (id is None):
             raise ConfigurationError("give a slug or an id")
         selector = {"slug": slug} if slug is not None else {"broadcaster_user_id": id}
-        query = Channels(self, self._one(CHANNELS, "channel", {**selector, **params}))
-        if id is not None:
-            query._known = Fixed([{"broadcaster_user_id": id}])
-        return query
+        node = self._one(CHANNELS, "channel", {**selector, **params})
+        known = None if id is None else Fixed([{"broadcaster_user_id": id}])
+        return Channels(self, node, known=known)
 
     def channels(self, slugs: Many = None, *, ids: Ids = None, **params: Any) -> Channels:
         """Several channels, by slug or by broadcaster user id. Unknown ones are left out.
@@ -368,9 +367,8 @@ class Kick(Client):
         :param id: The numeric user id.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        query = Users(self, self._one(USERS, "user", {"id": id, **params}))
-        query._known = Fixed([{"user_id": id}])
-        return query
+        node = self._one(USERS, "user", {"id": id, **params})
+        return Users(self, node, known=Fixed([{"user_id": id}]))
 
     def users(self, ids: Ids, /, **params: Any) -> Users:
         """Several users by id. Unknown ones are left out.
@@ -386,9 +384,8 @@ class Kick(Client):
             name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
-        query = Categories(self, self._one(CATEGORIES, "category", {"id": id, **params}))
-        query._known = Fixed([{"id": id}])
-        return query
+        node = self._one(CATEGORIES, "category", {"id": id, **params})
+        return Categories(self, node, known=Fixed([{"id": id}]))
 
     def categories(
         self,

@@ -509,13 +509,13 @@ class Tumblr(Client):
         data = _unwrap(response)
         blog = data.get("blog") if isinstance(data, dict) else None
         if not isinstance(blog, dict):
-            raise self._fail(response, NotFoundError, message="no such blog")
+            raise self._failure(response, NotFoundError, message="no such blog")
         return Page([blog])
 
     def _post_page(self, response: Response) -> Page[Item]:
         posts = self._page(response).items
         if not posts:
-            raise self._fail(response, NotFoundError, message="no such post")
+            raise self._failure(response, NotFoundError, message="no such post")
         return Page(posts[:1])
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
@@ -544,22 +544,26 @@ class Tumblr(Client):
             day = windows.get("perday")
             hour = windows.get("perhour")
             if day is not None and day[0] <= 0:
-                return self._fail(response, QuotaExceededError, message=message, retry_after=day[1])
+                return self._failure(
+                    response, QuotaExceededError, message=message, retry_after=day[1]
+                )
             if hour is not None and hour[0] <= 0:
-                return self._fail(response, RateLimitError, message=message, retry_after=hour[1])
+                return self._failure(response, RateLimitError, message=message, retry_after=hour[1])
             # Neither allowance is used up: a limit per address or per endpoint,
             # which has no headers. They are counted by the minute.
             wait = self._retry_after(response) or 60.0
-            return self._fail(response, RateLimitError, message=message, retry_after=wait)
+            return self._failure(response, RateLimitError, message=message, retry_after=wait)
         if response.status == 401 and (code == _LOGIN_REQUIRED or windows):
             # Tumblr only reports the allowances of a key it accepted, so this
             # key is fine and the route wants a logged-in user. A bad key gets
             # the same status and body without those headers.
             detail = detail or "this endpoint needs a user's OAuth token, not an API key"
-            return self._fail(response, ForbiddenError, message=f"{message}: {detail}", code=code)
+            return self._failure(
+                response, ForbiddenError, message=f"{message}: {detail}", code=code
+            )
         if detail:
             message = f"{message}: {detail}" if message else detail
-        return self._fail(response, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     # -- building blocks -----------------------------------------------------
 
@@ -585,9 +589,8 @@ class Tumblr(Client):
         identifier = _blog_name(name)
         options = {"fields[blogs]": ",".join(listify(fields)) or None, **params}
         request = Request("GET", f"blog/{_path(identifier)}/info", options)
-        query = Blogs(self, Skippable(Paged(request, self._blog_page)))
-        query._known = Fixed([{"name": identifier}])
-        return query
+        node = Skippable(Paged(request, self._blog_page))
+        return Blogs(self, node, known=Fixed([{"name": identifier}]))
 
     def post(
         self,
@@ -621,9 +624,8 @@ class Tumblr(Client):
         identifier = _blog_name(blog)
         options = {"id": id, **_post_options(npf, notes_info, reblog_info, filter), **params}
         request = Request("GET", f"blog/{_path(identifier)}/posts", options)
-        query = Posts(self, Skippable(Paged(request, self._post_page)))
-        query._known = Fixed([{"blog_name": identifier, "id_string": str(id)}])
-        return query
+        known = Fixed([{"blog_name": identifier, "id_string": str(id)}])
+        return Posts(self, Skippable(Paged(request, self._post_page)), known=known)
 
     def tagged(
         self,

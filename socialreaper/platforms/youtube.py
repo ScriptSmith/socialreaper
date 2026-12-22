@@ -637,7 +637,7 @@ class YouTube(Client):
             # The response says nothing about when; the documented reset is
             # midnight Pacific Time.
             wait = _until_reset(self._time())
-        return self._fail(response, kind, message=message, code=reason, retry_after=wait)
+        return self._failure(response, kind, message=message, code=reason, retry_after=wait)
 
     def _bucket(self, request: Request) -> str:
         endpoint = request.url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
@@ -673,7 +673,7 @@ class YouTube(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
         return Skippable(Paged(Request("GET", path, params), parse))
@@ -733,12 +733,9 @@ class YouTube(Client):
         else:
             selector = _channel_selector(channel or "")
         part = _parts(parts, CHANNEL_PARTS)
-        query = Channels(
-            self, self._one("channels", "channel", {"part": part, **selector, **params})
-        )
-        if "id" in selector:
-            query._known = Fixed([{"id": selector["id"]}])
-        return query
+        node = self._one("channels", "channel", {"part": part, **selector, **params})
+        known = Fixed([{"id": selector["id"]}]) if "id" in selector else None
+        return Channels(self, node, known=known)
 
     def video(self, video: str, /, *, parts: Many = None, **params: Any) -> Videos:
         """One video, by id or by URL.
@@ -755,9 +752,8 @@ class YouTube(Client):
         """
         found = _video_id(video)
         part = _parts(parts, VIDEO_PARTS)
-        query = Videos(self, self._one("videos", "video", {"part": part, "id": found, **params}))
-        query._known = Fixed([{"id": found}])
-        return query
+        node = self._one("videos", "video", {"part": part, "id": found, **params})
+        return Videos(self, node, known=Fixed([{"id": found}]))
 
     def videos(self, videos: Many, /, *, parts: Many = None, **params: Any) -> Videos:
         """Several videos, by id or by URL, 50 per request. Unknown ones are left out.
@@ -766,9 +762,8 @@ class YouTube(Client):
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
         ids = unique(_video_id(video) for video in listify(videos))
-        query = Videos(self, Lookup(Fixed(ids), self._videos(parts, params), BATCH))
-        query._known = Fixed([{"id": found} for found in ids])
-        return query
+        node = Lookup(Fixed(ids), self._videos(parts, params), BATCH)
+        return Videos(self, node, known=Fixed([{"id": found} for found in ids]))
 
     def popular(
         self,
@@ -813,11 +808,8 @@ class YouTube(Client):
         """
         found = _playlist_id(playlist)
         part = _parts(parts, PLAYLIST_PARTS)
-        query = Playlists(
-            self, self._one("playlists", "playlist", {"part": part, "id": found, **params})
-        )
-        query._known = Fixed([{"id": found}])
-        return query
+        node = self._one("playlists", "playlist", {"part": part, "id": found, **params})
+        return Playlists(self, node, known=Fixed([{"id": found}]))
 
     def comment_thread(
         self, thread: str, /, *, text_format: TextFormat | None = None, **params: Any
@@ -832,10 +824,8 @@ class YouTube(Client):
         :raises NotFoundError: When iterated, if there is no such thread.
         """
         options = compact({"part": THREAD_PARTS, "id": thread, "textFormat": text_format})
-        query = CommentThreads(
-            self, self._one("commentThreads", "comment thread", {**options, **params})
-        )
-        query._known = Fixed([{"id": thread}])
+        node = self._one("commentThreads", "comment thread", {**options, **params})
+        query = CommentThreads(self, node, known=Fixed([{"id": thread}]))
         query._text_format = params.get("textFormat", text_format)
         return query
 

@@ -152,6 +152,21 @@ def stopped_after_one(client: Toy) -> Any:
     return iterator.checkpoint
 
 
+def test_steps_after_a_query_with_known_items_skip_its_request(collect):
+    client, server, _ = toy()
+    node = Paged(Request.get("posts/p1"), lambda response: Page([response.json()]))
+    post = Posts(client, node, known=Fixed([{"id": "p1"}]))
+    assert ids(collect(post.comments(limit=1))) == ["p1c0"]
+    assert ids(collect(post.skip_errors().comments(limit=1).with_parent("of"))) == ["p1c0"]
+    assert server.paths == ["/posts/p1/comments"] * 2
+    # The query itself still gives what the API returns.
+    assert collect(post)[0]["title"] == "Post 1"
+    # What narrows the items cannot be applied to stand-ins for them.
+    server.paths.clear()
+    assert collect(post.where(lambda post: post["title"] == "another").comments()) == []
+    assert server.paths == ["/posts/p1"]
+
+
 def test_limit_keeps_the_query_type():
     client, _, _ = toy()
     assert isinstance(client.posts().limit(3), Posts)

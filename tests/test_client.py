@@ -221,7 +221,7 @@ def test_a_failure_that_the_platforms_error_hook_lets_through_is_still_an_error(
     class Tolerant(Toy):
         def _error(self, response):
             if response.status == 404:
-                return self._fail(response, message="no such list")
+                return self._failure(response, message="no such list")
             return None
 
         def _page(self, response):
@@ -851,7 +851,7 @@ def test_quota_errors_are_not_waited_out():
     class Metered(Toy):
         def _error(self, response):
             if response.status == 429:
-                return self._fail(response, QuotaExceededError, message="daily quota used up")
+                return self._failure(response, QuotaExceededError, message="daily quota used up")
             return super()._error(response)
 
     client = Metered(transport=MockTransport(ToyServer()))
@@ -2034,7 +2034,7 @@ def test_a_credential_is_hidden_from_an_error_that_a_platform_builds_itself(fetc
 def test_a_credential_is_hidden_from_an_error_found_while_reading_a_page(collect):
     class Reads(Toy):
         def _page(self, response):
-            raise self._fail(response, message=response.json()["problem"])
+            raise self._failure(response, message=response.json()["problem"])
 
     for answer in (
         json_response({"problem": "bad s3cret-token"}),

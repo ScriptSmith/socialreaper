@@ -268,15 +268,15 @@ class Pinterest(Client):
         if response.status == 429 or code == RATE_LIMITED:
             wait = self._reset_after(response)
             if wait is not None and wait > QUOTA_WAIT:
-                return self._fail(
+                return self._failure(
                     response, QuotaExceededError, message=message, code=code, retry_after=wait
                 )
-            return self._fail(
+            return self._failure(
                 response, RateLimitError, message=message, code=code, retry_after=wait
             )
         if response.status == 401 and code in NOT_ALLOWED:
-            return self._fail(response, ForbiddenError, message=message, code=code)
-        return self._fail(response, message=message, code=code)
+            return self._failure(response, ForbiddenError, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
@@ -335,9 +335,8 @@ class Pinterest(Client):
         :raises NotFoundError: When iterated, if there is no such board or it
             belongs to another account.
         """
-        query = Boards(self, self._one(f"boards/{segment(id)}", params))
-        query._known = Fixed([{"id": str(id)}])
-        return query
+        node = self._one(f"boards/{segment(id)}", params)
+        return Boards(self, node, known=Fixed([{"id": str(id)}]))
 
     def pins(
         self,

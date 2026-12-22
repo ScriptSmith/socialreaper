@@ -86,9 +86,9 @@ class GraphQL(Node[Item]):
         data = body.get("data") if isinstance(body, dict) else None
         if errors and data is None:
             message = "; ".join(str(error.get("message", "")) for error in errors)
-            raise client._fail(response, ResponseError, message=message or "GraphQL error")
+            raise client._failure(response, ResponseError, message=message or "GraphQL error")
         if not isinstance(data, dict):
-            raise client._fail(response, ResponseError, message="GraphQL response has no data")
+            raise client._failure(response, ResponseError, message="GraphQL response has no data")
         if self.path is None:
             return Page([data])
         connection: Any = data
@@ -98,7 +98,7 @@ class GraphQL(Node[Item]):
                 # The errors say why it is missing, and the rest of the list is
                 # still there: ending here would pass for the end of it.
                 message = "; ".join(str(error.get("message", "")) for error in errors)
-                raise client._fail(response, ResponseError, message=message or "GraphQL error")
+                raise client._failure(response, ResponseError, message=message or "GraphQL error")
             if connection is None:
                 # A null on the way means the object does not exist or is hidden.
                 return Page([])
@@ -135,7 +135,7 @@ class GraphQL(Node[Item]):
             )
             return Page(nodes, problem=problem)
         if not info["endCursor"]:
-            problem = client._fail(
+            problem = client._failure(
                 response,
                 SchemaError,
                 message=f"the connection at {self.path!r} has another page but no endCursor",
@@ -143,7 +143,7 @@ class GraphQL(Node[Item]):
             return Page(nodes, problem=problem)
         following = self._request(str(info["endCursor"]))
         if following == response.request:
-            problem = client._fail(
+            problem = client._failure(
                 response,
                 SchemaError,
                 message=(

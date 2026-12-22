@@ -720,25 +720,25 @@ class Bluesky(Client):
             wait = self._retry_after(response)
             if wait is None:
                 wait = self._until(response.headers.get("ratelimit-reset"))
-            return self._fail(
+            return self._failure(
                 response, RateLimitError, message=message, code=code, retry_after=wait
             )
         if name in ("ExpiredToken", "InvalidToken"):
-            error = self._fail(response, AuthenticationError, message=message, code=code)
+            error = self._failure(response, AuthenticationError, message=message, code=code)
             return self._expired(response, error)
         if name in _ACCOUNT_OFF and status == 401:
             # The session's own account: no other parent would fare any better.
-            return self._fail(response, AuthenticationError, message=message or name, code=code)
+            return self._failure(response, AuthenticationError, message=message or name, code=code)
         if name in _MISSING_NAMES or (status == 400 and _MISSING_TEXT.search(message)):
-            return self._fail(response, NotFoundError, message=message or name, code=code)
+            return self._failure(response, NotFoundError, message=message or name, code=code)
         if name in ("BlockedActor", "BlockedByActor"):
-            return self._fail(response, ForbiddenError, message=message or name, code=code)
+            return self._failure(response, ForbiddenError, message=message or name, code=code)
         if status == 501:
             # An unknown method. Not a server failure worth retrying.
-            return self._fail(response, BadRequestError, message=message or name, code=code)
+            return self._failure(response, BadRequestError, message=message or name, code=code)
         if status in (401, 403) and not response.credentials_sent:
             return self._refused(response, message, code)
-        return self._expired(response, self._fail(response, message=message or name, code=code))
+        return self._expired(response, self._failure(response, message=message or name, code=code))
 
     def _expired(self, response: Response, error: ApiError) -> ApiError:
         """``error``, after forgetting the access token if it was the one turned down.
@@ -766,7 +766,7 @@ class Bluesky(Client):
                 )
             else:
                 text = f"{method} needs credentials: pass identifier and app_password"
-            return self._fail(response, AuthenticationError, message=text, code=code)
+            return self._failure(response, AuthenticationError, message=text, code=code)
         if not request.url.startswith(("http://", "https://")):
             # The client retries after an authentication error, and from now
             # on this method goes through the session. That retry is the
@@ -779,7 +779,7 @@ class Bluesky(Client):
                 self._session.expire()
             self._session_only.add(method)
         text = message or f"{method} was refused without a session"
-        return self._fail(response, AuthenticationError, message=text, code=code)
+        return self._failure(response, AuthenticationError, message=text, code=code)
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
@@ -851,9 +851,8 @@ class Bluesky(Client):
         """
         who = _actor(actor)
         request = Request("GET", "app.bsky.actor.getProfile", {"actor": who, **params})
-        query = Profiles(self, Skippable(Paged(request, self._object())))
-        query._known = Fixed([{"did": who}])
-        return query
+        node = Skippable(Paged(request, self._object()))
+        return Profiles(self, node, known=Fixed([{"did": who}]))
 
     def profiles(self, actors: Many, /, **params: Any) -> Profiles:
         """Several accounts, by handle, DID or profile URL. Unknown ones are left out.
@@ -889,16 +888,14 @@ class Bluesky(Client):
         def parse(response: Response) -> Page[Item]:
             found = response.json().get("posts") or []
             if not found:
-                raise self._fail(response, NotFoundError, message="no such post")
+                raise self._failure(response, NotFoundError, message="no such post")
             return Page(found[:1])
 
         def child(item: Item) -> Node[Item]:
             request = Request("GET", "app.bsky.feed.getPosts", {"uris": [item["uri"]], **params})
             return Paged(request, parse)
 
-        query = Posts(self, Nested(located, child))
-        query._known = located
-        return query
+        return Posts(self, Nested(located, child), known=located)
 
     def posts(self, posts: Many, /, **params: Any) -> Posts:
         """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out.
@@ -1006,9 +1003,7 @@ class Bluesky(Client):
             )
             return Paged(request, self._object())
 
-        query = Feeds(self, Nested(located, child))
-        query._known = located
-        return query
+        return Feeds(self, Nested(located, child), known=located)
 
     # Defined last: inside the class, a method called ``list`` hides the built-in.
     def list(self, list: str, /, **params: Any) -> Lists:
@@ -1030,6 +1025,4 @@ class Bluesky(Client):
             )
             return Paged(request, self._object("list"))
 
-        query = Lists(self, Nested(located, child))
-        query._known = located
-        return query
+        return Lists(self, Nested(located, child), known=located)

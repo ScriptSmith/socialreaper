@@ -150,7 +150,7 @@ class Session(CookieAuth):
             home = yield from client._follow(Request.get(f"{SITE}/"), ensure=False)
             found = re.search(r'src="([^"]+)"', home.text)
             if not home.ok or found is None:
-                raise client._fail(home, SchemaError, message="the home page has no script")
+                raise client._failure(home, SchemaError, message="the home page has no script")
             self.script = found[1]
         script = yield from client._follow(Request.get(self.script), credentials=False)
         self.operations = {
@@ -200,9 +200,9 @@ class SessionToy(Client):
 
     def _error(self, response: Response) -> ApiError | None:
         if response.status == 404 and "graphql/" in response.request.url:
-            return self._fail(response, StaleOperation, message="the operation id has changed")
+            return self._failure(response, StaleOperation, message="the operation id has changed")
         if response.status == 403 and response.json_or_none() is None:
-            return self._fail(response, BlockedError, message="the service asked for a check")
+            return self._failure(response, BlockedError, message="the service asked for a check")
         return super()._error(response)
 
     def _recover(self, error: ApiError) -> bool:

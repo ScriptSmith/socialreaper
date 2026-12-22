@@ -431,7 +431,7 @@ class X(Client):
             kind = _kind(errors[0].get("type"))
             message = str(errors[0].get("detail") or errors[0].get("title") or "")
             cls = ForbiddenError if kind in _HIDDEN else NotFoundError
-            return self._fail(response, cls, message=message, code=kind)
+            return self._failure(response, cls, message=message, code=kind)
 
         kind = _kind(problem.get("type"))
         message = str(problem.get("detail") or problem.get("title") or "")
@@ -440,9 +440,9 @@ class X(Client):
             message = f"{message.rstrip('.')}: {reasons}" if message else reasons
         message = message or response._preview()
         if response.status == 402 or kind in _QUOTA:
-            return self._fail(response, QuotaExceededError, message=message, code=kind)
+            return self._failure(response, QuotaExceededError, message=message, code=kind)
         if response.status == 429:
-            return self._fail(
+            return self._failure(
                 response,
                 RateLimitError,
                 message=message,
@@ -450,7 +450,7 @@ class X(Client):
                 retry_after=self._wait(response, problem),
             )
         code = kind or next((e["code"] for e in errors if e.get("code")), None)
-        return self._fail(response, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _wait(self, response: Response, problem: Mapping[str, Any]) -> float | None:
         """Seconds until a throttled request may be sent again, if X said.
@@ -543,7 +543,7 @@ class X(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
         return Skippable(Paged(Request("GET", path, options), parse))
@@ -579,10 +579,8 @@ class X(Client):
         else:
             path = f"users/{segment(id)}"
         options = _options(_user_options(fields, expansions), params)
-        query = Users(self, self._one(path, "user", options))
-        if id is not None:
-            query._known = Fixed([{"id": str(id)}])
-        return query
+        known = None if id is None else Fixed([{"id": str(id)}])
+        return Users(self, self._one(path, "user", options), known=known)
 
     def users(
         self,

@@ -759,26 +759,26 @@ class GitHub(Client):
             spent = response.headers.get("x-ratelimit-remaining") == "0"
             if spent and not secondary and response.headers.get("x-ratelimit-limit") == "0":
                 if sent:
-                    return self._fail(
+                    return self._failure(
                         response,
                         AuthenticationError,
                         message=f"{message or 'Forbidden'} (the rate limit is zero: "
                         "GitHub allows the token given none of these requests)",
                     )
-                return self._fail(
+                return self._failure(
                     response,
                     AuthenticationError,
                     message="this request needs a token: "
                     + (kept or "set SOCIALREAPER_GITHUB_TOKEN or give the client a token"),
                 )
             if secondary or spent or status == 429:
-                return self._fail(
+                return self._failure(
                     response,
                     RateLimitError,
                     message=message,
                     retry_after=self._secondary_wait(response),
                 )
-            return self._fail(response, ForbiddenError, message=message, code=code)
+            return self._failure(response, ForbiddenError, message=message, code=code)
         if status == 401 and not sent:
             message = f"{message or 'Requires authentication'} ({kept or 'no token was given'})"
         if status == 404 and urlsplit(response.request.url).path.endswith("/stargazers"):
@@ -787,8 +787,8 @@ class GitHub(Client):
                 "the repository's admins and collaborators)"
             )
         if status == 451:
-            return self._fail(response, ForbiddenError, message=message, code=code)
-        return self._fail(response, message=message, code=code)
+            return self._failure(response, ForbiddenError, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _graphql_error(self, response: Response) -> ApiError | None:
         """GraphQL reports failures in the body of a 200 response."""
@@ -803,7 +803,7 @@ class GitHub(Client):
         kinds = types + [str(error["code"]) for error in errors if error.get("code")]
         limited = next((kind for kind in kinds if kind in _RATE_LIMITED), None)
         if limited or _SECONDARY.search(message):
-            return self._fail(
+            return self._failure(
                 response,
                 RateLimitError,
                 message=message,
@@ -811,19 +811,19 @@ class GitHub(Client):
                 retry_after=self._secondary_wait(response),
             )
         if "NOT_FOUND" in types:
-            return self._fail(response, NotFoundError, message=message, code="NOT_FOUND")
+            return self._failure(response, NotFoundError, message=message, code="NOT_FOUND")
         for kind in ("FORBIDDEN", "INSUFFICIENT_SCOPES"):
             if kind in types:
-                return self._fail(response, ForbiddenError, message=message, code=kind)
+                return self._failure(response, ForbiddenError, message=message, code=kind)
         body = response.json_or_none()
         if not isinstance(body, dict) or body.get("data") is not None:
             return None
         if "data" in body and not types:
             # By the GraphQL specification a null "data" means the query failed
             # while running, as one that times out does, and no type says why.
-            return self._fail(response, ServerError, message=message)
+            return self._failure(response, ServerError, message=message)
         # Without "data" the query was turned down before it ran.
-        return self._fail(
+        return self._failure(
             response, BadRequestError, message=message, code=types[0] if types else None
         )
 
@@ -863,9 +863,8 @@ class GitHub(Client):
         :param login: The account's login name, as in ``github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        query = Users(self, self._one(f"users/{segment(login)}", params))
-        query._known = Fixed([{"login": login}])
-        return query
+        node = self._one(f"users/{segment(login)}", params)
+        return Users(self, node, known=Fixed([{"login": login}]))
 
     def org(self, login: str, /, **params: Any) -> Orgs:
         """One organisation by login name.
@@ -874,9 +873,8 @@ class GitHub(Client):
             ``github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such organisation.
         """
-        query = Orgs(self, self._one(f"orgs/{segment(login)}", params))
-        query._known = Fixed([{"login": login}])
-        return query
+        node = self._one(f"orgs/{segment(login)}", params)
+        return Orgs(self, node, known=Fixed([{"login": login}]))
 
     def repo(self, full_name: str, /, **params: Any) -> Repos:
         """One repository by its full name.
@@ -889,9 +887,8 @@ class GitHub(Client):
         if not owner or not name or "/" in name:
             raise ConfigurationError(f"{full_name!r} is not a repository name like 'owner/name'")
         full_name = f"{owner}/{name}"
-        query = Repos(self, self._one(f"repos/{segments(full_name)}", params))
-        query._known = Fixed([{"full_name": full_name}])
-        return query
+        node = self._one(f"repos/{segments(full_name)}", params)
+        return Repos(self, node, known=Fixed([{"full_name": full_name}]))
 
     def events(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
         """Recent public activity across GitHub, newest first.

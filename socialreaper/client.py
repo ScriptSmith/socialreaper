@@ -501,7 +501,7 @@ class Client:
         if response.ok:
             return None
         code, message = self._error_details(response)
-        return self._fail(response, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _error_details(self, response: Response) -> tuple[str | int | None, str]:
         """Pull the API's error code and message out of a failed response."""
@@ -633,7 +633,7 @@ class Client:
             size = min(size, limit)
         return max(minimum, size)
 
-    def _fail(
+    def _failure(
         self,
         response: Response,
         cls: type[ApiError] | None = None,
@@ -988,12 +988,12 @@ class Client:
                 raise NetworkError(str(exc), platform=self.name or None, request=request) from exc
             response = Response(response.status, response.headers, response.content, request)
             if not response.ok:
-                raise self._fail(response, message="could not download the OpenAPI description")
+                raise self._failure(response, message="could not download the OpenAPI description")
             try:
                 spec = OpenAPI.parse(response.content)
             except ConfigurationError as exc:
                 message = f"could not read the OpenAPI description: {exc}"
-                raise self._fail(response, ResponseError, message=message) from exc
+                raise self._failure(response, ResponseError, message=message) from exc
             openapi.write_cache(url, spec)
         self._spec = spec
         return spec

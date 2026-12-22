@@ -464,7 +464,7 @@ class Mastodon(Client):
         if response.status == 429:
             # No Retry-After: the window ends at X-RateLimit-Reset.
             wait = self._reset_after(response)
-            return self._fail(
+            return self._failure(
                 response,
                 RateLimitError,
                 message=message,
@@ -473,8 +473,8 @@ class Mastodon(Client):
         if response.status == 422 and "authenticated user" in message.lower():
             # How the API says "sign in first", for example on a public
             # timeline that the instance has closed to visitors.
-            return self._fail(response, AuthenticationError, message=message)
-        return self._fail(response, message=message, code=code)
+            return self._failure(response, AuthenticationError, message=message)
+        return self._failure(response, message=message, code=code)
 
     # -- building blocks -----------------------------------------------------
 
@@ -545,7 +545,7 @@ class Mastodon(Client):
         def parse(response: Response) -> Page[Item]:
             found: list[Item] = list(response.json().get("statuses") or [])
             if not found:
-                raise self._fail(response, NotFoundError, message="no status at that address")
+                raise self._failure(response, NotFoundError, message="no status at that address")
             return Page(found[:1])
 
         request = Request(
@@ -597,9 +597,8 @@ class Mastodon(Client):
         if (account is None) == (id is None):
             raise ConfigurationError("give an account name or an id")
         if id is not None:
-            query = Accounts(self, self._one(f"api/v1/accounts/{segment(id)}", params))
-            query._known = Fixed([{"id": str(id)}])
-            return query
+            node = self._one(f"api/v1/accounts/{segment(id)}", params)
+            return Accounts(self, node, known=Fixed([{"id": str(id)}]))
         acct = self._acct(str(account))
         return Accounts(self, self._one("api/v1/accounts/lookup", {"acct": acct, **params}))
 

@@ -472,7 +472,7 @@ class Twitch(Client):
             wait = None
             if response.headers.get("ratelimit-remaining") == "0":
                 wait = self._until(response.headers.get("ratelimit-reset"))
-            return self._fail(
+            return self._failure(
                 response,
                 RateLimitError,
                 message=message,
@@ -480,8 +480,8 @@ class Twitch(Client):
             )
         if response.status == 401 and message.lower().startswith("missing scope"):
             # A token that is valid but not allowed; a new app token would not help.
-            return self._fail(response, ForbiddenError, message=message)
-        return self._fail(response, message=message)
+            return self._failure(response, ForbiddenError, message=message)
+        return self._failure(response, message=message)
 
     # -- building blocks -----------------------------------------------------
 
@@ -521,7 +521,7 @@ class Twitch(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
         return Skippable(Paged(Request("GET", path, params), parse))
@@ -541,10 +541,8 @@ class Twitch(Client):
         if (login is None) == (id is None):
             raise ConfigurationError("give a login or an id")
         selector = {"login": login} if login is not None else {"id": id}
-        query = Users(self, self._one("users", "user", {**selector, **params}))
-        if id is not None:
-            query._known = Fixed([{"id": str(id)}])
-        return query
+        known = None if id is None else Fixed([{"id": str(id)}])
+        return Users(self, self._one("users", "user", {**selector, **params}), known=known)
 
     def users(self, logins: Many = None, *, ids: Many = None, **params: Any) -> Users:
         """Several users, by login name or by id. Unknown ones are left out.
@@ -576,10 +574,8 @@ class Twitch(Client):
         selector = compact({"name": name, "id": id, "igdb_id": igdb_id})
         if len(selector) != 1:
             raise ConfigurationError("give exactly one of name, id and igdb_id")
-        query = Games(self, self._one("games", "game", {**selector, **params}))
-        if id is not None:
-            query._known = Fixed([{"id": str(id)}])
-        return query
+        known = None if id is None else Fixed([{"id": str(id)}])
+        return Games(self, self._one("games", "game", {**selector, **params}), known=known)
 
     def games(self, names: Many = None, *, ids: Many = None, **params: Any) -> Games:
         """Several games, by exact name or by id. Unknown ones are left out.

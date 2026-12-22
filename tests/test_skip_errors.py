@@ -123,8 +123,7 @@ def test_steps_that_look_up_several_ids_are_covered_from_before_too(collect):
 
 def test_a_known_id_still_saves_the_lookup(collect):
     client, server = blog()
-    post = client.post("p1")
-    post._known = Fixed([{"id": "p1"}])
+    post = Posts(client, client.post("p1")._node, known=Fixed([{"id": "p1"}]))
     for query in (post.comments(), post.skip_errors().comments(), post.raise_errors().comments()):
         server.paths.clear()
         assert len(collect(query)) == 3

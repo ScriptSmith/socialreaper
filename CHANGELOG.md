@@ -401,6 +401,12 @@ is final. The old names are gone without aliases.
 
 ### For platforms of your own
 
+- `Client._fail` is now `Client._failure`. It makes an error and returns it, so
+  `self._fail(response, NotFoundError)` without `raise` did nothing, though it
+  read as if it raised.
+- The items that a query's steps can use without looking them up are an argument
+  of the query class, `Users(self, node, known=Fixed([{"id": id}]))`, where they
+  were assigned to `query._known`.
 - Only `Limited` takes a limit. `Paged(request, parse, limit)` and
   `Custom(run, limit)` are now `Limited(Paged(request, parse), limit)` and
   `Limited(Custom(run), limit)`.

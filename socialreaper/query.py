@@ -1599,20 +1599,25 @@ class Query(Generic[T]):
     that, and each iteration starts again from the beginning. Platform
     clients return subclasses whose methods follow edges to related items,
     so steps chain: ``client.channel(...).videos(limit=10).comments()``.
+
+    :param client: The client that sends the requests.
+    :param node: The step that gives the items.
+    :param known: Stand-ins for the items, for the steps that follow, which
+        then do without the request that ``node`` would send. For when the
+        caller has given what :meth:`_key` reads, such as
+        ``Fixed([{"id": id}])`` for a user asked for by id.
     """
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         check_extra_keywords(cls)
 
-    def __init__(self, client: Client, node: Node[T]) -> None:
+    def __init__(self, client: Client, node: Node[T], *, known: Node[Any] | None = None) -> None:
         self._client = client
         self._node = _keyed(node, self._key)
         self._start: State | None = None
         self._progress: _Progress | None = None
-        # A stand-in for ``_node`` when only the keys of its items are needed
-        # and they are already known, so that edges skip the lookup request.
-        self._known: Node[T] | None = None
+        self._known = known
         # What skip_errors() was given, for the steps that follow.
         self._skip: tuple[SkipRule, ...] = ()
         # Whether with_parent() was called, so that no step may follow.

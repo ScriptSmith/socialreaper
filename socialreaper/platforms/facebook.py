@@ -788,7 +788,7 @@ class Facebook(Client):
         code = error.get("code")
         cls = self._error_class(code, error.get("error_subcode"), message)
         wait = (self._hold(response) or PAUSE) if cls is RateLimitError else None
-        return self._fail(response, cls, message=message, code=code, retry_after=wait)
+        return self._failure(response, cls, message=message, code=code, retry_after=wait)
 
     @staticmethod
     def _error_class(code: Any, subcode: Any, message: str) -> type[ApiError] | None:
@@ -845,9 +845,7 @@ class Facebook(Client):
         if "://" in id:
             raise ConfigurationError("give an id or a username, not a URL")
         request = Request("GET", segment(id), {"fields": _fields(fields), **params})
-        query = cls(self, Skippable(Paged(request, self._page)))
-        query._known = Fixed([{"id": id}])
-        return query
+        return cls(self, Skippable(Paged(request, self._page)), known=Fixed([{"id": id}]))
 
     # -- starting points -----------------------------------------------------
 
@@ -998,7 +996,7 @@ class Facebook(Client):
     def _page_client(self, response: Response) -> Facebook:
         token = response.json().get("access_token")
         if not token:
-            raise self._fail(
+            raise self._failure(
                 response,
                 ForbiddenError,
                 message="the API returned no token for this Page; "

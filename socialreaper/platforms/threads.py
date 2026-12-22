@@ -566,7 +566,7 @@ class Threads(Client):
             cls = QuotaExceededError if exhausted else RateLimitError
         elif number in _TEMPORARY_CODES or error.get("is_transient") is True:
             cls = ServerError
-        return self._fail(response, cls, message=message, code=code, retry_after=retry_after)
+        return self._failure(response, cls, message=message, code=code, retry_after=retry_after)
 
     # -- building blocks -----------------------------------------------------
 
@@ -595,9 +595,7 @@ class Threads(Client):
         :param fields: Fields to ask for instead of :data:`USER_FIELDS`.
         """
         request = Request("GET", "me", {"fields": _fields(fields, USER_FIELDS), **params})
-        query = Users(self, Skippable(Paged(request, self._page)))
-        query._known = Fixed([{"id": "me"}])
-        return query
+        return Users(self, Skippable(Paged(request, self._page)), known=Fixed([{"id": "me"}]))
 
     def post(self, id: str | int, /, *, fields: Fields = None, **params: Any) -> Posts:
         """One post or reply by id.
@@ -621,9 +619,7 @@ class Threads(Client):
         request = Request(
             "GET", media_id, {"fields": _fields(fields, POST_OR_REPLY_FIELDS), **params}
         )
-        query = Posts(self, Skippable(Paged(request, self._page)))
-        query._known = Fixed([{"id": media_id}])
-        return query
+        return Posts(self, Skippable(Paged(request, self._page)), known=Fixed([{"id": media_id}]))
 
     def search(
         self,
@@ -689,13 +685,11 @@ class Threads(Client):
         def parse(response: Response) -> Page[Item]:
             body = response.json()
             if not isinstance(body, dict) or not body:
-                raise self._fail(response, NotFoundError, message="no such profile")
+                raise self._failure(response, NotFoundError, message="no such profile")
             return Page([body])
 
         request = Request("GET", "profile_lookup", {"username": name, **params})
-        profiles = Profiles(self, Skippable(Paged(request, parse)))
-        profiles._known = Fixed([{"username": name}])
-        return profiles
+        return Profiles(self, Skippable(Paged(request, parse)), known=Fixed([{"username": name}]))
 
     def oembed(
         self,
@@ -745,7 +739,7 @@ class Threads(Client):
         body = response.json()
         token = body.get("access_token") if isinstance(body, dict) else None
         if not token:
-            raise self._fail(
+            raise self._failure(
                 response, ResponseError, message="the refresh answer has no access_token"
             )
         self._token.renew(str(token))

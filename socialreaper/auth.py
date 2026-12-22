@@ -508,7 +508,7 @@ class ClientCredentialsAuth(Auth):
                 cls = RateLimitError
             elif response.status == 408 or response.status >= 500:
                 cls = ServerError
-            raise client._fail(
+            raise client._failure(
                 bare, cls, message=f"could not get an access token{': ' + detail if detail else ''}"
             )
         token = str(token)

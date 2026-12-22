@@ -564,12 +564,12 @@ class StackExchange(Client):
                 spent = self.quota_remaining is not None and self.quota_remaining <= 0
             if spent:
                 cls = QuotaExceededError
-            return self._fail(response, cls, message=message, code=code, retry_after=wait)
+            return self._failure(response, cls, message=message, code=code, retry_after=wait)
         if cls is BadRequestError and "`key`" in message:
             cls = AuthenticationError
         elif cls is BadRequestError and message.startswith("No site found"):
             cls = NotFoundError
-        return self._fail(response, cls, message=message, code=code)
+        return self._failure(response, cls, message=message, code=code)
 
     # -- building blocks -----------------------------------------------------
 
@@ -616,7 +616,7 @@ class StackExchange(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
         return Skippable(Paged(Request("GET", path, {"site": site, **params}), parse))
@@ -625,10 +625,8 @@ class StackExchange(Client):
         self, cls: type[S], node: Node[Item], site: str, key: str = "", ids: Sequence[Any] = ()
     ) -> S:
         """A query of ``cls`` on ``site``. With ``key`` and ``ids``, its edges skip the lookup."""
-        query = cls(self, node)
+        query = cls(self, node, known=Fixed([{key: value} for value in ids]) if key else None)
         query._site = site
-        if key:
-            query._known = Fixed([{key: value} for value in ids])
         return query
 
     def _by_ids(

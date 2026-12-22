@@ -96,9 +96,10 @@ Override on the client:
 | `_operation_request(...)`, `_source()` | For OpenAPI calls, and telling resumable queries apart. |
 
 Call from your code: `_exchange(request)` (send one request through the whole
-pipeline), `_follow(request, ...)` (from an auth, see below), `_fail(...)`
+pipeline), `_follow(request, ...)` (from an auth, see below), `_failure(...)`
 (build the error for a response), `_page_size(...)`, `_until(...)`,
-`_limiter.space(...)`, and on queries `_each(...)`, `_key(item)` and `_known`.
+`_limiter.space(...)`, and on queries `_each(...)`, `_key(item)` and the
+argument `known=`.
 Everything in {mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`,
 the effects in {mod}`socialreaper.http` and {mod}`socialreaper.testing` are part
 of it too.
@@ -110,9 +111,9 @@ client raises the error that `Client._error` makes of it: a `ServerError` for a
 request for an empty page. An API that answers 404 for a list with nothing in
 it needs an {class}`~socialreaper.query.Ending` around the step.
 
-An API can repeat a credential in the text of an error. `_fail` hides it, and so
+An API can repeat a credential in the text of an error. `_failure` hides it, and so
 does the client for any error that `_error` returns or an auth's `acquire`
-raises. Use `_fail` for an error that `_page` or a step of your own raises, or
+raises. Use `_failure` for an error that `_page` or a step of your own raises, or
 that a `Page` holds as its `problem`, if its message has text from the response.
 
 `_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials` and
@@ -197,7 +198,7 @@ class StaleOperation(FatalApiError):
 class Forum(Client):
     def _error(self, response):
         if response.status == 404 and response.request.url.startswith("graphql/"):
-            return self._fail(response, StaleOperation, message="the operation id changed")
+            return self._failure(response, StaleOperation, message="the operation id changed")
         return super()._error(response)
 
     def _recover(self, error):

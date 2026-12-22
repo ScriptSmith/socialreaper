@@ -427,13 +427,13 @@ class HackerNews(Client):
         if response.status == 401:
             # The official API's answer to a path outside the published ones.
             # There are no credentials that could change it.
-            return self._fail(response, NotFoundError, message=message)
+            return self._failure(response, NotFoundError, message=message)
         if response.status == 429:
             wait = self._retry_after(response)
             if wait is None and self._bucket(response.request) == self._search_host:
                 wait = SEARCH_BACKOFF
-            return self._fail(response, RateLimitError, message=message, retry_after=wait)
-        return self._fail(response, message=message)
+            return self._failure(response, RateLimitError, message=message, retry_after=wait)
+        return self._failure(response, message=message)
 
     # -- building blocks -----------------------------------------------------
 
@@ -447,7 +447,7 @@ class HackerNews(Client):
         def parse(response: Response) -> Page[Item]:
             body = response.json()
             if body is None:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page([body])
 
         return Skippable(Paged(Request("GET", path, params), parse))
