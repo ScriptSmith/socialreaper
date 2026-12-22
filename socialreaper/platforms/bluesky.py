@@ -609,7 +609,9 @@ class Bluesky(Client):
         JSON text, to carry on with instead of logging in again.
     :param service: Where the account logs in. Accounts that Bluesky does not
         host give their own server here.
-    :param options: See :class:`~socialreaper.ClientOptions`.
+    :param options: See :class:`~socialreaper.ClientOptions`. ``base_url``
+        replaces the address of the public API. Post search always goes to
+        https://api.bsky.app, and what needs a session goes to ``service``.
     """
 
     name: ClassVar[str] = "bluesky"

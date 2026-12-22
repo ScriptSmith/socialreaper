@@ -182,6 +182,11 @@ without a session is sent again through the session when there are
 credentials, and goes that way from then on. A full URL is sent to the host it
 names, with the session's token only if that host is the account's service.
 
+`Bluesky(base_url=...)`, for a proxy or a mock server, replaces the address of
+the public API, `https://public.api.bsky.app/xrpc`. Post search always goes to
+`https://api.bsky.app/xrpc`, because the public API refuses it, and what needs a
+session goes to `service`.
+
 ## Limits
 
 - **Search without credentials stops after one page.** Bluesky answers the
