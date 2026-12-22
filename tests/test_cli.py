@@ -13,6 +13,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
@@ -1909,6 +1910,134 @@ def test_a_closed_pipe_leaves_no_traceback(tmp_path):
     assert process.wait(timeout=60) == 141
     assert [item["id"] for item in first] == ["p0", "p1"]
     assert errors == ""
+
+
+SIGNAL_SCRIPT = """
+import signal
+import sys
+import time
+
+from socialreaper import cli
+from tests.test_cli import CliToy
+
+
+def many(client):
+    server = client.server
+    server.posts = [{"id": f"p{n}"} for n in range(4000)]
+    server.page_size = 1000
+
+    def handle(request):
+        if len(server.paths) == 3:
+            print("collected", flush=True)
+            time.sleep(60)
+        return server(request)
+
+    client._transport._handler = handle
+
+
+finish = cli.CsvWriter._finish
+
+
+def finish_when_told(self, spool):
+    sys.stdin.readline()
+    finish(self, spool)
+
+
+# A shell starts background jobs with Ctrl-C ignored, and the tests may be in one.
+signal.signal(signal.SIGINT, signal.default_int_handler)
+CliToy.on_create = many
+cli.CsvWriter._finish = finish_when_told
+raise SystemExit(cli.main(sys.argv[1:], platforms={"toy": CliToy}))
+"""
+
+
+@pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
+def test_a_second_signal_does_not_stop_the_output_from_being_written(tmp_path, number):
+    argv = ["toy", "posts", "-o", "p.csv", "--checkpoint", "state.json"]
+    process = subprocess.Popen(  # noqa: S603 - runs this interpreter
+        [sys.executable, "-c", SIGNAL_SCRIPT, *argv],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(ROOT)},
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert process.stdout is not None
+    assert process.stdout.readline() == "collected\n"
+    process.send_signal(number)
+    time.sleep(0.1)
+    process.send_signal(number)
+    # The file is written only now, so the second signal cannot come too late.
+    _, err = process.communicate("go\n", timeout=60)
+    assert (process.returncode, err) == (
+        130,
+        "writing 3,000 rows to p.csv\n"
+        "interrupted\n"
+        "progress saved to state.json; run the same command to continue\n"
+        "wrote 3,000 items to p.csv\n",
+    )
+    assert saved_ids(tmp_path / "p.csv") == [f"p{n}" for n in range(3000)]
+    assert json.loads((tmp_path / "state.json").read_text())["items"] == 3000
+
+
+def test_a_signal_during_the_last_write_of_a_finished_run_is_ignored(tmp_path, monkeypatch):
+    before = [signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)]
+    finish = cli.CsvWriter._finish
+
+    def stopped(self: Any, spool: Any) -> None:
+        for number in (signal.SIGINT, signal.SIGTERM):
+            os.kill(os.getpid(), number)
+        finish(self, spool)
+
+    monkeypatch.setattr(cli.CsvWriter, "_finish", stopped)
+    status, _, err = run("toy", "posts", "-o", "p.csv", "--checkpoint", "state.json")
+    assert (status, err) == (0, "wrote 5 items to p.csv\n")
+    assert saved_ids(tmp_path / "p.csv") == ["p0", "p1", "p2", "p3", "p4"]
+    assert json.loads((tmp_path / "state.json").read_text())["checkpoint"] == {"done": True}
+    assert [signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)] == before
+
+
+def test_only_the_usual_signal_handlers_are_replaced(monkeypatch):
+    during: list[Any] = []
+
+    def note(client: CliToy) -> None:
+        during.append([signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)])
+
+    monkeypatch.setattr(CliToy, "on_create", note)
+    # As a shell sets for a job in the background.
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        assert run("toy", "posts")[0] == 0
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    [(interrupt, terminate)] = during
+    assert interrupt is signal.SIG_IGN
+    assert terminate not in (signal.SIG_DFL, signal.SIG_IGN)
+    # Another thread can set no handlers, and runs without them.
+    thread = threading.Thread(target=run, args=("toy", "posts", "-o", "p.csv"))
+    thread.start()
+    thread.join(timeout=60)
+    assert len(saved_ids(Path("p.csv"))) == 5
+    assert during[1][1] is signal.getsignal(signal.SIGTERM)
+
+
+def test_a_large_csv_is_announced_before_it_is_written(tmp_path, monkeypatch):
+    def many(client: CliToy) -> None:
+        client.server.posts = [{"id": f"p{n}"} for n in range(1000)]
+        client.server.page_size = 1000
+
+    monkeypatch.setattr(CliToy, "on_create", many)
+    _, _, err = run("toy", "posts", "-o", "p.csv")
+    assert err == "writing 1,000 rows to p.csv\nwrote 1,000 items to p.csv\n"
+    _, _, err = run("toy", "posts", "-o", "p.jsonl")
+    assert err == "wrote 1,000 items to p.jsonl\n"
+    # The file is written even if nothing reads the messages any more, as after 2>&1 | tee.
+    (tmp_path / "p.csv").unlink()
+    argv = ["toy", "posts", "-o", "p.csv"]
+    main(argv, platforms={"toy": CliToy}, stdout=io.StringIO(), stderr=ClosedPipe(0))
+    assert len(saved_ids(tmp_path / "p.csv")) == 1000
 
 
 def test_text_the_output_cannot_hold_is_escaped(tmp_path, monkeypatch):

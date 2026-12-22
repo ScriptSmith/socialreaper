@@ -14,6 +14,7 @@ whatever the Python API has, the command has too.
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import inspect
@@ -77,6 +78,10 @@ NO_CREDENTIALS = 4
 INTERRUPTED = 130
 #: As a program stopped by SIGPIPE has, after the reader of the output went away.
 PIPE_CLOSED = 141
+
+#: From how many rows on the command says that it is writing a CSV file, which it
+#: does all at once at the end.
+MANY_ROWS = 1000
 
 #: Options that apply to the whole run. They may appear anywhere on the line.
 #: Modules whose platforms every run adds, as ``--load`` does. Read from the
@@ -1499,6 +1504,7 @@ def _run(
     stdout: IO[str],
     stderr: IO[str],
     client: Client,
+    signals: _Signals,
     log_handler: logging.StreamHandler[Any] | None = None,
 ) -> int:
     """Collect ``query`` into the output, recording progress if asked to.
@@ -1589,16 +1595,19 @@ def _run(
     all_skipped = False
     kept = False
     try:
-        for item in iterator:
-            pending.add(
-                flatten(item) if flat and isinstance(item, Mapping) else item,
-                iterator.checkpoint,
-            )
-            if display is not None:
-                display.advance()
-        all_skipped = skipped > 0 and not before and not pending.count
-        finished = not all_skipped
-        status = FAILED if all_skipped else 0
+        try:
+            for item in iterator:
+                pending.add(
+                    flatten(item) if flat and isinstance(item, Mapping) else item,
+                    iterator.checkpoint,
+                )
+                if display is not None:
+                    display.advance()
+            all_skipped = skipped > 0 and not before and not pending.count
+            finished = not all_skipped
+            status = FAILED if all_skipped else 0
+        finally:
+            signals.hold()
     except ApiError as exc:
         message = f"error: {exc}\n"
         status = _status(exc)
@@ -1616,6 +1625,10 @@ def _run(
         try:
             pending.flush()
         finally:
+            if isinstance(writer, CsvWriter) and writer.count >= MANY_ROWS:
+                # Whatever reads the messages may be gone, which must not stop the write.
+                with contextlib.suppress(OSError):
+                    stderr.write(f"writing {writer.count:,} rows to {settings.output}\n")
             if finished or writer.count:
                 writer.close()
             else:
@@ -1869,23 +1882,39 @@ def _reader_gone(stream: IO[str]) -> int:
     return PIPE_CLOSED
 
 
-def _interrupt(signum: int, frame: object) -> None:
-    raise KeyboardInterrupt
+class _Signals:
+    """Treats ``kill`` like Ctrl-C, and ignores both while the output is finished.
 
-
-def _stop_cleanly_on_terminate() -> Callable[[], None]:
-    """Treat ``kill`` like Ctrl-C, so that output and progress are saved.
-
-    Returns what puts the previous handler back.
+    A second signal can follow the first at once, such as an impatient
+    Ctrl-C, and must not stop what saves the output and the progress.
+    Leaving the ``with`` block puts the previous handlers back.
     """
-    if threading.current_thread() is not threading.main_thread():
-        return lambda: None
-    previous = signal.signal(signal.SIGTERM, _interrupt)
 
-    def restore() -> None:
-        signal.signal(signal.SIGTERM, previous)
+    def __init__(self) -> None:
+        self._held = False
+        self._previous: dict[int, Any] = {}
 
-    return restore
+    def __enter__(self) -> _Signals:
+        # Only the main thread can set handlers. One that something else has
+        # set stays, as does a signal ignored for a job in the background.
+        if threading.current_thread() is threading.main_thread():
+            for number in (signal.SIGINT, signal.SIGTERM):
+                handler = signal.getsignal(number)
+                if handler in (signal.SIG_DFL, signal.default_int_handler):
+                    self._previous[number] = signal.signal(number, self._stop)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        for number, handler in self._previous.items():
+            signal.signal(number, handler)
+
+    def hold(self) -> None:
+        """Ignore signals from now on."""
+        self._held = True
+
+    def _stop(self, signum: int, frame: object) -> None:
+        if not self._held:
+            raise KeyboardInterrupt
 
 
 def _loaded(variable: Sequence[str], options: Sequence[str]) -> dict[str, type[Client]]:
@@ -1972,8 +2001,9 @@ def main(
     err = stderr or sys.stderr
     command = list(sys.argv[1:] if argv is None else argv)
     try:
-        status = _main(command, platforms, out, err)
-        out.flush()
+        with _Signals() as signals:
+            status = _main(command, platforms, out, err, signals)
+            out.flush()
     except BrokenPipeError:
         # Whatever read the output stopped early, as with ``| head``.
         return _reader_gone(out)
@@ -1985,8 +2015,8 @@ def _main(
     platforms: Mapping[str, type[Client]] | None,
     out: IO[str],
     err: IO[str],
+    signals: _Signals,
 ) -> int:
-    restore_signal = _stop_cleanly_on_terminate()
     words = _Words(command)
     client: Client | None = None
     handler: logging.StreamHandler[Any] | None = None
@@ -2041,7 +2071,7 @@ def _main(
                 _announce_waits(client, err)
             query()
             return 0
-        return _run(query, settings, query_words, out, err, client, handler)
+        return _run(query, settings, query_words, out, err, client, signals, handler)
     except _Help as request:
         target = request.target
         if target is None:
@@ -2068,10 +2098,10 @@ def _main(
         err.write(f"error: {exc}\n")
         return _status(exc)
     except KeyboardInterrupt:
+        signals.hold()
         err.write("interrupted\n")
         return INTERRUPTED
     finally:
-        restore_signal()
         if handler is not None:
             log.removeHandler(handler)
             log.setLevel(level)

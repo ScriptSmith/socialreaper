@@ -157,6 +157,8 @@ is final. The old names are gone without aliases.
 
 ### Fixed: missing and repeated items
 
+- A second Ctrl-C or `kill` no longer loses the CSV file that the command writes
+  after the first. From 1,000 rows on, it says that it is writing.
 - Mastodon status search no longer repeats statuses after a page with some left
   out.
 - `paginate()` leaves out repeats on Tumblr tags and Hacker News searches by

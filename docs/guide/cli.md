@@ -153,7 +153,9 @@ they all stopped before their first item, the file is replaced as usual.
   sorts the items. Nothing is ever cut from the file. Several commands can
   add to one file with `--append`, each with its own checkpoint.
 - CSV is written when the run ends, so a run that crashes outright starts
-  again from the last run that ended.
+  again from the last run that ended. While the file is written, Ctrl-C and
+  `kill` are ignored, so a second one does not lose it. From 1,000 rows on, a
+  line on standard error says that the file is being written.
 - JSON output cannot be added to, so it does not work with `--checkpoint`.
 - The file belongs to one command, and any other command refuses it. What
   counts is the platform, the steps and their arguments. Settings after the
