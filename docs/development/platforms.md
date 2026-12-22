@@ -291,14 +291,17 @@ structure and on the kept accounts, never on a stand-in.
 `uv run pytest --anonymise` applies a module's anonymiser to cassettes recorded
 before it had one, without calling the API.
 
-**Hand-written tests** use `MockTransport` with responses copied from the
-API's real error bodies. They are the tests that run everywhere, so they
-should cover the module's own logic. Cover at least: how credentials are sent, bad
-credentials, a missing resource, a bad parameter, throttling (and that the
-client waits the right time), quota exhaustion if the API has quotas, and any
-pagination quirk the module handles. `MockTransport` receives each `Request`
-as data and never builds a URL. To check what goes over the wire, put an
-`httpx.MockTransport` behind `HttpxTransport` instead.
+**Hand-written tests** use `MockTransport` with invented items. An error body
+can have the wording, the codes and the shape of a real one, since the client
+has to recognise them. Replace the rest: ids of requests such as `fbtrace_id`,
+times, names, and whatever tells about the account or the token that got the
+error. They are the tests that run everywhere, so they should cover the
+module's own logic. Cover at least: how credentials are sent, bad credentials,
+a missing resource, a bad parameter, throttling (and that the client waits the
+right time), quota exhaustion if the API has quotas, and any pagination quirk
+the module handles. `MockTransport` receives each `Request` as data and never
+builds a URL. To check what goes over the wire, put an `httpx.MockTransport`
+behind `HttpxTransport` instead.
 
 If an endpoint cannot be recorded (no working credential, a paid call, an
 empty quota), write the cassette by hand from the documented response shape, in

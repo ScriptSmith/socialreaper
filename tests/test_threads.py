@@ -233,17 +233,17 @@ def test_resume_part_way_through(threads):
 
 # -- hand-written responses ----------------------------------------------------
 
-# Captured from graph.threads.net on 2026-12-16.
+# Captured from graph.threads.net on 2026-12-16, with invented trace ids and times.
 EXPIRED = {
     "error": {
         "message": (
-            "Error validating access token: Session has expired on Wednesday, 08-Jul-26 "
-            "02:00:00 PDT. The current time is Tuesday, 15-Dec-26 23:48:39 PST."
+            "Error validating access token: Session has expired on Thursday, 01-Jan-26 "
+            "00:00:00 PST. The current time is Friday, 02-Jan-26 00:00:00 PST."
         ),
         "code": 190,
         "type": "OAuthException",
         "error_subcode": 0,
-        "fbtrace_id": "AHY9kAWLNRAbcOUZQzNiYq3",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 UNREADABLE = {
@@ -251,7 +251,7 @@ UNREADABLE = {
         "message": "Failed to decode",
         "code": 190,
         "type": "OAuthException",
-        "fbtrace_id": "AM68xQdr65stJIxxn7l9arQ",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_TOKEN = {
@@ -259,7 +259,7 @@ NO_TOKEN = {
         "message": "Invalid OAuth 2.0 Access Token",
         "code": 190,
         "type": "OAuthException",
-        "fbtrace_id": "Aw8E4axpZu8h0bSQn7WtLE7",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_EMBED = {
@@ -274,7 +274,7 @@ NO_EMBED = {
             "you don't have permission to embed it."
         ),
         "error_user_title": "Media not found",
-        "fbtrace_id": "AiO4MU38G7iJHrGx4klvlz1",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 BAD_VALUE = {
@@ -282,7 +282,7 @@ BAD_VALUE = {
         "message": "maxwidth",
         "code": 100,
         "type": "OAuthException",
-        "fbtrace_id": "AgTjInjO-J3B2PPrLSTVNtu",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_PARAMETER = {
@@ -290,7 +290,7 @@ NO_PARAMETER = {
         "message": "The parameter url is required.",
         "code": 100,
         "type": "THApiException",
-        "fbtrace_id": "AS2TjXT8ea-e80T8rutQ4Q8",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 # As reported in github.com/fbsamples/threads_api issue 27; not captured here.
@@ -303,7 +303,7 @@ NO_OBJECT = {
         "type": "THApiException",
         "code": 100,
         "error_subcode": 33,
-        "fbtrace_id": "ABS21gIHjhhDwZmPSzb09_r",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 # The message is the one reported in fbsamples/threads_api issue 72 for looking

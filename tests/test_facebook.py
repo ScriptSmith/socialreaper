@@ -389,26 +389,27 @@ def test_resume_part_way_through(facebook, page_id):
 # -- hand-written responses ----------------------------------------------------
 
 # Error bodies marked "live" were returned by graph.facebook.com on 2026-12-16
-# or 2026-12-17. The rest are quoted from Meta's documentation.
+# or 2026-12-17. The rest are quoted from Meta's documentation. The trace ids and
+# the times in them are invented.
 
 EXPIRED = {  # live
     "error": {
-        "message": "Error validating access token: Session has expired on Sunday, 06-Sep-26 "
-        "00:12:16 PDT. The current time is Tuesday, 15-Dec-26 23:52:42 PST.",
+        "message": "Error validating access token: Session has expired on Thursday, 01-Jan-26 "
+        "00:00:00 PST. The current time is Friday, 02-Jan-26 00:00:00 PST.",
         "type": "OAuthException",
         "code": 190,
         "error_subcode": 463,
-        "fbtrace_id": "A3uoZ1w5esjaAD1m7gKcSeN",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
-INVALIDATED = {  # live, for an older token of the same user
+INVALIDATED = {  # live
     "error": {
         "message": "Error validating access token: The session has been invalidated because the "
         "user changed their password or Facebook has changed the session for security reasons.",
         "type": "OAuthException",
         "code": 190,
         "error_subcode": 460,
-        "fbtrace_id": "AGl_cBs7ApNzgVIlWv2KqAW",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 MALFORMED = {  # live
@@ -416,7 +417,7 @@ MALFORMED = {  # live
         "message": "Malformed access token",
         "type": "OAuthException",
         "code": 190,
-        "fbtrace_id": "AmCRwRnJc_AuFC8v3l_cSGs",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_TOKEN = {  # live
@@ -425,7 +426,7 @@ NO_TOKEN = {  # live
         "current user.",
         "type": "OAuthException",
         "code": 2500,
-        "fbtrace_id": "A1BefwCQH4c9jlD_bI1EnqA",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 MISSING = {  # live
@@ -436,7 +437,7 @@ MISSING = {  # live
         "code": 100,
         "type": "GraphMethodException",
         "error_subcode": 33,
-        "fbtrace_id": "A85dnHNUNSW2AQsb1ta50lD",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_APP = {  # live
@@ -444,7 +445,7 @@ NO_APP = {  # live
         "message": "(#200) Provide valid app ID",
         "type": "OAuthException",
         "code": 200,
-        "fbtrace_id": "A0-PcTmdgD6gIXa0P-hn41m",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 REMOVED_PARAMETER = {  # live
@@ -452,7 +453,7 @@ REMOVED_PARAMETER = {  # live
         "message": "The date_format query parameter is deprecated in v26.0+.",
         "type": "FacebookApiException",
         "code": 100,
-        "fbtrace_id": "ArBt27E_9xr7TwObaYKxKyq",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 UNKNOWN_PATH = {  # live
@@ -460,7 +461,7 @@ UNKNOWN_PATH = {  # live
         "message": "Unknown path components: /facebook/picture",
         "type": "OAuthException",
         "code": 2500,
-        "fbtrace_id": "A0Px9DjIXsm2p12vGsNbOOY",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 # Quoted in Meta's developer community from older versions. Today a Page is
@@ -492,7 +493,7 @@ PAGE_THROTTLED = {  # documented
         "https://developers.facebook.com/docs/graph-api/overview/rate-limiting.",
         "type": "OAuthException",
         "code": 80001,
-        "fbtrace_id": "AmFGcW_3hwDB7qFbl_QdebZ",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 USER_THROTTLED = {  # documented
@@ -500,7 +501,7 @@ USER_THROTTLED = {  # documented
         "message": "(#32) Page request limit reached",
         "type": "OAuthException",
         "code": 32,
-        "fbtrace_id": "Fz54k3GZrio",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 TOO_DEEP = {  # documented
