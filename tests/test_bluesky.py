@@ -1184,6 +1184,29 @@ def test_addresses_are_taken_in_any_form():
         client.profile("https://bsky.app/search?q=a")
 
 
+def test_a_post_a_feed_and_a_list_by_address():
+    post = {"uri": POST, "likeCount": 3}
+    feed = {"view": {"uri": FEED, "displayName": "A feed"}, "isOnline": True, "isValid": True}
+    listed = {"uri": LIST, "name": "A list"}
+    client, transport = offline(
+        json_response({"posts": [post]}),
+        json_response(feed),
+        json_response({"list": listed, "items": [{"subject": {"did": "did:plc:a"}}]}),
+        json_response({"posts": []}),
+    )
+    assert client.post(POST).collect() == [post]
+    assert client.feed(FEED).collect() == [feed]
+    assert client.list(LIST).collect() == [listed]
+    with pytest.raises(NotFoundError, match="no such post"):
+        client.post(POST).collect()
+    assert [(request.url, request.params) for request in transport.requests] == [
+        (PUBLIC + "app.bsky.feed.getPosts", {"uris": [POST]}),
+        (PUBLIC + "app.bsky.feed.getFeedGenerator", {"feed": FEED}),
+        (PUBLIC + "app.bsky.graph.getList", {"list": LIST, "limit": "1"}),
+        (PUBLIC + "app.bsky.feed.getPosts", {"uris": [POST]}),
+    ]
+
+
 def test_lookups_are_split_into_requests_of_25():
     handles = [f"user{number}.example" for number in range(60)]
     client, transport = offline(*[json_response({"profiles": []}) for _ in range(3)])

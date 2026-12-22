@@ -667,6 +667,15 @@ def test_lists_leave_out_missing_items_and_stop_at_the_limit():
     assert paths(transport) == ["topstories.json", "item/1.json", "item/2.json", "item/3.json"]
 
 
+@pytest.mark.parametrize("name", ["new", "best", "ask", "show", "jobs"])
+def test_each_list_of_stories_has_a_path_of_its_own(name):
+    path = "jobstories.json" if name == "jobs" else f"{name}stories.json"
+    story = {"id": 7, "type": "story", "title": "A made-up story", "time": 1}
+    client, transport = routed({path: json_response([7, 8]), "item/7.json": json_response(story)})
+    assert getattr(client, name)(limit=1).collect() == [story]
+    assert paths(transport) == [path, "item/7.json"]
+
+
 def test_authors_are_looked_up_once_each():
     client, transport = routed(
         {

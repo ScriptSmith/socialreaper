@@ -749,6 +749,15 @@ def test_profile_posts_skip_the_lookup():
     assert request.params["limit"] == "2"
 
 
+def test_a_profile_is_one_item():
+    profile = {"username": "someone", "name": "Someone", "follower_count": 120}
+    client, transport = offline(json_response(profile))
+    assert client.profile("@someone").collect() == [profile]
+    (request,) = transport.requests
+    assert request.url == f"{API}/profile_lookup"
+    assert request.params == {"username": "someone"}
+
+
 def test_an_empty_profile_is_missing():
     client, _ = offline(json_response({}))
     with pytest.raises(NotFoundError, match="no such profile"):

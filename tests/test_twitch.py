@@ -515,6 +515,26 @@ def test_a_video_and_the_user_who_owns_it():
         client.video("v9").collect()
 
 
+def test_the_users_who_are_streaming():
+    client, transport = offline(
+        TOKEN,
+        json_response({"data": [{"id": "s1", "user_id": "u1"}, {"id": "s2", "user_id": "u2"}]}),
+        json_response({"data": [{"id": "u1", "login": "one"}, {"id": "u2", "login": "two"}]}),
+    )
+    users = client.streams(limit=2).users()
+    assert [user["login"] for user in users] == ["one", "two"]
+    assert transport.requests[2].url == "https://api.twitch.tv/helix/users"
+    assert transport.requests[2].params == {"id": ["u1", "u2"]}
+
+
+def test_a_search_for_categories():
+    game = {"id": "7", "name": "Made-up Chess"}
+    client, transport = offline(TOKEN, json_response({"data": [game]}))
+    assert client.search_categories("chess", limit=5).collect() == [game]
+    assert transport.requests[1].url == "https://api.twitch.tv/helix/search/categories"
+    assert transport.requests[1].params == {"query": "chess", "first": "5"}
+
+
 @pytest.mark.parametrize("edge", ["streams", "channels", "teams", "emotes"])
 def test_limit_on_an_edge_without_one_is_sent_to_the_api(edge):
     client, transport = offline(TOKEN, json_response({"data": []}))

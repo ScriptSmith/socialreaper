@@ -966,6 +966,35 @@ def test_friendly_parameters_and_overrides():
     }
 
 
+def test_events_of_a_user_and_releases_of_a_repository():
+    event = {"id": "1", "type": "WatchEvent", "repo": {"name": "someone/something"}}
+    release = {"id": 2, "tag_name": "v1.0.0", "assets": []}
+    client, transport = offline(json_response([event]), json_response([release]))
+    assert client.user("someone").events(limit=5).collect() == [event]
+    assert client.repo("someone/something").releases(limit=1).collect() == [release]
+    events, releases = transport.requests
+    assert events.url == f"{API}/users/someone/events/public"
+    assert events.params == {"per_page": "5"}
+    assert releases.url == f"{API}/repos/someone/something/releases"
+    assert releases.params == {"per_page": "1"}
+
+
+def test_commits_are_searched_with_their_own_sorts():
+    commit = {"sha": "abc123", "commit": {"message": "Fix a made-up bug"}}
+    found = {"total_count": 1, "incomplete_results": False, "items": [commit]}
+    client, transport = offline(json_response(found))
+    query = client.search_commits("fix author:someone", limit=5, sort="author-date", order="asc")
+    assert query.collect() == [commit]
+    (request,) = transport.requests
+    assert request.url == f"{API}/search/commits"
+    assert request.params == {
+        "q": "fix author:someone",
+        "sort": "author-date",
+        "order": "asc",
+        "per_page": "5",
+    }
+
+
 def test_order_is_called_direction_by_the_api_except_in_searches():
     client, transport = offline(*[json_response([]) for _ in range(12)])
     user, repo = client.user("octocat"), client.repo("o/r")
