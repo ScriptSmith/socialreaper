@@ -430,6 +430,19 @@ def _plain(name: str) -> str:
     return name.replace("_", "").lower()
 
 
+class KeywordWarning(UserWarning):
+    """A keyword that a step sends to the API, though it was probably meant as something else.
+
+    The command words it for the command line from ``key`` and ``meant``, the
+    name that the step or its endpoint has for it, if one is close.
+    """
+
+    def __init__(self, message: str, key: str = "", meant: str | None = None) -> None:
+        super().__init__(message)
+        self.key = key
+        self.meant = meant
+
+
 def _warn_about_keyword(
     function: FunctionType,
     args: Sequence[Any],
@@ -441,8 +454,11 @@ def _warn_about_keyword(
     method = function.__name__
     if key == "limit":
         warnings.warn(
-            f"{method}() has no limit, so limit={value!r} is sent to the API as a parameter; "
-            f"use .limit({value!r}) to stop after that many items",
+            KeywordWarning(
+                f"{method}() has no limit, so limit={value!r} is sent to the API as a parameter; "
+                f"use .limit({value!r}) to stop after that many items",
+                key,
+            ),
             stacklevel=3,
         )
         return
@@ -462,7 +478,11 @@ def _warn_about_keyword(
     if close:
         meant = f"{method}({value!r})" if close[0] in absent else close[0]
         warnings.warn(
-            f"{method}() sends {key}={value!r} to the API as it is; did you mean {meant}?",
+            KeywordWarning(
+                f"{method}() sends {key}={value!r} to the API as it is; did you mean {meant}?",
+                key,
+                close[0],
+            ),
             stacklevel=3,
         )
     # The API of a client from elsewhere may have a parameter by that name.
@@ -470,7 +490,10 @@ def _warn_about_keyword(
         dates = any(_plain(name) in words for name in known for words in _DATE_WORDS.values())
         missing = key if end is None else end if dates else "date filter"
         warnings.warn(
-            f"{method}() has no {missing}, so {key}={value!r} is sent to the API as a parameter",
+            KeywordWarning(
+                f"{method}() has no {missing}, so {key}={value!r} is sent to the API as a parameter",
+                key,
+            ),
             stacklevel=3,
         )
 

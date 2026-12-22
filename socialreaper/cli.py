@@ -32,6 +32,7 @@ import textwrap
 import threading
 import time
 import types
+import warnings
 from collections import deque
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -68,7 +69,7 @@ from .query import (
     _traces,
 )
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
-from .util import _is_async, _signature, get
+from .util import KeywordWarning, _is_async, _signature, get
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
@@ -773,11 +774,12 @@ def _call_step(
     *,
     dry: bool = False,
     cls: type[Client] | None = None,
+    stderr: IO[str] | None = None,
 ) -> Any:
     """Read one step's arguments from the command line and call it.
 
     ``cls`` is the platform's client class, for errors to say what is a
-    setting of it.
+    setting of it. Warnings about its parameters go to ``stderr``.
 
     With ``dry``, the arguments are read and checked but the method is not
     called: a blank object of the query class it returns stands in for its
@@ -927,7 +929,54 @@ def _call_step(
         raise UsageError(f"{name}: {exc}") from exc
     if dry:
         return object.__new__(_query_class(method) or Query)
-    return method(*args, **kwargs)
+    with _warnings_worded(name, signature, stderr or sys.stderr):
+        return method(*args, **kwargs)
+
+
+@contextlib.contextmanager
+def _warnings_worded(
+    step: str, signature: inspect.Signature, stderr: IO[str]
+) -> Generator[None, None, None]:
+    """Turn the warnings about a step's parameters into lines in the words of the command line.
+
+    Other warnings go where they would have gone.
+    """
+    caught: list[warnings.WarningMessage] = []
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", KeywordWarning)
+            yield
+    finally:
+        said: set[str] = set()
+        for one in caught:
+            if isinstance(one.message, KeywordWarning):
+                said.add(_parameter_warning(step, signature, one.message))
+            else:
+                warnings.showwarning(
+                    one.message, one.category, one.filename, one.lineno, one.file, one.line
+                )
+        for line in sorted(said):
+            stderr.write(f"socialreaper: {line}\n")
+
+
+def _parameter_warning(step: str, signature: inspect.Signature, warning: KeywordWarning) -> str:
+    """What to say of a ``-P`` that was probably meant as something else."""
+    key, meant = warning.key, warning.meant
+    if meant is None and key == "limit":
+        return (
+            f"{step} has no --limit, so limit goes to the API as a parameter; use --total N to "
+            "stop after N items"
+        )
+    if meant is None:
+        return f"{step} has no option for {key}, so it goes to the API as a parameter"
+    parameter = signature.parameters.get(meant)
+    if parameter is None:
+        instead = f"-P {meant}=VALUE"
+    elif _has_option(parameter):
+        instead = _called(parameter)
+    else:
+        instead = f"{step} {_called(parameter)}"
+    return f"{step} sends {key} to the API as it is; did you mean {instead}?"
 
 
 def _takes_search_words(positional: Sequence[inspect.Parameter], module: object) -> bool:
@@ -1666,7 +1715,12 @@ def _no_endpoint_option(
 
 
 def _build(
-    client: Client, words: _Words, stdout: IO[str], *, dry: bool = False
+    client: Client,
+    words: _Words,
+    stdout: IO[str],
+    *,
+    dry: bool = False,
+    stderr: IO[str] | None = None,
 ) -> Query[Any] | Callable[[], None]:
     """Turn the rest of the command line into a query, or into something to run instead.
 
@@ -1736,7 +1790,9 @@ def _build(
             raise UsageError(
                 f"{_shown(word)!r} is not {kind}; choose from: {', '.join(steps) or 'nothing'}{meant}"
             )
-        current = _call_step(_command(word), method, words, dry=dry, cls=type(client))
+        current = _call_step(
+            _command(word), method, words, dry=dry, cls=type(client), stderr=stderr
+        )
         if not isinstance(current, Query):
             raise UsageError(f"{word} does not return a query")
     if dry:
@@ -2739,7 +2795,7 @@ def _main(
         # called, so the client needs the page size before any step is read.
         if early.page_size is not None:
             client.page_size = early.page_size
-        query = _build(client, words, out)
+        query = _build(client, words, out, stderr=err)
         settings = words.settings
         if settings.output in STANDARD_OUTPUT:
             settings.output = None

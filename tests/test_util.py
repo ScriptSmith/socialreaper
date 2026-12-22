@@ -30,6 +30,7 @@ from socialreaper.auth import BearerAuth
 from socialreaper.query import Filtered, Fixed
 from socialreaper.testing import MockTransport, json_response
 from socialreaper.util import (
+    KeywordWarning,
     check_extra_keywords,
     chunks,
     compact,
@@ -515,6 +516,18 @@ def test_the_apis_own_words_for_sorting_pass_quietly(recwarn):
     x.search("python", limit=10, sort_order="relevancy")
     youtube.search("python", order="rating")
     assert not recwarn.list
+
+
+def test_a_warning_about_a_keyword_carries_its_parts():
+    class Client:
+        def posts(self, *, sort="", **params):
+            return params
+
+    check_extra_keywords(Client)
+    with pytest.warns(KeywordWarning) as caught:
+        Client().posts(sorted="new", limit=1)
+    parts = {(one.message.key, one.message.meant) for one in caught}  # ty: ignore[unresolved-attribute]
+    assert parts == {("sorted", "sort"), ("limit", None)}
 
 
 def test_a_clients_own_words_are_its_own_business(recwarn):

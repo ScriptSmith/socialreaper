@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import warnings
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
@@ -39,6 +40,7 @@ from socialreaper.cli import main
 from socialreaper.query import Limited, Paged
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
+from socialreaper.util import takes_dates
 
 from .test_openapi import DOCUMENT
 from .toy import OnePost, Posts, Toy, ToyServer
@@ -700,6 +702,72 @@ def test_an_unlisted_value_goes_to_the_api_in_place_of_the_default():
     )
     assert status == 0, err
     assert transport.requests[0].params["state"] == "triaged"
+
+
+class KeyedPosts(CliToy):
+    """Toy API client with a step that takes a key and any parameter of the API."""
+
+    def keyed(self, *, api_key: str | None = None, **params: Any) -> Posts:
+        """Posts behind a key."""
+        return self.posts(limit=1)
+
+
+class Misread(CliToy):
+    """Toy API client with steps that take any parameter of the API."""
+
+    def newest(self, ids: str | None = None, /, *, page_from: int = 0, **params: Any) -> Posts:
+        """The newest posts."""
+        warnings.warn("something else", DeprecationWarning, stacklevel=1)
+        return self.posts(limit=1)
+
+    @takes_dates("start_time", "end_time")
+    def dated(self, **params: Any) -> Posts:
+        """Posts by date."""
+        return self.posts(limit=1)
+
+
+@pytest.mark.parametrize(
+    ("words", "said"),
+    [
+        ("newest -P page_form=2", "newest sends page_form to the API as it is; did you mean --page-from?"),
+        ("newest -P idss=2", "newest sends idss to the API as it is; did you mean newest IDS?"),
+        ("newest -P limit=2", "newest has no --limit, so limit goes to the API as a parameter; use --total N to stop after N items"),
+        ("dated -P since=2030-01-01", "dated sends since to the API as it is; did you mean -P start_time=VALUE?"),
+        ("newest -P page_form=2 -P page_form=3", "newest sends page_form to the API as it is; did you mean --page-from?"),
+        ("newest -P since=2030-01-01", None),
+        ("newest -P page=2", None),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("action", ["default", "ignore", "error"])
+def test_a_misspelt_parameter_is_one_line_in_the_words_of_the_command(words, said, action):
+    with warnings.catch_warnings():
+        warnings.simplefilter(action, UserWarning)
+        warnings.simplefilter("ignore", DeprecationWarning)
+        status, out, err = run("toy", *words.split(), platforms={"toy": Misread})
+    assert (status, len(lines(out))) == (0, 1)
+    assert err == (f"socialreaper: {said}\n" if said else "")
+
+
+def test_a_parameter_that_a_platform_has_no_option_for_is_one_line():
+    words = "github user octocat repos -P start_time=2030-01-01 -P sorted=x --total 0"
+    out, err = io.StringIO(), io.StringIO()
+    assert main(words.split(), stdout=out, stderr=err) == 0
+    assert err.getvalue() == (
+        "socialreaper: repos has no option for start_time, so it goes to the API as a parameter\n"
+        "socialreaper: repos sends sorted to the API as it is; did you mean --sort?\n"
+    )
+
+
+def test_a_misspelt_parameter_does_not_show_a_credential():
+    _, _, err = run("toy", "keyed", "-P", "api_kye=SECRET", platforms={"toy": KeyedPosts})
+    assert err == "socialreaper: keyed sends api_kye to the API as it is; did you mean --api-key?\n"
+
+
+def test_other_warnings_get_out_of_a_step():
+    with pytest.warns(DeprecationWarning, match="something else") as caught:
+        _, _, err = run("toy", "newest", "-P", "page_form=2", platforms={"toy": Misread})
+    assert [(one.category, one.filename) for one in caught] == [(DeprecationWarning, __file__)]
+    assert err.count("\n") == 1
 
 
 def test_help_lists_the_choices_that_the_description_does_not_name():

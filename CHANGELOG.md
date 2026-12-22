@@ -180,6 +180,9 @@ is final. The old names are gone without aliases.
   step. `--limt` used to be answered with a hint to send `limt` to the API.
 - Errors for a value that is missing, a missing token and the like are worded
   for the command line, where some spoke of Python arguments.
+- A parameter given with `-P` that looks like a misspelt option gives one line in
+  the words of the command. It used to be Python's own warning, with a path and a
+  line of code.
 - Errors no longer repeat a credential from the line, such as the value in
   `--token=...` before the platform.
 - A run that fails after some items names `--skip-errors`, if that would have

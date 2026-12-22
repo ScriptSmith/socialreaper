@@ -302,7 +302,9 @@ done
   `-P first=50`. A name the step has an option for, such as `limit`, is
   refused: use the option. If the option has fixed values, `-P` gives it one
   that is not among them, such as `-P sort=random`, for when the API knows more
-  than socialreaper does.
+  than socialreaper does. Any other name goes to the API as it is. If it looks
+  like a mistake, a line on standard error says so:
+  `search sends sorted to the API as it is; did you mean --sort?`
 
 ## Any endpoint
 
