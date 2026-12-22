@@ -51,6 +51,40 @@ your `PATH`. Its help shows the commands in that form.
 `SOCIALREAPER_PLATFORMS` environment variable names modules to load on every
 run. [](own-platforms.md) describes both.
 
+## Completion in your shell
+
+`socialreaper completion bash`, `zsh` or `fish` prints a script that has the
+shell complete the command when you press Tab. For bash, add this line to
+`~/.bashrc`:
+
+```sh
+eval "$(socialreaper completion bash)"
+```
+
+For zsh, add this one to `~/.zshrc`, below the line that runs `compinit`:
+
+```sh
+eval "$(socialreaper completion zsh)"
+```
+
+For fish, save the script once:
+
+```sh
+socialreaper completion fish > ~/.config/fish/completions/socialreaper.fish
+```
+
+Tab completes platforms and their settings, starting points and the steps that
+can follow, the options of the step you are at, the options that go anywhere,
+and the values of an option with a fixed set, such as `--sort`. After `-o`,
+`--checkpoint` and `--env-file` it completes names of files. zsh and fish also
+show what each step and option does.
+
+The script asks the installed command each time, so it stays right when you
+upgrade. That sends no request and needs no credentials. It does load the
+modules that `--load` on the line and `SOCIALREAPER_PLATFORMS` name, as running
+the line would, and completes the platforms in them. `python -m socialreaper` is
+not completed.
+
 ## Credentials
 
 Credentials come from environment variables named

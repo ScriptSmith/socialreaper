@@ -400,6 +400,15 @@ class _Words:
         while self.take_global():
             pass
 
+    def value_of(
+        self, parameter: _Parameter, option: str, options: Collection[str], *, extra: bool = False
+    ) -> Any:
+        """Consume and convert the value that follows ``option``, which gives ``parameter``."""
+        return self.convert(parameter, self.value(option, options), extra=extra)
+
+    def convert(self, parameter: _Parameter, text: str, *, extra: bool = False) -> Any:
+        return parameter.convert(text, extra=extra)
+
 
 # -- reading the Python API ---------------------------------------------------------
 
@@ -1041,21 +1050,22 @@ def _call_step(
                     raise UsageError(f"--{option} takes no value")
                 _collect(kwargs, parameter.name, False)
             elif separator:
-                value = parameter.convert(inline, extra=takes_extra)
+                value = words.convert(parameter, inline, extra=takes_extra)
                 _collect(kwargs, parameter.name, value)
             elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
                 _collect(kwargs, parameter.name, True)
             else:
                 if words.peek() in ("-h", "--help"):
                     raise _Help(method, name)
-                value = parameter.convert(words.value(word, known), extra=takes_extra)
+                value = words.value_of(parameter, word, known, extra=takes_extra)
                 _collect(kwargs, parameter.name, value)
             continue
         filled = len(args)
-        required_left = any(
-            p.required for p in positional[filled:] if p.name not in kwargs or not p.has_option
-        )
-        if not forced and _command(word) in following and not required_left:
+        if (
+            not forced
+            and _command(word) in following
+            and not _lacks_a_word(positional, filled, kwargs)
+        ):
             if not (dry or args or kwargs) and _takes_search_words(positional):
                 raise UsageError(
                     f"{name}: {word!r} is a step, and could also be the words to search for; "
@@ -1070,12 +1080,16 @@ def _call_step(
         parameter = positional[min(filled, len(positional) - 1)]
         if parameter.name in kwargs and parameter.has_option:
             raise _given_twice(name, positional, parameter, word, after=True)
-        value = parameter.convert(words.take(), extra=takes_extra)
+        value = words.convert(parameter, words.take(), extra=takes_extra)
         given.append(word)
         if filled < len(positional) or variadic:
             args.append(value)
         else:
             args[-1] = [*args[-1], value] if isinstance(args[-1], list) else [args[-1], value]
+    if isinstance(words, _Unfinished):
+        if not words:
+            raise _after_step(method, positional, len(args), kwargs)
+        return object.__new__(_query_class(method) or Query)
     for parameter in positional[len(args) :]:
         if parameter.kind != inspect.Parameter.POSITIONAL_ONLY:
             continue
@@ -1097,6 +1111,15 @@ def _call_step(
         return object.__new__(_query_class(method) or Query)
     with _warnings_worded(name, parameters, stderr or sys.stderr):
         return method(*args, **kwargs)
+
+
+def _lacks_a_word(positional: Sequence[_Parameter], filled: int, given: Collection[str]) -> bool:
+    """Whether a step still needs a word, so that the next one is not read as another step.
+
+    :param filled: How many of ``positional`` have one.
+    :param given: The names of those given as options.
+    """
+    return any(p.required for p in positional[filled:] if p.name not in given or not p.has_option)
 
 
 @contextlib.contextmanager
@@ -1329,7 +1352,8 @@ def _general_help(platforms: Mapping[str, type[Client]], width: int = WIDTH) -> 
         "A value that starts with - goes after --, as in: youtube video -- -kJQP7kiw5Fk",
         f"Run '{program} PLATFORM --help' or '{program} help PLATFORM' for a platform's steps "
         "and credentials, and add --help after any step for its options and what can follow it. "
-        f"'{program} platforms' prints the list of platforms alone.",
+        f"'{program} platforms' prints the list of platforms alone. '{program} completion --help' "
+        "says how to have a shell complete these commands.",
     )
     return [
         *_usage(f"{program} {USAGE}", width),
@@ -1843,13 +1867,13 @@ def _read_settings(cls: type[Client], words: _Words) -> dict[str, Any]:
                 raise UsageError(f"--{option} takes no value")
             arguments[parameter.name] = False
         elif separator:
-            arguments[parameter.name] = parameter.convert(inline)
+            arguments[parameter.name] = words.convert(parameter, inline)
         elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
             arguments[parameter.name] = True
         else:
             if words.peek() in ("-h", "--help"):
                 raise _Help(cls)
-            arguments[parameter.name] = parameter.convert(words.value(word, known))
+            arguments[parameter.name] = words.value_of(parameter, word, known)
     if not words:
         raise _Help(cls)
     return arguments
@@ -2858,6 +2882,23 @@ def _loaded(variable: Sequence[str], options: Sequence[str]) -> dict[str, type[C
     return found
 
 
+def _with_loaded(
+    platforms: Mapping[str, type[Client]], options: Sequence[str]
+) -> Mapping[str, type[Client]]:
+    """``platforms`` with those that :data:`PLATFORMS_VARIABLE` and ``--load`` add."""
+    variable = os.environ.get(PLATFORMS_VARIABLE, "").replace(",", " ").split()
+    if not variable and not options:
+        return platforms
+    loaded = _loaded(variable, options)
+    # One that is loaded takes the place of the one with its name, in any case.
+    kept = {
+        name: cls
+        for name, cls in platforms.items()
+        if name in loaded or not _find_platform(name, loaded)
+    }
+    return {**kept, **loaded}
+
+
 def _find_platform(word: str, platforms: Mapping[str, type[Client]]) -> str | None:
     """The name in ``platforms`` that ``word`` is, as written there or else in another case."""
     if word in platforms:
@@ -2901,6 +2942,8 @@ def main(
     messages = _Messages(stderr or sys.stderr)
     err = cast("IO[str]", messages)
     command = list(sys.argv[1:] if argv is None else argv)
+    if command[:1] == [COMPLETE_LINE]:
+        return _complete(command[1:], platforms, out)
     try:
         with _Signals() as signals:
             status = _main(command, platforms, out, err, signals)
@@ -2920,6 +2963,423 @@ def main(
     finally:
         messages.finish()
     return status
+
+
+# -- completion ----------------------------------------------------------------------
+
+
+#: The first word of a line that asks what a word can be completed to. It is for
+#: the scripts below. No platform can have its name, which has a dash in it.
+COMPLETE_LINE = "complete-line"
+
+#: A line of the answer to them that stands for the names of files. Any other is
+#: a candidate, with what it does after it where the shell shows that.
+_FILES = "\tfiles"
+
+_COMPLETION_SCRIPTS = {
+    "bash": r"""# Completion for the socialreaper command in bash.
+
+_socialreaper() {
+    local program=$1 line IFS=$'\n'
+    [[ $program == "~/"* ]] && program=$HOME/${program:2}
+    type -P -- "$program" >/dev/null || program=socialreaper
+    COMPREPLY=()
+    while IFS= read -r line; do
+        case $line in
+            "") ;;
+            $'\t'*) compopt -o default 2>/dev/null || COMPREPLY=($(compgen -f -- "$2")) ;;
+            *) COMPREPLY+=("$line") ;;
+        esac
+    done <<<"$("$program" complete-line bash "${COMP_LINE:0:COMP_POINT}" "$2" </dev/null 2>/dev/null)"
+}
+
+complete -F _socialreaper socialreaper
+""",
+    "zsh": r"""#compdef socialreaper
+# Completion for the socialreaper command in zsh.
+
+_socialreaper() {
+    local program=${~words[1]}
+    local -a answer
+    whence -p -- $program >/dev/null || program=socialreaper
+    answer=("${(@f)$($program complete-line zsh "${(@)words[2,CURRENT-1]}" "$PREFIX" </dev/null 2>/dev/null)}")
+    if [[ $answer[1] == $'\t'* ]]; then
+        [[ $PREFIX == -*=* ]] && compset -P '*='
+        _files
+    elif [[ -n $answer[1] ]]; then
+        _describe -t arguments argument answer
+    else
+        return 1
+    fi
+}
+
+if [[ $zsh_eval_context[-1] == loadautofunc ]]; then
+    _socialreaper "$@"
+else
+    compdef _socialreaper socialreaper
+fi
+""",
+    "fish": r"""# Completion for the socialreaper command in fish.
+
+function __socialreaper_complete
+    set -l words (commandline --current-process --cut-at-cursor --tokens-expanded 2>/dev/null
+        or commandline --current-process --cut-at-cursor --tokenize)
+    set -l word (commandline --current-token --cut-at-cursor)
+    command -q -- $words[1]; or set words[1] socialreaper
+    set -l answer ($words[1] complete-line fish $words[2..] "$word" </dev/null 2>/dev/null)
+    if string match -q \t'*' -- $answer[1]
+        set -l option (string match -r -- '^-[^=]*=' $word)
+        __fish_complete_path (string replace -- "$option" '' $word) | string replace -r -- '^' "$option"
+    else if set -q answer[1]
+        printf '%s\n' $answer
+    end
+end
+
+complete -c socialreaper -f -a '(__socialreaper_complete)'
+""",
+}
+
+
+@dataclass(eq=False)
+class _Here(Exception):
+    """The line has been read up to the word to complete, and this is what it can be.
+
+    Each candidate comes with what it does.
+    """
+
+    words: list[tuple[str, str]] = field(default_factory=list)
+    options: list[tuple[str, str]] = field(default_factory=list)
+    #: The run-wide options that have a use here, by their long names, or ``None`` for all.
+    run_wide: Collection[str] | None = None
+    #: Whether something has to come here that only the person who types can know.
+    is_open: bool = False
+    #: Whether this is the value of an option.
+    is_value: bool = False
+    #: Whether it is the name of a file.
+    is_file: bool = False
+
+
+class _Unfinished(_Words):
+    """The words before the one to complete.
+
+    What is wrong with them, such as a variable where a number should be, is
+    left for the run to report.
+    """
+
+    def take_global(self, options: Collection[str] = ()) -> bool:
+        try:
+            return super().take_global(options)
+        except UsageError:
+            return True
+
+    def value(self, option: str, options: Collection[str] | None = None) -> str:
+        if self:
+            return super().value(option, options)
+        _, placeholder = self._names.get(option, ((), None))
+        listed = {"FORMAT": FORMATS, "WHEN": WHEN}.get(placeholder or "", ())
+        words = [(value, "") for value in listed]
+        raise _Here(words, is_value=True, is_file=placeholder == "FILE")
+
+    def value_of(
+        self, parameter: _Parameter, option: str, options: Collection[str], *, extra: bool = False
+    ) -> Any:
+        if not self:
+            raise _Here([(choice, "") for choice in parameter.choices], is_value=True)
+        return super().value_of(parameter, option, options, extra=extra)
+
+    def convert(self, parameter: _Parameter, text: str, *, extra: bool = False) -> Any:
+        try:
+            return super().convert(parameter, text, extra=extra)
+        except UsageError:
+            return text
+
+    def run_wide(self, useful: Collection[str] | None) -> list[tuple[str, str]]:
+        """The run-wide options that can still be given, out of the ``useful`` ones."""
+        found = []
+        for names, _, text in OPTIONS:
+            setting = names[-1].lstrip("-").replace("-", "_")
+            given = setting in self._given or getattr(self.settings, setting, None) is True
+            if not given and (useful is None or names[-1] in useful):
+                found += [(name, _brief(text)) for name in names]
+        return found
+
+
+def _brief(text: str) -> str:
+    """The first sentence of a description, for a list where each has one line."""
+    return textwrap.shorten(re.split(r"(?<=\.)\s", text, maxsplit=1)[0], 100, placeholder=" ...")
+
+
+def _option_candidates(
+    parameters: Iterable[_Parameter], docs: Mapping[str, str]
+) -> list[tuple[str, str]]:
+    """The options that give these parameters."""
+    found = []
+    for option, parameter in _by_option(parameters).items():
+        text = _brief(_described(parameter, docs))
+        found.append((f"--{option}", text))
+        if parameter.is_flag and parameter.default is not False:
+            found.append((f"--no-{option}", text))
+    return found
+
+
+def _after_step(
+    method: Callable[..., Any],
+    positional: Sequence[_Parameter],
+    filled: int,
+    given: Collection[str],
+) -> _Here:
+    """What can come after the words of a step that have been read. See :func:`_lacks_a_word`."""
+    # A step right after one that searches could be the words to search for, so it is refused.
+    is_open = _lacks_a_word(positional, filled, given) or (
+        _takes_search_words(positional) and not filled and not given
+    )
+    words: list[tuple[str, str]] = []
+    if filled < len(positional) or (positional and positional[-1].takes_rest):
+        place = positional[min(filled, len(positional) - 1)]
+        if place.name not in given:
+            words += [(choice, "") for choice in place.choices]
+    cls = _query_class(method)
+    if cls is not None and not is_open:
+        words += _summaries(cls)
+    parameters = _parameters(method)
+    by_word = {p.name for p in positional[:filled]}
+    left = [
+        p for p in parameters if p.name not in by_word and not (p.name in given and p.takes_one)
+    ]
+    options = _option_candidates(left, _param_docs(method))
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
+        options += [(name, "Any other API parameter, as name=value.") for name in ("-P", "--param")]
+    return _Here(words, options, is_open=is_open)
+
+
+def _after_platform(cls: type[Client]) -> _Here:
+    """What can come after a platform and its settings."""
+    commands = [
+        (name, _brief(text))
+        for name, (_, text) in _ENDPOINT_HELP.items()
+        if cls.openapi_url or name in ("fetch", "paginate")
+    ]
+    options = _option_candidates(_settings_of(cls), _param_docs(cls))
+    return _Here([*_summaries(cls), *commands], options)
+
+
+def _read_up_to(words: _Unfinished, platforms: Mapping[str, type[Client]] | None) -> _Here:
+    """Read the words before the one to complete as a run would, and say what can come next."""
+    load = _prescan(words.remaining())[0].load
+    known: Mapping[str, type[Client]] = platforms or {}
+    with contextlib.suppress(Exception, SystemExit):
+        # A module that cannot be loaded leaves the other platforms.
+        known = _with_loaded(known, load)
+    words.skip_globals()
+    while words.peek() == "help" and not _find_platform("help", known):
+        words.take()
+        words.skip_globals()
+    if not words:
+        found = {
+            "platforms": "Print the list of platforms.",
+            "completion": "Print a script that completes these commands in a shell.",
+            "help": "Show help, as --help does.",
+        }
+        if platforms is None:
+            # Their titles are in modules that take a while to import.
+            from .platforms import BUILT_IN
+
+            found |= {name: "" for name in sorted(BUILT_IN) if not _find_platform(name, known)}
+        return _Here([*{**found, **{name: cls.title for name, cls in known.items()}}.items()])
+    name = words.take()
+    if platforms is None and not _find_platform(name, known):
+        from .platforms import one_platform
+
+        known = one_platform(name)
+    platform = _find_platform(name, known)
+    if platform is None:
+        words.skip_globals()
+        shells = _COMPLETION_SCRIPTS if name == "completion" and not words else ()
+        is_command = name in ("completion", "platforms")
+        return _Here(
+            [(shell, "") for shell in shells], run_wide=("--load", "--help") if is_command else ()
+        )
+    cls = known[platform]
+    try:
+        _read_settings(cls, words)
+        if words.peek() == "help" and "help" not in _step_names(cls):
+            words.take()
+            _read_settings(cls, words)
+        _build(object.__new__(cls), words, sys.stdout, dry=True)
+    except _Help as request:
+        if request.target is cls:
+            return _after_platform(cls)
+        if isinstance(request.target, tuple):
+            command = request.target[1]
+            if command in _RUN_ONCE:
+                useful = (*_RUN_ONCE[command], *_ANY_COMMAND)
+                return _Here(run_wide=useful, is_open=command == "fetch")
+            limit = [("--limit", "Stop after N items.")] if words.settings.limit is None else []
+            useful = {names[-1] for names, _, _ in OPTIONS} - {"--page-size"}
+            return _Here(options=limit, run_wide=useful, is_open=True)
+    return _Here(run_wide=())
+
+
+def _candidates(
+    before: Sequence[str], word: str, platforms: Mapping[str, type[Client]] | None
+) -> list[tuple[str, str]] | None:
+    """What a word can be completed to, each with what it does, or ``None`` for names of files.
+
+    Nothing is called and no request is sent.
+
+    :param before: The words before it on the line.
+    :param word: What has been typed of it.
+    """
+    option, separator, _ = word.partition("=")
+    if not (word.startswith("-") and separator):
+        option = ""
+    words = _Unfinished([*before, option] if option else before)
+    try:
+        here = _read_up_to(words, platforms)
+    except _Here as reached:
+        here = reached
+    except UsageError:
+        return []
+    if here.is_file:
+        return None
+    if option:
+        return [(f"{option}={text}", about) for text, about in here.words] if here.is_value else []
+    found = here.words
+    if not here.is_value and (word.startswith("-") or not (word or found or here.is_open)):
+        found = [*here.options, *words.run_wide(here.run_wide)]
+    return [
+        (text, _escaped(" ".join(about.split())))
+        for text, about in found
+        if not re.search(r"[\x00-\x1f\x7f-\x9f]", text)
+    ]
+
+
+#: Something in quotes, which can lack its end, or a redirection with the file it names.
+_REDIRECTION = re.compile(
+    r"""(?P<quoted>\\.|'[^']*(?:'|$)|"(?:\\.|[^"\\])*(?:"|$))"""
+    r"""|(?:(?<!\S)\d+|&)?(?:<<?<?|<>|[<>]&|>>|>\||>)\s*"""
+    r"""(?P<file>(?:\\.|'[^']*(?:'|$)|"(?:\\.|[^"\\])*(?:"|$)|[^\s<>|&;()'"\\])*)"""
+)
+
+
+def _without_redirections(line: str) -> str | None:
+    """A line of bash without its redirections, or ``None`` if it ends in the file of one."""
+    for match in _REDIRECTION.finditer(line):
+        if not match["quoted"] and match.end() == len(line):
+            return None
+    return _REDIRECTION.sub(lambda match: match["quoted"] or "", line)
+
+
+def _shell_words(line: str) -> tuple[list[str], str]:
+    """The words of a line that is still being typed in a shell, and the quote that is open."""
+    for quote in ("", '"', "'"):
+        with contextlib.suppress(ValueError):
+            # What marks the end keeps the word there, which can be empty.
+            return shlex.split(f"{line}\0{quote}"), quote
+    return ["\0"], ""
+
+
+def _in_bash(text: str, quote: str) -> str:
+    """``text`` as it has to be typed, where ``quote`` is open."""
+    if quote == "'":
+        return text.replace("'", r"'\''")
+    return re.sub(r'["$`\\]' if quote else r"[^\w@%+=:,./-]", r"\\\g<0>", text)
+
+
+def _answer(
+    shell: str, given: Sequence[str], platforms: Mapping[str, type[Client]] | None
+) -> list[str]:
+    """The lines that one of the scripts reads.
+
+    :param given: From bash, the line up to the cursor and what of it bash
+        replaces, since it parts a word at ``=`` and ``:``. From the others,
+        the words after the command up to the cursor.
+    """
+    if shell == "bash":
+        line, replaced = given
+        line = _without_redirections(line)
+        if line is None:
+            return [_FILES]
+        (_, *before, word), quote = _shell_words(line)
+        word = word.removesuffix("\0")
+        if not quote:
+            replaced = "".join(_shell_words(replaced)[0]).removesuffix("\0")
+        kept = len(word) - len(replaced) if word.endswith(replaced) else 0
+    else:
+        *before, word = given
+        if shell == "zsh":
+            before = ["".join(_shell_words(one)[0]).removesuffix("\0") for one in before]
+        word = "".join(_shell_words(word)[0]).removesuffix("\0")
+    candidates = _candidates(before, word, platforms)
+    if candidates is None:
+        return [_FILES]
+    if shell == "bash":
+        return [_in_bash(text[kept:], quote) for text, _ in candidates if text.startswith(word)]
+    if shell == "zsh":
+        candidates = [(re.sub(r"[:\\]", r"\\\g<0>", text), about) for text, about in candidates]
+    separator = ":" if shell == "zsh" else "\t"
+    return [f"{text}{separator}{about}" if about else text for text, about in candidates]
+
+
+def _complete(
+    arguments: Sequence[str], platforms: Mapping[str, type[Client]] | None, stdout: IO[str]
+) -> int:
+    """Answer one of the scripts.
+
+    Whatever goes wrong is kept to itself, since it would show in the middle of
+    the line that somebody is typing.
+    """
+    nowhere = io.StringIO()
+    with (
+        contextlib.suppress(Exception, SystemExit, KeyboardInterrupt),
+        contextlib.redirect_stdout(nowhere),
+        contextlib.redirect_stderr(nowhere),
+    ):
+        shell, *given = arguments
+        lines = _answer(shell, given, platforms)
+        stdout.write("".join(f"{line}\n" for line in lines))
+        stdout.flush()
+    return 0
+
+
+def _completion_script(words: _Words) -> str:
+    """The script that the words after ``completion`` ask for."""
+    words.skip_globals()
+    shell = words.take() if words else "--help"
+    words.skip_globals()
+    if "--help" in (shell, words.peek()) or "-h" in (shell, words.peek()):
+        raise _Help("completion")
+    if shell not in _COMPLETION_SCRIPTS:
+        raise UsageError(f"completion is for bash, zsh or fish, not {_shown(shell)!r}")
+    if words:
+        raise UsageError(
+            f"completion has no place for {_shown(words.take())!r}; it takes the name of one shell"
+        )
+    if words.settings.output is not None:
+        raise UsageError("completion has no --output; write > FILE after it")
+    return _COMPLETION_SCRIPTS[shell]
+
+
+def _completion_help(width: int = WIDTH) -> list[str]:
+    return [
+        *_usage(f"{_program()} completion bash|zsh|fish", width),
+        "",
+        *_wrapped(
+            "Print a script that has the shell complete platforms, steps, options and the values "
+            "of options that have a fixed set, when you press Tab after 'socialreaper'. The "
+            "script asks the command, which sends no request and needs no credentials for it.",
+            min(width, WIDTH),
+        ),
+        "",
+        "bash, as a line in ~/.bashrc:",
+        '  eval "$(socialreaper completion bash)"',
+        "",
+        "zsh, as a line in ~/.zshrc below the one that runs compinit:",
+        '  eval "$(socialreaper completion zsh)"',
+        "",
+        "fish, once:",
+        "  socialreaper completion fish > ~/.config/fish/completions/socialreaper.fish",
+    ]
 
 
 def _before_platform(
@@ -2957,16 +3417,7 @@ def _main(
             from .platforms import all_platforms
 
             platforms = all_platforms()
-        variable = os.environ.get(PLATFORMS_VARIABLE, "").replace(",", " ").split()
-        if variable or early.load:
-            loaded = _loaded(variable, early.load)
-            # One that is loaded takes the place of the one with its name, in any case.
-            kept = {
-                name: cls
-                for name, cls in platforms.items()
-                if name in loaded or not _find_platform(name, loaded)
-            }
-            platforms = {**kept, **loaded}
+        platforms = _with_loaded(platforms, early.load)
         words.skip_globals()
         while words.peek() == "help" and not _find_platform("help", platforms):
             words.turn_into_help()
@@ -2986,6 +3437,9 @@ def _main(
             out.write(
                 "\n".join(_table([(n, c.title) for n, c in platforms.items()], indent="")) + "\n"
             )
+            return 0
+        if platform is None and name == "completion":
+            out.write(_completion_script(words))
             return 0
         if platform is None and name.startswith("-"):
             raise _before_platform(name.partition("=")[0], words.remaining(), platforms)
@@ -3038,6 +3492,8 @@ def _main(
         target, width = request.target, _width(out)
         if target is None:
             lines = _general_help(platforms or {}, width)
+        elif target == "completion":
+            lines = _completion_help(width)
         elif isinstance(target, tuple):
             lines = _endpoint_help(*target, width)
         elif isinstance(target, type) and issubclass(target, Client):

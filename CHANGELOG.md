@@ -38,6 +38,9 @@ is final. The old names are gone without aliases.
   "wrote 5 items", so that a cron job sends no mail. Errors, skipped items and
   paths of `--select` that no item had still show.
 - `python -m socialreaper` runs the command.
+- `socialreaper completion bash`, `zsh` or `fish` prints a script that completes
+  platforms, settings, steps, options, their values and names of files when you
+  press Tab. `socialreaper completion --help` says how to install it.
 - `socialreaper help`, `help twitch` and `twitch help` do what `--help` does, and
   the general help names `socialreaper platforms`.
 - Addresses and `@name` work wherever GitHub, Hacker News, Kick, Pinterest,
