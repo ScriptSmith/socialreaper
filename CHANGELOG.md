@@ -137,7 +137,15 @@ is final. The old names are gone without aliases.
 - `fetch` and `operations` refuse the output options they have no use for.
 - `--limit` on `paginate` and `call` works next to `--total`, and the run stops
   at the smaller. It can be raised when a run continues from a checkpoint.
-- `--checkpoint` refuses the file that `-o` names.
+- `--checkpoint` goes by what a command collects and no longer by its words.
+  `--limit 12` and `--limit=12`, options in another order, and `--exact` and
+  `--exact=true` continue the same file, where each was refused as another
+  command.
+- The number of a step's `--limit` can change between runs with `--checkpoint`,
+  as it can with `.resumable()`. Any change used to be refused.
+- `--checkpoint` refuses the file that `-o` names. It also says so when a file
+  holds the progress of `.resumable()`, which it used to show as a garbled
+  command.
 - `--load` says so when it is given a path or an empty name.
 - Help lists the options that go anywhere after every subcommand, and is no
   longer wrapped or read as markup.
@@ -165,14 +173,19 @@ is final. The old names are gone without aliases.
 - A query continues after a credential in its `params`, headers, URL or the
   arguments of a step has been renewed. Its progress file used to be refused as
   that of a different query. A warning names a parameter such as `key` or `token`
-  whose value has changed, since not every one of them is a credential.
+  whose value has changed, since not every one of them is a credential. With
+  `--checkpoint` it is a line on standard error, where the command used to
+  continue without a word.
+- With `--checkpoint`, the word after a yes-or-no option called `--secret` or
+  `--token`, on a platform of your own, counts. `--secret cats` and
+  `--secret dogs` used to continue each other's file.
 - Changing the arguments of a step inherited from a mixin makes a different
   query, which refuses the progress file of the old one.
 - A higher limit on a later step, as in `videos().comments(limit=50)` after a run
   with 20, is refused once a video has been left with comments that the lower
   one cut off. It used to go on with the videos after that and then say that
   the query was finished. `.limit()`, the first step's limit and `--total` can
-  still go up.
+  still go up. The command line has the same rule.
 - Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
   when a later run has a higher limit.
 - Closing an old iterator no longer overwrites newer progress.
@@ -207,6 +220,8 @@ is final. The old names are gone without aliases.
 - `refresh_token`, `password`, `app_password`, `id_token` and `secret` are
   hidden in checkpoints and cassettes, and so are credentials given as step
   options. Delete older checkpoint files that may hold one.
+- A `--checkpoint` file no longer keeps the password of a base URL, or a
+  credential in the word after `--`.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that

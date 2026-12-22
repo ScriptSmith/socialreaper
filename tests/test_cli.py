@@ -1025,9 +1025,9 @@ def test_output_that_cannot_be_written_stops_the_run_before_any_request(tmp_path
 def test_a_checkpoint_belongs_to_one_command(tmp_path):
     argv = ["toy", "posts", "--limit", "2", "-o", "p.jsonl", "--checkpoint", "state.json"]
     assert run(*argv)[0] == 0
-    status, _, err = run("toy", "posts", "--limit", "3", "-o", "p.jsonl", "--checkpoint=state.json")
+    status, _, err = run("toy", "posts", "-o", "p.jsonl", "--checkpoint=state.json")
     assert status == 2
-    assert "holds the progress of another command (socialreaper toy posts --limit 2" in err
+    assert "holds the progress of another command (socialreaper toy posts --limit 2)" in err
     # Output options are not part of what the command collects.
     status, _, err = run(
         "-v",
@@ -2002,16 +2002,162 @@ def test_total_can_be_dropped_from_a_one_step_command(tmp_path, monkeypatch):
 def test_a_checkpoint_from_another_version_is_refused(tmp_path):
     state = tmp_path / "state.json"
     argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
-    for text in (
-        json.dumps({"command": ["toy", "posts"], "items": 1, "checkpoint": {"index": 1}}),
-        "not json",
-        "[]",
-    ):
+    for version in (1, 2):
+        # As 2.0.0b1 wrote it.
+        saved = {"version": version, "query": ["toy", "posts"], "source": "", "items": 1}
+        state.write_text(json.dumps({**saved, "checkpoint": {"index": 1}}))
+        status, _, err = run(*argv)
+        assert status == 2
+        assert "state.json was written by another version of socialreaper, and this one" in err
+    for text in ("not json", "[]", '{"id": "p0"}'):
         state.write_text(text)
         status, _, err = run(*argv)
         assert status == 2, text
-        assert "state.json is not a checkpoint this version of socialreaper can continue" in err
+        assert "state.json is not a checkpoint; use another --checkpoint file" in err
     assert not (tmp_path / "p.jsonl").exists()
+
+
+def test_a_command_and_a_query_in_python_refuse_each_others_file(tmp_path):
+    state = tmp_path / "state.json"
+    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    iterator = iter(CliToy().posts().resumable(state))
+    next(iterator)
+    iterator.save_progress()
+    status, _, err = run(*argv)
+    assert status == 2
+    assert "state.json holds the progress of a query in Python code" in err
+    state.unlink()
+    assert run(*argv, "--total", "2")[0] == 0
+    with pytest.raises(ConfigurationError, match="holds the progress of a socialreaper command"):
+        CliToy().posts().resumable(state).collect()
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "platform"),
+    [
+        ("search cats --limit 12", "search cats --limit=12", CliToy),
+        ("search cats --exact --sort top", "search --sort=top --exact=true -- cats", CliToy),
+        ("search cats -P a=1 -P b=2", "search --param b=2 cats -P a=1", CliToy),
+        ("user-posts 7", "user_posts 07", CliToy),
+        ("paginate posts a=1 b=2", "paginate posts?b=2 a=1", CliToy),
+        ("call posts/list ids=1 max_results=9", "call posts/list max_results=9 ids=1", CliToy),
+        ("posts comments", "--select id posts --with-parent post --skip-errors comments", CliToy),
+        ("ranked top", "ranked --by=top", Choosy),
+        # A value that is not one of the choices.
+        ("ranked -P by=hot", "ranked --param by=hot", Choosy),
+        # Words that have no option.
+        ("items 1 2 --limit 9", "items --limit 9 1 -- 2", ByPosition),
+    ],
+)
+def test_a_checkpoint_fits_the_same_query_however_it_is_written(first, second, platform):
+    options = ("-o", "p.jsonl", "--checkpoint", "state.json")
+    platforms = {"toy": platform}
+    status, _, err = run("toy", *first.split(), *options, "--total", "1", platforms=platforms)
+    assert status == 0, err
+    status, _, err = run("toy", *second.split(), *options, "--total", "3", platforms=platforms)
+    assert status == 0, err
+    want = CliToy().posts().comments() if "comments" in first else CliToy().posts()
+    assert file_ids(Path("p.jsonl")) == [item["id"] for item in want][:3]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "platform"),
+    [
+        ("search cats", "search cats --exact", CliToy),
+        ("search cats dogs", "search dogs cats", CliToy),
+        ("paginate posts a=1", "paginate posts a=2", CliToy),
+        ("posts comments", "posts comments --limit 9", CliToy),
+        ("ranked new", "ranked -P by=hot", Choosy),
+        ("items 1 2", "items 1", ByPosition),
+    ],
+)
+def test_a_checkpoint_refuses_another_query(first, second, platform):
+    options = ("--checkpoint", "state.json", "--total", "1")
+    platforms = {"toy": platform}
+    assert run("toy", *first.split(), *options, platforms=platforms)[0] == 0
+    status, out, err = run("toy", *second.split(), *options, platforms=platforms)
+    assert (status, out) == (2, "")
+    assert f"another command (socialreaper toy {first})" in err
+
+
+def test_the_limit_of_the_first_step_can_be_raised(tmp_path):
+    options = ("-o", "c.jsonl", "--checkpoint", "state.json")
+    assert run("toy", "posts", "--limit", "2", "comments", "--limit", "1", *options)[0] == 0
+    status, _, err = run("toy", "posts", "--limit=2", "comments", "--limit=1", *options)
+    assert status == 0
+    assert "records a finished run of this command" in err
+    status, _, err = run("toy", "posts", "--limit", "3", "comments", "--limit", "1", *options)
+    assert status == 0, err
+    assert file_ids(tmp_path / "c.jsonl") == ["p0c0", "p1c0", "p2c0"]
+
+
+@pytest.mark.parametrize("total", [(), ("--total", "3")])
+def test_the_limit_of_a_later_step_cannot_leave_a_gap(tmp_path, total):
+    options = ("-o", "c.jsonl", "--checkpoint", "state.json")
+    assert run("toy", "posts", "comments", "--limit", "1", *options, *total)[0] == 0
+    before = {name: (tmp_path / name).read_text() for name in ("c.jsonl", "state.json")}
+    for higher in (total, ("--total", "50")):
+        status, _, err = run("toy", "posts", "comments", "--limit", "2", *options, *higher)
+        assert status == 2
+        assert "the --limit of comments was 1 in an earlier run and is 2 now" in err
+        assert "Go on with --limit 1, or delete state.json to start again" in err
+        assert SERVERS[-1].paths == []
+        assert before == {name: (tmp_path / name).read_text() for name in before}
+    # The run as a whole can still get more with the limit it had.
+    assert run("toy", "posts", "comments", "--limit", "1", *options)[0] == 0
+    assert file_ids(tmp_path / "c.jsonl") == ["p0c0", "p1c0", "p2c0", "p3c0", "p4c0"]
+
+
+def test_the_limit_of_a_later_step_can_be_raised_for_the_first_parent(tmp_path):
+    options = ("-o", "c.jsonl", "--checkpoint", "state.json")
+    assert run("toy", "posts", "comments", "--limit", "1", *options, "--total", "1")[0] == 0
+    status, _, err = run("toy", "posts", "comments", "--limit", "2", *options)
+    assert status == 0, err
+    want = [f"p{post}c{comment}" for post in range(5) for comment in range(2)]
+    assert file_ids(tmp_path / "c.jsonl") == want
+
+
+class Secretive(CliToy):
+    """Toy API client with a yes-or-no option that has the name of a credential."""
+
+    def find(self, text: str, *, secret: bool = False) -> Posts:
+        """Posts with a text in them."""
+        return self.posts()
+
+
+def test_the_word_after_a_flag_with_a_credentials_name_counts():
+    options = ("--checkpoint", "state.json", "--total", "1")
+    platforms: dict[str, type[CliToy]] = {"toy": Secretive}
+    assert run("toy", "find", "--secret", "cats", *options, platforms=platforms)[0] == 0
+    status, out, err = run("toy", "find", "--secret", "dogs", *options, platforms=platforms)
+    assert (status, out) == (2, "")
+    assert "holds the progress of another command" in err
+    status, _, err = run("toy", "find", "cats", "--secret", *options[:2], platforms=platforms)
+    assert status == 0, err
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "paginate posts key={}",
+        "paginate posts?key={}",
+        "search x -P key={}",
+    ],
+)
+def test_a_hidden_value_that_has_changed_is_named(tmp_path, words):
+    def go(value: str, total: str) -> str:
+        argv = ["toy", *words.format(value).split(), "-o", "p.jsonl", "--checkpoint", "state.json"]
+        status, _, err = run(*argv, "--total", total)
+        assert status == 0, err
+        assert value not in err
+        assert "hunter" not in (tmp_path / "state.json").read_text()
+        return err
+
+    go("Linux-hunter2", "1")
+    assert "the value of" not in go("Linux-hunter2", "2")
+    assert "state.json: the value of key is not the one of the last run" in go("macOS-hunter3", "3")
+    assert "the value of" not in go("macOS-hunter3", "4")
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3"]
 
 
 def test_a_checkpoint_keeps_no_credentials(tmp_path, monkeypatch):
@@ -2377,7 +2523,7 @@ def test_a_value_that_starts_with_a_dash_goes_after_a_double_dash(monkeypatch):
     assert clients[-1].searched["query"] == "-o"
     assert len(lines(out)) == 1
     saved = json.loads(Path("state.json").read_text())
-    assert saved["query"] == ["toy", "search", "--", "-o", "--limit", "1"]
+    assert saved["command"] == ["toy", "search", "--", "-o", "--limit", "1"]
 
 
 def test_an_option_missing_its_value_does_not_take_the_next_option(monkeypatch):
@@ -2600,3 +2746,22 @@ def test_the_words_a_checkpoint_keeps_hide_credential_values():
         "refresh_token=REDACTED",
         "--key",
     ]
+    words = ["posts", "--", "token=a", "accessToken=b", "X-Api-Key=c", "https://me:d@host/x?key=e"]
+    assert cli._without_credentials(words) == [
+        "posts",
+        "--",
+        "token=REDACTED",
+        "accessToken=REDACTED",
+        "X-Api-Key=REDACTED",
+        "https://REDACTED@host/x?key=REDACTED",
+    ]
+    words = ["posts?page_token=a", "hide_secret=b", "--", "--"]
+    assert cli._without_credentials(words) == words
+
+
+def test_a_checkpoint_does_not_keep_the_password_of_a_base_url(tmp_path, monkeypatch):
+    monkeypatch.setattr(CliToy, "_source", lambda self: "https://me:hunter2@toy.test/api")
+    assert run("toy", "posts", "--checkpoint", "state.json", "--total", "1")[0] == 0
+    saved = (tmp_path / "state.json").read_text()
+    assert "hunter2" not in saved
+    assert json.loads(saved)["source"] == "https://REDACTED@toy.test/api"

@@ -1114,6 +1114,11 @@ class _Progress:
             data = json.loads(text)
         except ValueError:
             data = None
+        if isinstance(data, dict) and "command" in data:
+            raise ConfigurationError(
+                f"{self.path} holds the progress of a socialreaper command, which only the "
+                "command can continue; give this query another file"
+            )
         if not isinstance(data, dict) or "checkpoint" not in data:
             raise ConfigurationError(
                 f"{self.path} is not a progress file; give this query another file, or delete "

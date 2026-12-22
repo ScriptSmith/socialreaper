@@ -130,7 +130,8 @@ counts for the videos still to come.
 A progress file written by another version of socialreaper may be refused
 too; delete it to start again. 2.0.0b2 refuses the files of 2.0.0b1.
 
-The command line does the same with `--checkpoint FILE`. See [](cli.md).
+The command line follows the same rules with `--checkpoint FILE`, in a file of
+its own kind that `resumable()` refuses. See [](cli.md).
 
 ## After an error
 

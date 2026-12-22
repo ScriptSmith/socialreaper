@@ -52,8 +52,18 @@ from .exceptions import (
     SocialReaperError,
     _CredentialsError,
 )
-from .http import CREDENTIAL_PARAMS
-from .query import DONE, Limited, Query, State
+from .http import without_userinfo
+from .openapi import credential_argument
+from .query import (
+    Limited,
+    Query,
+    State,
+    _changed,
+    _changed_notice,
+    _fingerprint,
+    _is_done,
+    _traces,
+)
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 
 __all__ = ["main"]
@@ -1381,7 +1391,11 @@ def _prescan(command: Sequence[str]) -> tuple[_Settings, bool]:
 
 
 def _query_words(command: Sequence[str]) -> list[str]:
-    """The words of a command that say what to collect, without the run-wide options."""
+    """The words of a command that say what to collect, without the run-wide options.
+
+    They only show somebody which command a checkpoint is of. What tells
+    commands apart is the query that the words make.
+    """
     takes_value = {name: value is not None for names, value, _ in OPTIONS for name in names}
     if command and command[0] in ("paginate", "call"):
         # Their --limit is another name for --total.
@@ -1408,53 +1422,70 @@ def _query_words(command: Sequence[str]) -> list[str]:
 
 
 #: The version of the checkpoint file's format. Files of another version are refused.
-_CHECKPOINT_VERSION = 2
+_CHECKPOINT_VERSION = 3
 
 
-def _load_checkpoint(path: Path, query: Sequence[str], source: str) -> dict[str, Any] | None:
-    """What an earlier run of the same command saved in ``path``, if anything."""
+def _about(query: Query[Any], words: Sequence[str], source: str) -> dict[str, Any]:
+    """What a checkpoint file says of the command that it belongs to.
+
+    The words and the source are for messages. They hold no credentials and
+    no settings after the platform name.
+    """
+    return {
+        "version": _CHECKPOINT_VERSION,
+        "command": list(words),
+        "source": without_userinfo(source),
+        "query": _fingerprint(query),
+        "hidden": _traces(query),
+    }
+
+
+def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | None:
+    """What an earlier run of the command that ``about`` describes saved in ``path``, if anything."""
     if not path.is_file():
         return None
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
     except ValueError:
         saved = None
-    if not isinstance(saved, dict) or saved.get("version") != _CHECKPOINT_VERSION:
+    if not isinstance(saved, dict) or "checkpoint" not in saved:
         raise UsageError(
-            f"{path} is not a checkpoint this version of socialreaper can continue; delete it "
-            "to start again, or use another --checkpoint file"
+            f"{path} is not a checkpoint; use another --checkpoint file, or delete this one"
         )
-    other = saved.get("query")
-    if other != list(query):
-        shown = shlex.join(["socialreaper", *map(str, other or [])])
+    if "command" not in saved and isinstance(saved.get("query"), str):
         raise UsageError(
-            f"{path} holds the progress of another command ({shown}); delete it to start "
-            "this one, or use another --checkpoint file"
+            f"{path} holds the progress of a query in Python code, which only resumable() can "
+            "continue; use another --checkpoint file"
         )
-    if saved.get("source") != source:
+    if saved.get("version") != _CHECKPOINT_VERSION:
         raise UsageError(
-            f"{path} holds the progress of this command against {saved.get('source')}, not "
-            f"{source}; delete it to start this one, or use another --checkpoint file"
+            f"{path} was written by another version of socialreaper, and this one cannot "
+            "continue it; delete it to start again, or use another --checkpoint file"
+        )
+    if saved["query"] != about["query"]:
+        other = f"another command ({shlex.join(['socialreaper', *saved['command']])})"
+        if saved["command"] == about["command"] and saved["source"] != about["source"]:
+            other = f"this command against {saved['source']}, not {about['source']}"
+        raise UsageError(
+            f"{path} holds the progress of {other}; delete it to start this one, or use "
+            "another --checkpoint file"
         )
     return saved
 
 
 def _save_checkpoint(
-    path: Path, query: Sequence[str], source: str, checkpoint: State | None, count: int
+    path: Path,
+    about: Mapping[str, Any],
+    checkpoint: State | None,
+    count: int,
+    finished: Sequence[int | None] | None = None,
 ) -> None:
     """Record progress in ``path``.
 
-    Only the words that say what to collect are kept, with where the data
-    comes from, never the settings after the platform name, which may hold
-    credentials.
+    :param finished: The limits of the steps, if nothing but them stopped the
+        run. The same limits then have nothing more to give.
     """
-    data: dict[str, Any] = {
-        "version": _CHECKPOINT_VERSION,
-        "query": list(query),
-        "source": source,
-        "items": count,
-        "checkpoint": checkpoint,
-    }
+    data = {**about, "items": count, "finished": finished, "checkpoint": checkpoint}
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(data), encoding="utf-8")
@@ -1464,39 +1495,33 @@ def _save_checkpoint(
 def _without_credentials(words: Sequence[str]) -> list[str]:
     """The words with the values of credential parameters hidden, as a checkpoint keeps them.
 
-    A credential can be given as ``name=value``, inside the query string of
-    a path, or to a step's option, as in ``--api-key KEY``. Hiding its value
-    also lets it change between runs.
+    A credential can be given as ``name=value``, inside a URL, or to a step's
+    option, as in ``--api-key KEY``.
     """
     hidden: list[str] = []
     rest = iter(words)
     for word in rest:
-        name, separator, _ = word.partition("=")
-        if word == "--":
-            # What follows -- is a value, whatever it looks like.
+        # What follows -- is a value, even if it looks like an option.
+        value = next(rest, None) if word == "--" else None
+        if value is not None:
             hidden.append(word)
-            value = next(rest, None)
-            if value is not None:
-                hidden.append(value)
-            continue
-        if word.startswith("--") and name[2:].replace("-", "_").lower() in CREDENTIAL_PARAMS:
+            word = value
+        name, separator, _ = word.partition("=")
+        if credential_argument(name.lstrip("-")):
             if separator:
                 word = f"{name}=REDACTED"
-            elif next(rest, None) is not None:
+            elif value is None and word.startswith("--") and next(rest, None) is not None:
                 hidden += [word, "REDACTED"]
                 continue
-        elif separator and name.lower() in CREDENTIAL_PARAMS:
-            word = f"{name}=REDACTED"
         elif "?" in word:
             path, _, query = word.partition("?")
             pairs = parse_qsl(query, keep_blank_values=True)
-            if any(key.lower() in CREDENTIAL_PARAMS for key, _ in pairs):
+            if any(credential_argument(key) for key, _ in pairs):
                 shown = [
-                    (key, "REDACTED" if key.lower() in CREDENTIAL_PARAMS else value)
-                    for key, value in pairs
+                    (key, "REDACTED" if credential_argument(key) else value) for key, value in pairs
                 ]
                 word = f"{path}?{urlencode(shown)}"
-        hidden.append(word)
+        hidden.append(without_userinfo(word))
     return hidden
 
 
@@ -1601,9 +1626,11 @@ def _run(
 ) -> int:
     """Collect ``query`` into the output, recording progress if asked to.
 
-    :param words: The words of the command that say what to collect, which
-        is what a checkpoint is kept for.
+    :param words: The words of the command that say what to collect, for a
+        checkpoint to show.
     """
+    about = _about(query, words, client._source())
+    limits = [limit for _, limit in query._limits]
     if settings.with_parent:
         query = query.with_parent(settings.with_parent)
     skipped = 0
@@ -1636,12 +1663,24 @@ def _run(
     if checkpoint_path and settings.output and _same_file(Path(settings.output), checkpoint_path):
         raise UsageError("-o and --checkpoint name the same file")
     show_progress = _wants_progress(settings, stdout, stderr)
-    source = client._source()
-    saved = _load_checkpoint(checkpoint_path, words, source) if checkpoint_path else None
-    resumed = saved.get("checkpoint") if saved else None
+    saved = _load_checkpoint(checkpoint_path, about) if checkpoint_path else None
+    resumed = saved["checkpoint"] if saved else None
     before = int(saved.get("items") or 0) if saved else 0
-    if checkpoint_path and resumed is not None:
-        if resumed.get("done") is True:
+    if checkpoint_path and saved:
+        changed = _changed(saved.get("hidden"), about["hidden"])
+        if changed:
+            stderr.write(f"{_changed_notice(checkpoint_path, changed)}\n")
+    if checkpoint_path and saved and resumed is not None:
+        raised = query._raised(resumed)
+        if raised is not None:
+            step, lower, higher = raised
+            raise UsageError(
+                f"the --limit of {_command(step)} was {lower} in an earlier run and is {higher} "
+                "now. That run has gone past lists that the lower limit cut short, and the rest "
+                f"of their items would stay missing. Go on with --limit {lower}, or delete "
+                f"{checkpoint_path} to start again."
+            )
+        if _is_done(resumed) or saved.get("finished") == limits:
             stderr.write(
                 f"{checkpoint_path} records a finished run of this command; "
                 "delete it to run the command again\n"
@@ -1668,7 +1707,7 @@ def _run(
 
     def write_out() -> None:
         if pending.catch_up(iterator.checkpoint) and checkpoint_path is not None and save_as_we_go:
-            _save_checkpoint(checkpoint_path, words, source, pending.written, before + writer.count)
+            _save_checkpoint(checkpoint_path, about, pending.written, before + writer.count)
 
     if checkpoint_path is not None:
         iterator._before_io = write_out
@@ -1732,16 +1771,15 @@ def _run(
         stderr.write(message)
         raise
     written = pending.written
-    if finished and stopped is None:
+    ended = finished and stopped is None
+    if ended:
         written = iterator.checkpoint
-        if not _reaches(written, total):
-            # Only a step's own limit stopped it, and another limit makes another command.
-            written = dict(DONE)
     if all_skipped:
         # The next run tries what this one skipped again, as after any failure.
         written = resumed
     if checkpoint_path:
-        _save_checkpoint(checkpoint_path, words, source, written, before + writer.count)
+        by_steps = limits if ended and not _reaches(written, total) else None
+        _save_checkpoint(checkpoint_path, about, written, before + writer.count, by_steps)
     untouched = ""
     if kept and settings.output and not before:
         state = "is as it was" if Path(settings.output).exists() else "was not created"
@@ -2142,7 +2180,7 @@ def _main(
             # Help reads the line without calling anything, so it needs no credentials.
             _build(_make_client(cls, words, dry=True), words, out, dry=True)
         client = _make_client(cls, words, env_file=early.env_file)
-        # What a checkpoint is kept for: the platform and the steps, without
+        # What a checkpoint shows of the command: the platform and the steps, without
         # the settings, which may hold credentials, or the run-wide options.
         query_words = [name.lower(), *_without_credentials(_query_words(words.remaining()))]
         # Starting points build their first request as soon as they are

@@ -158,16 +158,29 @@ they all stopped before their first item, the file is replaced as usual.
   line on standard error says that the file is being written.
 - JSON output cannot be added to, so it does not work with `--checkpoint`.
 - The file belongs to one command, and any other command refuses it. What
-  counts is the platform, the steps and their arguments. Settings after the
-  platform name, credentials among them, are not stored in the file and can
-  change between runs, and so can options such as `-o`, `--total` and `-v`.
-  The value of a parameter or option with a credential's name, such as
-  `access_token=...` after `paginate` or `--api-key ...` on a step of a
-  platform of your own, is not stored either.
+  counts is the platform, the steps and their arguments, however they are
+  written: `--limit 12` is `--limit=12`, and options can come in another order.
+  Settings after the platform name, credentials among them, are not stored in
+  the file and can change between runs, and so can options such as `-o`,
+  `--total` and `-v`. A setting that says where the data comes from, such as
+  the instance of Mastodon, has to stay the same.
+- The number given to a step's `--limit` can change between runs. A higher one
+  continues from where the step stopped. It is refused for a later step, such
+  as `comments` above, once the run has gone past a video that had more
+  comments than the old limit, since the rest of them would stay missing. Go on
+  with the old limit, or delete the file to start again. Giving a step a
+  `--limit` that it did not have, or taking one away, makes another command.
 - A `--total` counts the items of every run together. A run that stopped at
-  its `--total` can be continued with a higher one, or with none.
+  its `--total` can be continued with a higher one, or with none. The `--limit`
+  of `paginate` and `call` works the same way.
+- The value of a parameter or option with a credential's name, such as
+  `access_token=...` after `paginate`, is not stored, and the command continues
+  after it has changed. A line on standard error then names the parameter,
+  because `key` or `token` can be something other than a credential. Commands
+  that differ only in such a value need a file each.
 - A checkpoint file made by another version of socialreaper may be refused;
-  delete it to start again.
+  delete it to start again. The files of `resumable()` in Python are of another
+  kind, and neither can continue the other's.
 
 | Option | Meaning |
 | --- | --- |
