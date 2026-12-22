@@ -3824,7 +3824,7 @@ def test_a_disk_that_fills_up_is_left_with_whole_items(tmp_path, small_disk, opt
 
 
 def test_an_array_is_whole_after_the_disk_fills_up(tmp_path, small_disk):
-    small_disk.room = 300
+    small_disk.room = 310
     status, _, err = run("toy", "posts", "comments", "-o", "c.json")
     assert (status, err) == (2, "socialreaper: cannot write c.json: No space left on device\n")
     found = [item["id"] for item in json.loads((tmp_path / "c.json").read_text())]
