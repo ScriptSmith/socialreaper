@@ -41,6 +41,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol, runtime_checkable
+from urllib.parse import quote_plus
 
 import httpx
 
@@ -57,10 +58,12 @@ __all__ = [
 
 
 def _credential_pattern(names: Iterable[str]) -> re.Pattern[str]:
-    return re.compile(rf"(?i)\b({'|'.join(map(re.escape, sorted(names)))})=([^&\s\"']+)")
+    listed = "|".join(map(re.escape, sorted(names)))
+    return re.compile(rf"(?i)(?:\b|(?<=[?&]))({listed})=([^&\s\"']+)")
 
 
-# The query parameters whose values the log filter hides, in lower case.
+# The query parameters whose values the log filter hides, in lower case, by their
+# names and by what those look like in a URL.
 _hidden_params = set(CREDENTIAL_PARAMS)
 _URL_CREDENTIAL = _credential_pattern(_hidden_params)
 _hiding = threading.Lock()
@@ -75,9 +78,10 @@ def hide_param(name: str) -> None:
     another name.
     """
     global _URL_CREDENTIAL
+    forms = {name.lower(), quote_plus(name).lower()}
     with _hiding:
-        if name.lower() not in _hidden_params:
-            _hidden_params.add(name.lower())
+        if not forms <= _hidden_params:
+            _hidden_params.update(forms)
             _URL_CREDENTIAL = _credential_pattern(_hidden_params)
 
 

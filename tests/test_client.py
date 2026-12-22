@@ -1963,19 +1963,30 @@ def test_credentials_in_urls_are_hidden_from_httpx_logs(caplog):
     logging.getLogger("httpx").info(
         'HTTP Request: %s %s "%s"', "GET", "https://api.test/posts?api_key=s3cret-value&q=1", "200"
     )
+    logging.getLogger("httpx").info("GET https://api.test/posts?subscription-key=s3cret-value")
     assert "s3cret-value" not in caplog.text
     assert "api_key=REDACTED&q=1" in caplog.text
 
 
-def test_a_query_auths_parameter_is_hidden_from_httpx_logs_whatever_its_name(caplog):
+@pytest.mark.parametrize(
+    ("name", "sent"),
+    [
+        ("App_Key", "App_Key"),
+        ("auth[token]", "auth%5Btoken%5D"),
+        ("$key", "%24key"),
+        ("CL\u00c9 1", "CL%C3%89+1"),
+        ("-k", "-k"),
+    ],
+)
+def test_a_query_auths_parameter_is_hidden_from_httpx_logs_whatever_its_name(caplog, name, sent):
     caplog.set_level(logging.INFO, logger="httpx")
     with serve(Answer) as (address, server):
-        client = Client(QueryAuth("App_Key", "abc+/=s3cret"), base_url=address)
+        client = Client(QueryAuth(name, "abc+/=s3cret"), base_url=address)
         with client:
             client.fetch("x", params={"q": 1})
-    assert server.seen[0][0] == "/x?q=1&App_Key=abc%2B%2F%3Ds3cret"
+    assert server.seen[0][0] == f"/x?q=1&{sent}=abc%2B%2F%3Ds3cret"
     assert "s3cret" not in caplog.text
-    assert "x?q=1&App_Key=REDACTED " in caplog.text
+    assert f"x?q=1&{sent}=REDACTED " in caplog.text
 
 
 def test_a_token_given_as_a_parameter_is_hidden_from_logs_and_errors(caplog):
