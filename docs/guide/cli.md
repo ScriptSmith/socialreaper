@@ -76,10 +76,18 @@ When the items go to a file or a pipe, a progress line on the terminal shows
 how many have come and how fast, the requests sent, how many requests the rate
 limit has left (where the platform says), and how long any wait for a rate
 limit or a retry has to go. With `--total` it has a bar and an estimate of the
-time left. It needs the `cli` extra; `--progress never` turns it off.
+time left. It needs the `cli` extra, and a line says so when that is missing.
+`--progress never` turns both off.
 
 ```text
 ⠼ Mastodon → posts.jsonl ━━━━━━━━━━━━╺━━━  800/1000 52/s 0:00:04 21 requests, 279 left
+```
+
+Without a progress line, as in cron or when the items go to the terminal, each
+wait of five seconds or more for a rate limit prints a line on standard error:
+
+```text
+github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit)
 ```
 
 | Option | Meaning |

@@ -141,7 +141,8 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
     (
         ("--max-wait",),
         "SECONDS",
-        "Longest rate-limit wait to sit out. 0 never waits, -1 waits as long as it takes.",
+        "Longest rate-limit wait to sit out. Default: 900, which is 15 minutes. 0 never "
+        "waits, -1 waits as long as it takes.",
     ),
     (
         ("--page-size",),
@@ -1579,6 +1580,8 @@ def _run(
     display = (
         _ProgressLine(stderr, client, label, total, before, log_handler) if show_progress else None
     )
+    if display is None and not settings.verbose:
+        _announce_waits(client, stderr)
     status = 0
     message = ""
     stopped: BaseException | None = None
@@ -1677,12 +1680,38 @@ def _wants_progress(settings: _Settings, stdout: IO[str], stderr: IO[str]) -> bo
         if not _rich_installed():
             raise UsageError("--progress needs the rich package: pip install 'socialreaper[cli]'")
         return True
-    return (
+    wanted = (
         _is_terminal(stderr)
         and (settings.output is not None or not _is_terminal(stdout))
         and os.environ.get("TERM") != "dumb"
-        and _rich_installed()
     )
+    if wanted and not _rich_installed():
+        stderr.write(
+            "no progress line, as it needs the rich package: pip install 'socialreaper[cli]', "
+            "or give --progress never\n"
+        )
+        return False
+    return wanted
+
+
+def _announce_waits(client: Client, stderr: IO[str]) -> None:
+    """Print a line before each wait for a rate limit that is long enough to look like a hang.
+
+    Waits before retries need none, since the client logs a warning for each.
+    """
+    sleep = client._sleep
+
+    def announced(seconds: float) -> None:
+        # The usual space between two requests is no wait for a limit.
+        long = seconds >= 5 and seconds > client._limiter.min_interval
+        if long and client.stats.waiting == "rate limit":
+            stderr.write(
+                f"{client.name}: rate limit reached; waiting {_duration(seconds)} "
+                "(Ctrl-C to stop, --max-wait to limit)\n"
+            )
+        sleep(seconds)
+
+    client._sleep = announced
 
 
 def _duration(seconds: float) -> str:
@@ -2008,6 +2037,8 @@ def _main(
         if settings.max_wait is not None:
             client.max_wait = None if settings.max_wait < 0 else settings.max_wait
         if not isinstance(query, Query):
+            if not settings.verbose:
+                _announce_waits(client, err)
             query()
             return 0
         return _run(query, settings, query_words, out, err, client, handler)

@@ -190,6 +190,10 @@ is final. The old names are gone without aliases.
 
 ### Fixed: waiting and retries
 
+- The command says so when it waits five seconds or more for a rate limit and
+  shows no progress line. Such a wait can last 15 minutes and looked like a
+  hang. It also says when the progress line is missing because rich is not
+  installed.
 - No retry is sent before the time in `Retry-After`, whatever the retry policy
   returns.
 - After a throttle that is not retried, later requests on the same client wait

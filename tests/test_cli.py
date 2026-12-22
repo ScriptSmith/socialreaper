@@ -1045,7 +1045,7 @@ def test_the_exit_status_says_whether_trying_again_later_helps(monkeypatch, answ
     for argv in (("posts",), ("posts", "-o", "p.jsonl"), ("fetch", "posts"), ("paginate", "posts")):
         status, _, err = run("toy", *argv)
         assert status == expected, (argv, err)
-        assert err.startswith("error: toy: "), argv
+        assert "error: toy: " in err, argv
 
 
 def test_the_exit_status_of_each_kind_of_error():
@@ -1079,6 +1079,7 @@ def test_help_at_every_level():
     assert "toy" in out
     assert "--checkpoint FILE" in out
     assert "exit status: 0 success, 1 failed, 2 wrong command line" in out
+    assert f"Default: {CliToy().max_wait:.0f}, which is 15 minutes." in out
     assert run("--help")[1] == out
 
     _, out, _ = run("toy", "--help")
@@ -1580,6 +1581,92 @@ def test_progress_needs_rich(monkeypatch):
     assert status == 2
     assert "pip install 'socialreaper[cli]'" in err
     assert run("toy", "posts")[0] == 0
+
+
+def test_progress_that_would_show_says_that_it_needs_rich(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_rich_installed", lambda: False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    note = "no progress line, as it needs the rich package: pip install 'socialreaper[cli]', or"
+    for argv, out, noted in (
+        (["-o", "p.jsonl"], Terminal(), True),
+        ([], io.StringIO(), True),
+        ([], Terminal(), False),
+        (["-o", "p.jsonl", "--progress", "never"], Terminal(), False),
+    ):
+        err = Terminal()
+        assert main(["toy", "posts", *argv], platforms={"toy": CliToy}, stdout=out, stderr=err) == 0
+        assert (err.getvalue().count(note) == 1) == noted, argv
+
+
+ANNOUNCED = "toy: rate limit reached; waiting {} (Ctrl-C to stop, --max-wait to limit)\n"
+
+
+def wait_first(*answers: Any) -> Callable[[CliToy], None]:
+    """Make each client the command line creates get ``answers`` before real data."""
+    return lambda client: client.server.failures.extend(answers)
+
+
+@pytest.mark.parametrize(
+    "argv", [("posts",), ("fetch", "posts"), ("paginate", "posts"), ("posts", "--progress=never")]
+)
+def test_a_long_wait_for_a_rate_limit_is_announced_once(monkeypatch, argv):
+    monkeypatch.setattr(CliToy, "on_create", wait_first((429, {"Retry-After": "760"})))
+    status, _, err = run("toy", *argv)
+    assert (status, err) == (0, ANNOUNCED.format("12m 40s"))
+
+
+def test_each_long_wait_has_a_line_of_its_own(monkeypatch):
+    # The API names no wait, so the client's own grow: 5 seconds, then 10.
+    monkeypatch.setattr(CliToy, "on_create", wait_first(429, 429))
+    status, _, err = run("toy", "posts")
+    assert (status, err) == (0, ANNOUNCED.format("5s") + ANNOUNCED.format("10s"))
+
+    def empty_window(client: CliToy) -> None:
+        def handle(request: Request):
+            answer = client.server(request)
+            assert not isinstance(answer, TransportError)
+            headers = {"x-remaining": "0", "x-reset": str(client._time() + 60)}
+            return json_response(answer.json(), 200, headers)
+
+        client._transport._handler = handle
+
+    monkeypatch.setattr(CliToy, "on_create", empty_window)
+    status, out, err = run("toy", "posts", "--limit", "4")
+    assert (status, len(lines(out))) == (0, 4)
+    assert err == ANNOUNCED.format("1m 00s")
+
+
+def test_other_waits_are_not_announced_as_rate_limits(monkeypatch):
+    # Too short to notice.
+    monkeypatch.setattr(CliToy, "on_create", wait_first((429, {"Retry-After": "4"})))
+    status, _, err = run("toy", "posts")
+    assert (status, err) == (0, "")
+    # A retry, which the client logs as a warning.
+    monkeypatch.setattr(CliToy, "on_create", wait_first((500, {"Retry-After": "30"})))
+    status, _, err = run("toy", "posts")
+    assert (status, err) == (0, "")
+
+    # The usual space between two requests.
+    def slow(client: CliToy) -> None:
+        client._limiter.min_interval = 10.0
+
+    monkeypatch.setattr(CliToy, "on_create", slow)
+    status, _, err = run("toy", "posts")
+    assert (status, err) == (0, "")
+
+
+def test_a_wait_that_shows_already_is_not_announced(tmp_path, monkeypatch):
+    monkeypatch.setattr(CliToy, "on_create", wait_first((429, {"Retry-After": "760"})))
+    for argv in (("posts",), ("fetch", "posts")):
+        status, _, err = run("toy", *argv, "-v")
+        assert status == 0
+        assert "toy: waiting 760s for the rate limit\n" in err
+        assert "rate limit reached" not in err
+    monkeypatch.setenv("TERM", "xterm-256color")
+    err = Terminal()
+    argv = ["toy", "posts", "-o", "p.jsonl"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=Terminal(), stderr=err) == 0
+    assert "rate limit reached" not in err.getvalue()
 
 
 def test_progress_says_what_the_client_is_waiting_for():
