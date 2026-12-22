@@ -313,6 +313,9 @@ is final. The old names are gone without aliases.
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that
   was refused did not carry it.
+- Queries that share a Bluesky client renew an expired session once. A refusal of
+  the old token that came late used to throw away the new one. A search that
+  moves to the session no longer renews a token that still works.
 
 ### Fixed: waiting and retries
 
@@ -329,6 +332,12 @@ is final. The old names are gone without aliases.
 - Queries that share a client no longer send requests they had queued into a
   window that closed while they waited, and `max_wait` applies to them.
 - Repeated throttles that name a wait of one second back off.
+- A request that is refused without credentials, such as a `fetch` of an address
+  on another host, is sent once. With credentials that can be renewed, such as
+  those of Twitch or Bluesky, it used to be sent twice.
+- When Bluesky throttles a search that has moved to the account's service, only
+  requests to that service wait. The client used to hold back those to the public
+  host instead.
 - GitHub GraphQL rate limits of every kind raise `RateLimitError` with the wait
   GitHub asks for.
 - A 429 from GitHub that does not say how long to wait is waited out for a
@@ -454,7 +463,12 @@ is final. The old names are gone without aliases.
   steps because they have no return annotation: with `--help`, and when a line
   names one.
 - `Auth.invalidate()` is called only when the refused request carried
-  credentials.
+  credentials. A request refused without them is sent again only if
+  `Client._recover` returns `True`, where it used to be sent again as it was.
+- `Client._bucket` is asked each time a request is about to be sent, since
+  `_recover` can change where it goes. It used to be asked once.
+- `Client._error` should only describe the response. What has to change on the
+  client goes in `_recover`.
 - `Client._credential_hosts()` includes the base URL's port by default when it
   is not the usual one.
 - `socialreaper.transport.hide_param(name)` hides a query parameter in httpx's

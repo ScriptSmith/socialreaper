@@ -128,7 +128,8 @@ class Auth:
         """Forget fetched credentials, after the API rejected them.
 
         Called for an authentication error in answer to a request that
-        carried them, and not for one sent without them.
+        carried them, and not for one sent without them, or with ones that
+        have been replaced since.
         """
 
     def secrets(self) -> tuple[str, ...]:

@@ -143,16 +143,6 @@ class _Session(Auth):
             }
         )
 
-    @property
-    def renewable(self) -> bool:
-        """Whether a new access token can be had without logging in."""
-        return self._refresh is not None
-
-    @property
-    def replaceable(self) -> bool:
-        """Whether a new access token can be had at all, by renewing or by logging in."""
-        return self.renewable or bool(self.identifier and self.password)
-
     def needs(self, request: Request) -> bool:
         return request.url.startswith(self.service + "/")
 
@@ -167,6 +157,10 @@ class _Session(Auth):
             if self._accept(response):
                 return
             self._refuse(client, response, "refreshSession")
+            error = self._failure(client, response, "refreshSession", AuthenticationError)
+            if error.code in _ACCOUNT_OFF:
+                # A login would be turned down for the same reason.
+                raise error
             _retire_secret(self._replaced, self._refresh)
             self._refresh = None
         if not (self.identifier and self.password):
@@ -184,12 +178,6 @@ class _Session(Auth):
         return request.with_headers(Authorization=f"Bearer {self._access}")
 
     def invalidate(self) -> None:
-        # Bluesky._error has already called expire() for the response that
-        # turned the token down.
-        pass
-
-    def expire(self) -> None:
-        """Forget the access token, so that the next request that needs it renews it."""
         _retire_secret(self._replaced, self._access)
         self._access = None
 
@@ -697,11 +685,7 @@ class Bluesky(Client):
         if remaining is None:
             return None
         try:
-            return RateLimit(
-                int(remaining),
-                self._until(response.headers.get("ratelimit-reset")),
-                self._bucket(response.request),
-            )
+            return RateLimit(int(remaining), self._until(response.headers.get("ratelimit-reset")))
         except ValueError:
             return None
 
@@ -724,8 +708,7 @@ class Bluesky(Client):
                 response, RateLimitError, message=message, code=code, retry_after=wait
             )
         if name in ("ExpiredToken", "InvalidToken"):
-            error = self._failure(response, AuthenticationError, message=message, code=code)
-            return self._expired(response, error)
+            return self._failure(response, AuthenticationError, message=message, code=code)
         if name in _ACCOUNT_OFF and status == 401:
             # The session's own account: no other parent would fare any better.
             return self._failure(response, AuthenticationError, message=message or name, code=code)
@@ -738,48 +721,35 @@ class Bluesky(Client):
             return self._failure(response, BadRequestError, message=message or name, code=code)
         if status in (401, 403) and not response.credentials_sent:
             return self._refused(response, message, code)
-        return self._expired(response, self._failure(response, message=message or name, code=code))
-
-    def _expired(self, response: Response, error: ApiError) -> ApiError:
-        """``error``, after forgetting the access token if it was the one turned down.
-
-        Decided here for each response, since concurrent queries on one
-        client send public and signed requests in any order.
-        """
-        if (
-            isinstance(error, AuthenticationError)
-            and self._session is not None
-            and response.credentials_sent
-        ):
-            self._session.expire()
-        return error
+        return self._failure(response, message=message or name, code=code)
 
     def _refused(self, response: Response, message: str, code: str | None) -> ApiError:
         """The error for a request that was turned away for having no session."""
-        request = response.request
-        method = _nsid(request.url)
-        if self._session is None:
-            if method in SEARCH:
-                text = (
-                    "Bluesky refused this post search without credentials (it gives away "
-                    "the first page of results at most): pass identifier and app_password"
-                )
-            else:
-                text = f"{method} needs credentials: pass identifier and app_password"
-            return self._failure(response, AuthenticationError, message=text, code=code)
-        if not request.url.startswith(("http://", "https://")):
-            # The client retries after an authentication error, and from now
-            # on this method goes through the session. That retry is the
-            # client's one chance to renew the access token, which may be a
-            # saved one that has run out, so it is replaced first, by renewing
-            # it or by logging in. Without either it is tried as it is. A
-            # refusal that was already on its way when another moved the
-            # method leaves the token to that one.
-            if method not in self._session_only and self._session.replaceable:
-                self._session.expire()
-            self._session_only.add(method)
-        text = message or f"{method} was refused without a session"
+        method = _nsid(response.request.url)
+        if self._session is not None:
+            text = message or f"{method} was refused without a session"
+        elif method in SEARCH:
+            text = (
+                "Bluesky refused this post search without credentials (it gives away "
+                "the first page of results at most): pass identifier and app_password"
+            )
+        else:
+            text = f"{method} needs credentials: pass identifier and app_password"
         return self._failure(response, AuthenticationError, message=text, code=code)
+
+    def _recover(self, error: ApiError) -> bool:
+        """Send a method that was refused without a session through the session from now on."""
+        response = error.response
+        if (
+            self._session is None
+            or not isinstance(error, AuthenticationError)
+            or response is None
+            or response.credentials_sent
+            or response.request.url.startswith(("http://", "https://"))
+        ):
+            return False
+        self._session_only.add(_nsid(response.request.url))
+        return True
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]

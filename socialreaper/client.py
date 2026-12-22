@@ -494,6 +494,10 @@ class Client:
     def _error(self, response: Response) -> ApiError | None:
         """The error a response amounts to, or ``None`` if it succeeded.
 
+        It only describes the response. What the client has to do about an
+        error goes in :meth:`_recover` or in the auth's
+        :meth:`~socialreaper.auth.Auth.invalidate`.
+
         An override need not know every failure. When it gives ``None`` for a
         status of 400 or more, the client raises the error that this method
         makes of the response.
@@ -581,18 +585,34 @@ class Client:
         return named or port is None or port == _DEFAULT_PORTS[url.scheme]
 
     def _bucket(self, request: Request) -> str:
-        """Which rate limit a request counts against, for APIs with several."""
+        """Which rate limit a request counts against, for APIs with several.
+
+        Asked each time the request is about to be sent. ``request`` is as
+        the platform code made it. If the bucket depends on where
+        :meth:`_prepare` sends it, call that here.
+        """
         return ""
 
     def _recover(self, error: ApiError) -> bool:
         """Whether whatever caused ``error`` has been put right, so that the request can be sent again.
 
-        Asked about each error that :meth:`_error` returns, at most once for
-        each request, before the retry policy. Return ``True`` after
-        marking what is out of date, such as an identifier that the service
-        has changed, so that the auth's :meth:`~socialreaper.auth.Auth.ready`
-        reports it and :meth:`~socialreaper.auth.Auth.acquire` fetches it
-        again before the request is sent once more.
+        Asked about each error that :meth:`_error` returns, before the retry
+        policy, until it has returned ``True`` once for the request. Return
+        ``True`` after marking what is out of date, such as an identifier
+        that the service has changed, so that the auth's
+        :meth:`~socialreaper.auth.Auth.ready` reports it and
+        :meth:`~socialreaper.auth.Auth.acquire` fetches it again before the
+        request is sent once more. Or do so after changing where
+        :meth:`_prepare` sends the request.
+
+        Queries that run together share the client. If another one has put
+        the cause right while this error was on its way, return ``True`` too.
+
+        The client renews credentials without asking. It does that for the
+        first :class:`~socialreaper.AuthenticationError` of a request, if
+        the request had credentials (``error.response.credentials_sent``)
+        and the auth is ``refreshable``. One that was refused without
+        credentials is sent again only if this returns ``True``.
         """
         return False
 
@@ -730,9 +750,10 @@ class Client:
             _check_url(request.url)
         except TransportError as exc:
             raise NetworkError(str(exc), platform=self.name or None, request=request) from exc
-        bucket = self._bucket(request)
         while True:
+            # _recover can change where a request goes, and with that its bucket.
             prepared = self._prepare(request)
+            bucket = self._bucket(request)
             # Only the part of the wait that the API asked for counts against
             # max_wait. The spacing between requests is always sat out.
             blocked = self._limiter.blocked(self._clock(), bucket)
@@ -797,6 +818,7 @@ class Client:
                 error = _censored(error, self._auth, request)
                 if (
                     isinstance(error, AuthenticationError)
+                    and response.credentials_sent
                     and self._auth.refreshable
                     and not refreshed
                 ):
@@ -804,8 +826,8 @@ class Client:
                     # Concurrent requests refused the same credentials renew
                     # them once: credentials a neighbour forgot or fetched
                     # since this request went out are not the ones the API
-                    # refused. A request sent without them refused nothing.
-                    if response.credentials_sent and applied[-1] == self._renewals:
+                    # refused.
+                    if applied[-1] == self._renewals:
                         self._renewals += 1
                         self._auth.invalidate()
                     continue

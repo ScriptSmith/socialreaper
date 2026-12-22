@@ -25,6 +25,7 @@ from socialreaper import (
     NotFoundError,
     Query,
     QuotaExceededError,
+    RateLimitError,
     Request,
     Retry,
     ServerError,
@@ -555,57 +556,71 @@ def test_a_session_that_is_not_a_json_object_is_a_configuration_error():
             Bluesky(session=wrong)
 
 
-def test_a_saved_session_is_renewed_when_a_method_moves_to_it():
-    def page(*uris: str, cursor: str | None = None) -> Any:
-        return json_response({"posts": [{"uri": uri} for uri in uris], "cursor": cursor})
+REFUSED = json_response(text="", status=403)
 
+
+def sent(transport: MockTransport) -> list[tuple[str, str | None]]:
+    """The host, method and token of each request."""
+    return [
+        (request.url.replace("/xrpc/", " "), request.headers.get("Authorization"))
+        for request in transport.requests
+    ]
+
+
+def test_a_saved_session_that_has_run_out_is_renewed_when_a_method_moves_to_it(collect):
+    page = json_response({"posts": [{"uri": "at://a/x/1"}], "cursor": "abc"})
+    last = json_response({"posts": [{"uri": "at://a/x/2"}]})
+    public, service = "https://api.bsky.app", "https://bsky.social"
+    search, server = "app.bsky.feed.searchPosts", "com.atproto.server"
+    moved = [
+        (f"{public} {search}", None),
+        (f"{public} {search}", None),
+        (f"{service} {search}", "Bearer access-0"),
+    ]
+
+    # The request that is moved is refused twice: for having no session, and
+    # then for its token.
     earlier = {"accessJwt": "access-0", "refreshJwt": "refresh-0", "did": "did:plc:me"}
-    client, transport = signed_in(
-        page("at://a/x/1", "at://a/x/2", cursor="abc"),
-        json_response(text="", status=403),
-        session(1),
-        page("at://a/x/3"),
-        session=earlier,
-        page_size=2,
-    )
-    # The saved access token may have run out, and the retry through the
-    # session is the client's one chance to renew it, so it is renewed first.
-    assert len(client.search("cats").collect()) == 3
-    assert [request.url.rsplit(".", 1)[-1] for request in transport.requests] == [
-        "searchPosts",
-        "searchPosts",
-        "refreshSession",
-        "searchPosts",
+    client, transport = signed_in(page, REFUSED, EXPIRED, session(1), last, session=earlier)
+    assert len(collect(client.search("cats"))) == 2
+    assert sent(transport) == [
+        *moved,
+        (f"{service} {server}.refreshSession", "Bearer refresh-0"),
+        (f"{service} {search}", "Bearer access-1"),
     ]
-    assert transport.requests[2].headers["Authorization"] == "Bearer refresh-0"
-    assert transport.requests[3].headers["Authorization"] == "Bearer access-1"
 
-    # Without a refresh token the access token is tried, as it is all there is.
-    client, transport = offline(
-        page("at://a/x/1", cursor="abc"),
-        json_response(text="", status=403),
-        page("at://a/x/2"),
-        session={"accessJwt": "access-0"},
-    )
-    assert len(client.search("cats").collect()) == 2
-    assert transport.requests[2].headers["Authorization"] == "Bearer access-0"
-
-    # With a password as well, a login replaces it.
+    # With a password and no refresh token, a login replaces it.
     client, transport = signed_in(
-        page("at://a/x/1", cursor="abc"),
-        json_response(text="", status=403),
-        session(1),
-        page("at://a/x/2"),
-        session={"accessJwt": "access-0"},
+        page, REFUSED, EXPIRED, session(1), last, session={"accessJwt": "access-0"}
     )
-    assert len(client.search("cats").collect()) == 2
-    assert [request.url.rsplit(".", 1)[-1] for request in transport.requests] == [
-        "searchPosts",
-        "searchPosts",
-        "createSession",
-        "searchPosts",
+    assert len(collect(client.search("cats"))) == 2
+    assert sent(transport) == [
+        *moved,
+        (f"{service} {server}.createSession", None),
+        (f"{service} {search}", "Bearer access-1"),
     ]
-    assert transport.requests[3].headers["Authorization"] == "Bearer access-1"
+
+    # Each happens once. A new token that is turned down as well ends the query.
+    client, transport = signed_in(page, REFUSED, EXPIRED, session(1), EXPIRED, session=earlier)
+    with pytest.raises(AuthenticationError, match="Token has expired"):
+        collect(client.search("cats"))
+    assert len(transport.requests) == 5
+
+    # A token that still works is not renewed.
+    for given in (earlier, {"accessJwt": "access-0"}):
+        client, transport = offline(page, REFUSED, last, session=given)
+        assert len(collect(client.search("cats"))) == 2
+        assert sent(transport) == moved
+
+
+def test_a_method_that_moves_to_a_session_in_use_leaves_its_token_alone(collect):
+    client, transport = signed_in(session(1), FEED_PAGE, REFUSED, json_response({"posts": []}))
+    collect(client.timeline())
+    assert collect(client.search("cats")) == []
+    assert sent(transport)[2:] == [
+        ("https://api.bsky.app app.bsky.feed.searchPosts", None),
+        ("https://bsky.social app.bsky.feed.searchPosts", "Bearer access-1"),
+    ]
 
 
 def test_concurrent_queries_renew_an_expired_token():
@@ -649,14 +664,51 @@ def test_concurrent_queries_renew_an_expired_token():
     ]
 
 
+def test_a_late_refusal_of_a_token_leaves_the_one_that_replaced_it_alone():
+    class Slow(MockTransport):
+        """Refuses the old token for the likes late, once the timeline has renewed it."""
+
+        async def asend(self, request: Request) -> Any:
+            answer = self._answer(request)
+            late = request.url.endswith("getActorLikes") and answer.status == 400
+            await asyncio.sleep(0.05 if late else 0.005)
+            return answer
+
+    def answer(request: Request) -> Any:
+        if request.url.endswith("refreshSession"):
+            return session(1)
+        fresh = request.headers.get("Authorization") == "Bearer access-1"
+        return FEED_PAGE if fresh else EXPIRED
+
+    transport = Slow(answer)
+    earlier = {"accessJwt": "access-0", "refreshJwt": "refresh-0"}
+    client = Bluesky(session=earlier, transport=transport)
+    instant(client)
+
+    async def together() -> list[list[Any]]:
+        return await asyncio.gather(
+            client.timeline().acollect(), client.profile("me.example").likes().acollect()
+        )
+
+    assert [len(found) for found in asyncio.run(together())] == [1, 1]
+    assert [(url.rsplit(".", 1)[-1], token) for url, token in sent(transport)] == [
+        ("getTimeline", "Bearer access-0"),
+        ("getActorLikes", "Bearer access-0"),
+        ("refreshSession", "Bearer refresh-0"),
+        ("getTimeline", "Bearer access-1"),
+        ("getActorLikes", "Bearer access-1"),
+    ]
+
+
 @pytest.mark.parametrize(
-    ("credentials", "start"),
+    ("credentials", "start", "searches"),
     [
-        ({"identifier": "me.example", "app_password": "the-app-password"}, "createSession"),
-        ({"session": {"accessJwt": "access-0", "refreshJwt": "refresh-0"}}, "refreshSession"),
+        ({"identifier": "me.example", "app_password": "the-app-password"}, "createSession", 3),
+        # The first search to move finds out that the saved token has run out.
+        ({"session": {"accessJwt": "access-0", "refreshJwt": "refresh-0"}}, "refreshSession", 4),
     ],
 )
-def test_concurrent_searches_all_carry_on_through_the_session(credentials, start):
+def test_concurrent_searches_all_carry_on_through_the_session(credentials, start, searches):
     class Slow(MockTransport):
         """Refuses the second pages of two searches late, once the first search has a session."""
 
@@ -695,8 +747,8 @@ def test_concurrent_searches_all_carry_on_through_the_session(credentials, start
     ]
     sent = [request.url.removeprefix(SERVICE) for request in transport.requests]
     assert sent.count(f"com.atproto.server.{start}") == 1
-    assert sent.count("app.bsky.feed.searchPosts") == 3
-    assert len(sent) == 10
+    assert sent.count("app.bsky.feed.searchPosts") == searches
+    assert len(sent) == 7 + searches
 
 
 def test_a_wrong_password_is_an_authentication_error():
@@ -832,22 +884,22 @@ def test_a_method_that_wants_a_session_is_learnt():
 
 def test_a_refusal_from_a_public_host_leaves_the_session_alone():
     missing = json_response({"error": "AuthMissing", "message": "Authentication Required"}, 401)
-    client, transport = signed_in(session(), FEED_PAGE, missing, missing, FEED_PAGE)
+    client, transport = signed_in(session(), FEED_PAGE, missing, FEED_PAGE)
     client.timeline().collect()
     with pytest.raises(AuthenticationError, match="Authentication Required"):
         client.fetch("https://api.bsky.app/xrpc/app.bsky.feed.getTimeline")
     client.timeline().collect()
-    # A full URL stays on its host and never gets the token, and the token
-    # is not thrown away over it: the last request reused the first one.
+    # A full URL stays on its host and never gets the token, so it is not
+    # sent again. The token is not thrown away over it either: the last
+    # request reused the first one.
     assert [request.url for request in transport.requests] == [
         SERVICE + "com.atproto.server.createSession",
         SERVICE + "app.bsky.feed.getTimeline",
         SEARCH + "app.bsky.feed.getTimeline",
-        SEARCH + "app.bsky.feed.getTimeline",
         SERVICE + "app.bsky.feed.getTimeline",
     ]
     assert "Authorization" not in transport.requests[2].headers
-    assert transport.requests[4].headers["Authorization"] == "Bearer access-1"
+    assert transport.requests[3].headers["Authorization"] == "Bearer access-1"
 
 
 @pytest.mark.parametrize(
@@ -927,7 +979,10 @@ def test_a_suspended_account_is_missing_unless_it_is_the_sessions_own():
     with pytest.raises(AuthenticationError, match="taken down") as caught:
         client.profile("me.example").likes().skip_errors().collect()
     assert caught.value.code == "AccountTakedown"
+    # The renewal is turned down for the same reason, and so would a login be.
+    assert transport.requests[2].url == SERVICE + "com.atproto.server.refreshSession"
     assert len(transport.requests) == 3
+    assert client.session["refreshJwt"] == "refresh-1"
 
 
 def test_a_page_of_html_is_still_an_error():
@@ -990,6 +1045,21 @@ def test_a_spent_allowance_holds_back_its_own_host_only():
     assert client._sleep.__self__.sleeps == []
     client.timeline().collect()
     assert client._sleep.__self__.sleeps == [3.0]
+
+
+def test_a_search_that_moved_to_the_session_is_held_back_there(collect):
+    throttled = json_response({"error": "RateLimitExceeded"}, 429, {"retry-after": "60"})
+    client, transport = signed_in(session(), FEED_PAGE, REFUSED, throttled, max_wait=10)
+    collect(client.timeline())
+    with pytest.raises(RateLimitError):
+        collect(client.search("cats"))
+    assert len(transport.requests) == 4
+    # The account's service is closed for a minute, and the host that the search left is not.
+    with pytest.raises(RateLimitError, match="longer than max_wait"):
+        collect(client.timeline())
+    transport._queue.append(json_response({"posts": []}))
+    assert client.fetch(SEARCH + "app.bsky.feed.searchPosts") == {"posts": []}
+    assert len(transport.requests) == 5
 
 
 def test_an_empty_page_with_a_cursor_is_not_the_end():

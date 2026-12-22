@@ -204,7 +204,10 @@ def _rate_limit(self, response):
 An API that asks for a pause without counting requests is `RateLimit(pause=5)`.
 If an API has several limits, `_bucket` names the one that a request counts
 against, and other requests go on while it is used up. The limit in a response is
-taken for the bucket of its request, unless `bucket` says otherwise.
+taken for the bucket of its request, unless `bucket` says otherwise. `_bucket` is
+asked each time a request is about to be sent and gets it as the step made it. If
+each host has a limit of its own, name the bucket after the URL that
+`self._prepare(request)` gives.
 
 ### Items that are known already
 
@@ -231,6 +234,10 @@ client raises the error that `Client._error` makes of it: a `ServerError` for a
 500, with the message found in the response. So a step never takes a failed
 request for an empty page. An API that answers 404 for a list with nothing in
 it needs an {class}`~socialreaper.query.Ending` around the step.
+
+`_error` only describes the response. If the client has to change something
+before the request can succeed, do that in `_recover`, which gets the error and
+says whether to send the request again. See [](#identifiers-the-service-changes).
 
 `_failure(response, SomeError, message=..., code=...)` makes an error and returns
 it, so write `return` in `_error` and `raise` elsewhere. Without a class it
@@ -343,10 +350,19 @@ class Forum(Client):
         return False
 ```
 
-`_recover` is asked about each error from `_error`, at most once for each
-request and before the retry policy. When it returns `True` the request is
-sent again, and the auth's `ready()` and `acquire()` fetch whatever was
-marked out of date.
+`_recover` is asked about each error from `_error`, before the retry policy.
+When it returns `True` the request is sent again, and the auth's `ready()` and
+`acquire()` fetch whatever was marked out of date. That happens once for each
+request, and a later error of the same request goes to the retry policy.
+
+Credentials that the service rejects need no `_recover`. At the first
+`AuthenticationError` in answer to a request that had them, the client calls the
+auth's `invalidate()`, if the auth is `refreshable`, and sends the request again
+with new ones. A request that was refused without credentials is not sent again by
+itself, since the same request would get the same answer. If it should go
+elsewhere, or with credentials the next time, change what `_prepare` or the
+auth's `needs()` goes by in `_recover`, and return `True`.
+`error.response.credentials_sent` says which of the two it was.
 
 ## Steps of your own
 

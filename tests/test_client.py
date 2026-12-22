@@ -882,6 +882,35 @@ def test_concurrent_queries_in_other_buckets_go_on_while_one_bucket_waits():
     assert max(waits["posts"]) < 1
 
 
+def test_a_request_sent_elsewhere_the_second_time_counts_against_the_limit_there(fetch):
+    class Moving(Client):
+        base_url = "https://a.test"
+        host = "https://a.test"
+
+        def _prepare(self, request):
+            return request.replace(url=f"{self.host}/{request.url}")
+
+        def _bucket(self, request):
+            return self._prepare(request).url.split("/")[2]
+
+        def _recover(self, error):
+            self.host = "https://b.test"
+            return isinstance(error, AuthenticationError)
+
+    answers = [json_response({}, 401), json_response({}, 429, {"Retry-After": "40"})]
+    client = Moving(transport=MockTransport([*answers, json_response({"ok": True})]))
+    clock = instant(client)
+    client._limiter.space("b.test", 5.0)
+    assert fetch(client, "x") == {"ok": True}
+    urls = [request.url for request in client._transport.requests]
+    assert urls == ["https://a.test/x", "https://b.test/x", "https://b.test/x"]
+    assert clock.sleeps == [40.0]
+    assert client._limiter.blocked(0.0, "a.test") == 0.0
+    assert client._limiter.blocked(0.0, "b.test") > 0.0
+    # The spacing of the second host's requests counts too.
+    assert client._limiter.delay(client._clock(), "b.test") == 5.0
+
+
 def test_quota_errors_are_not_waited_out():
     class Metered(Toy):
         def _error(self, response):
@@ -1034,8 +1063,11 @@ def test_a_refusal_of_a_request_sent_without_credentials_keeps_them(url):
     client = Client(auth, base_url="https://api.test", transport=MockTransport(answer))
     instant(client)
     client.fetch("a")
+    before = len(client._transport.requests)
     with pytest.raises(AuthenticationError):
         client.fetch(url)
+    sent = [request.url for request in client._transport.requests[before:]]
+    assert len(sent) == len(set(sent))
     assert client.fetch("b")["token"] == "Bearer token-1"
     assert state["issued"] == 1
 
