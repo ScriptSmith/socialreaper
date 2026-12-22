@@ -110,10 +110,17 @@ count as the same one, so do not let them share a file.
 
 A limit counts items over all the runs together. A query that stopped at its
 limit collects nothing more with the same limit, and a higher one continues
-from where it stopped. When a later step has a limit, as in
-`x.user("NASA").posts(limit=500)`, a higher limit gives more for the last
-parent reached and for the parents still to come. Parents before the last
-one are not visited again.
+from where it stopped. That goes for `.limit()`, for the limit of the first
+step, and for `x.user("NASA").posts(limit=500)`, which has one user.
+
+A limit on a later step counts for each parent, as in
+`channel.videos().comments(limit=20)`. A query does not go back to a video it
+has finished with, so a higher limit could not get the rest of that video's
+comments. Once a query has gone past a video that had more than 20, a higher
+limit raises a `ConfigurationError` that names the step and both limits. Go on
+with the old limit, or delete the progress file to start again. As long as no
+video has been cut short, the limit can go up. It can always be lowered, which
+counts for the videos still to come.
 
 A progress file written by another version of socialreaper may be refused
 too; delete it to start again. 2.0.0b2 refuses the files of 2.0.0b1.
@@ -202,7 +209,9 @@ async for item in iterator:
 item returned. When the iterator stops with an error while it looks for the
 next item, the checkpoint is as far as it got. It is `{"done": True}` once
 the query has finished. When a limit stopped the query it is where the query
-stopped instead, from which a query with a higher limit continues.
+stopped instead, from which a query with a higher limit continues. When the
+limit of a later step left items out on the way, it says that, so that a higher
+one is refused.
 
 ## When a list changes between runs
 

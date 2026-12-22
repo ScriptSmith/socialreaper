@@ -167,6 +167,11 @@ is final. The old names are gone without aliases.
   different query.
 - Changing the arguments of a step inherited from a mixin makes a different
   query, which refuses the progress file of the old one.
+- A higher limit on a later step, as in `videos().comments(limit=50)` after a run
+  with 20, is refused once a video has been left with comments that the lower
+  one cut off. It used to go on with the videos after that and then say that
+  the query was finished. `.limit()`, the first step's limit and `--total` can
+  still go up.
 - Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
   when a later run has a higher limit.
 - Closing an old iterator no longer overwrites newer progress.

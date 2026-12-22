@@ -36,7 +36,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Generic, TypeAlias, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Final, Generic, NamedTuple, TypeAlias, TypeVar, cast
 
 from .exceptions import (
     ApiError,
@@ -126,11 +126,11 @@ DONE: Final[State] = {"done": True}
 
 # The keys each kind of node puts in its checkpoints.
 _PAGED = frozenset({"request", "given", "carry"})
-_NESTED = frozenset({"parent", "child", "key", "waiting"})
+_NESTED = frozenset({"parent", "child", "key", "waiting", "cut"})
 _LOOKUP = frozenset({"parent", "left", "asked"})
 _CUSTOM = frozenset({"skip"})
 _FIXED = frozenset({"index", "next"})
-_CONCAT = frozenset({"node", "inner"})
+_CONCAT = frozenset({"node", "inner", "cut"})
 _LIMITED = frozenset({"inner", "count"})
 
 
@@ -247,6 +247,58 @@ def advance(flow: Flow[T]) -> Generator[Effect, Any, Emit[T] | None]:
         step = yield from _next(flow)
         if not isinstance(step, Place):
             return step if isinstance(step, Emit) else None
+
+
+class _Cap(NamedTuple):
+    """The ``limit`` given to one step of a query, which stops each of its lists."""
+
+    #: The step's place in the chain, counted from 0.
+    step: int
+    limit: int | None
+
+
+#: The limits that stopped lists which a query has gone past, by the place of their step in
+#: the chain. A higher one would leave out what those lists still had.
+_Cuts: TypeAlias = dict[str, int]
+
+
+def _cuts(state: Any) -> _Cuts:
+    """The limits that cut short what ``state`` has gone past, in any step."""
+    if not isinstance(state, dict):
+        return {}
+    cut = state.get("cut")
+    found = cut if isinstance(cut, dict) else {}
+    waiting = state.get("waiting")
+    for name in ("inner", "parent", "child"):
+        found = _lowest(found, _cuts(state.get(name)))
+    for place in waiting if isinstance(waiting, list) else ():
+        found = _lowest(found, _cuts(place))
+    return found
+
+
+def _lowest(one: _Cuts, other: _Cuts) -> _Cuts:
+    return {step: min(cuts[step] for cuts in (one, other) if step in cuts) for step in one | other}
+
+
+def _past(cut: _Cuts, cap: _Cap | None) -> _Cuts:
+    """``cut`` once the query goes past a list that ``cap`` stopped."""
+    if cap is None or cap.limit is None:
+        return cut
+    return _lowest(cut, {str(cap.step): cap.limit})
+
+
+def _capped(node: Node[T], cap: _Cap | None, since: int = 0) -> Node[T]:
+    """``node`` with ``cap`` on each step in it that goes through several lists.
+
+    :param since: Leave alone what belongs to a step before this one in the chain.
+    """
+
+    def apply(node: Node[Any]) -> Node[Any]:
+        if not isinstance(node, (Nested, Concat)) or node.cap == cap:
+            return node
+        return node if node.cap and node.cap.step < since else replace(node, cap=cap)
+
+    return node.rewrite(apply)
 
 
 def _id(item: Any) -> Any:
@@ -466,7 +518,11 @@ class Nested(Node[U], Generic[T, U]):
     whether to skip it.
 
     When a limit stopped the children of the last parent, the flow returns
-    that place, so that a run with a higher limit continues them.
+    that place, so that a run with a higher limit continues them. It does not
+    go back to the parents before the last one. Once it has gone past one
+    whose children a limit stopped, its checkpoints hold that limit, and it
+    never says that it is done, so that :class:`Query` can refuse a higher
+    one instead of leaving a gap.
 
     With ``key``, a checkpoint among a parent's children also holds that
     parent's key, or the keys of the batch. When the flow continues and other
@@ -484,6 +540,8 @@ class Nested(Node[U], Generic[T, U]):
     key: Callable[[Any], Any] | None = None
     #: Reads the key of a child item, for the lists that the items come from.
     child_key: Callable[[Any], Any] | None = None
+    #: The limit on each parent's children, which a :class:`Query` sets.
+    cap: _Cap | None = field(default=None, repr=False)
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
         return fn(replace(self, parent=self.parent.rewrite(fn)))
@@ -492,6 +550,8 @@ class Nested(Node[U], Generic[T, U]):
         state = _fits(state, "nested", _NESTED, "parent")
         if _is_done(state):
             return None
+        if state and _is_done(state["parent"]):
+            return state
         start: State | None = state["parent"] if state else None
         # The places among the children of parents that have not come yet.
         waiting: list[State] = list(state.get("waiting") or ()) if state else []
@@ -502,6 +562,8 @@ class Nested(Node[U], Generic[T, U]):
         end: _End | None = None
         # Where the children of the latest parent stopped at their limit, if they did.
         last: State | None = None
+        # The limits that stopped the children of parents before it.
+        cut: _Cuts = state.get("cut") or {} if state else {}
         while end is None:
             values: list[T] = []
             names: list[Any] = []
@@ -514,12 +576,14 @@ class Nested(Node[U], Generic[T, U]):
                 if isinstance(step, _End):
                     end = step
                     break
+                if last is not None:
+                    last, cut = None, _past(cut, self.cap)
                 if isinstance(step, Place):
                     if values:
                         after = step.state
                     else:
                         start = step.state
-                        yield Place(self._after(start, waiting))
+                        yield Place(self._after(start, waiting, cut))
                     continue
                 name = _name(step.value, self.key) if self.key else None
                 found = next((one for one in waiting if self._belongs(one, name)), None)
@@ -538,22 +602,23 @@ class Nested(Node[U], Generic[T, U]):
                 break
             waiting = [one for one in waiting if one is not place]
             mark = names if self.batch else names[0]
-            node = self.child(values if self.batch else values[0])
+            node = _capped(self.child(values if self.batch else values[0]), self.cap)
             if self.child_key is not None:
                 node = _keyed(node, self.child_key)
+            # The parents' own list can be past a place that ``start`` is still before.
+            passed = _lowest(cut, _cuts(after))
             children = node.flow(client, place["child"] if place else None)
-            last = None
             try:
                 while True:
                     produced = yield from _next(children)
                     if isinstance(produced, _End):
                         if produced.state is not None:
-                            last = self._among(start, produced.state, mark, waiting)
+                            last = self._among(start, produced.state, mark, waiting, passed)
                         break
                     if _is_done(produced.state):
-                        position = self._after(after, waiting)
+                        position = self._after(after, waiting, cut)
                     else:
-                        position = self._among(start, produced.state, mark, waiting)
+                        position = self._among(start, produced.state, mark, waiting, passed)
                     if isinstance(produced, Place):
                         yield Place(position)
                         continue
@@ -567,12 +632,12 @@ class Nested(Node[U], Generic[T, U]):
                 log.warning("skipping after error: %s", exc)
             start = after
             if last is None:
-                yield Place(self._after(after, waiting))
+                yield Place(self._after(after, waiting, cut))
         if last is not None:
             return last
         if end is not None and end.state is not None:
-            return self._after(end.state, waiting)
-        return None
+            return self._after(end.state, waiting, cut)
+        return self._after(DONE, waiting, cut) if cut else None
 
     def _with_parent(self, item: Item, parent: Any) -> Item:
         """``item`` with the id of its parent under ``parent_key``."""
@@ -594,20 +659,26 @@ class Nested(Node[U], Generic[T, U]):
         key = place["key"]
         return isinstance(key, list) and name in key if self.batch else name == key
 
-    def _among(self, start: State | None, child: State, mark: Any, waiting: list[State]) -> State:
+    def _among(
+        self, start: State | None, child: State, mark: Any, waiting: list[State], cut: _Cuts
+    ) -> State:
         """The checkpoint for a place among the children of the parent that ``mark`` names."""
         place: State = {"parent": start, "child": child}
         if self.key is not None:
             place["key"] = mark
-        return {**place, "waiting": waiting} if waiting else place
+        if waiting:
+            place["waiting"] = waiting
+        return {**place, "cut": cut} if cut else place
 
     @staticmethod
-    def _after(parent: State, waiting: list[State]) -> State:
-        """The checkpoint for a place between two parents."""
-        if _is_done(parent):
-            return DONE
+    def _after(parent: State, waiting: list[State], cut: _Cuts) -> State:
+        """The checkpoint for a place between two parents, or after the last one."""
         place: State = {"parent": parent, "child": None}
-        return {**place, "waiting": waiting} if waiting else place
+        if _is_done(parent):
+            return {**place, "cut": cut} if cut else DONE
+        if waiting:
+            place["waiting"] = waiting
+        return {**place, "cut": cut} if cut else place
 
 
 @dataclass(frozen=True)
@@ -795,9 +866,15 @@ class Fixed(Node[T]):
 
 @dataclass(frozen=True)
 class Concat(Node[T]):
-    """The items of several nodes, one node after another."""
+    """The items of several nodes, one node after another.
+
+    It does not go back to a node before the last one that a limit stopped.
+    Its checkpoints then hold that limit, as those of :class:`Nested` do.
+    """
 
     nodes: Sequence[Node[T]]
+    #: The limit on each node, which a :class:`Query` sets.
+    cap: _Cap | None = field(default=None, repr=False)
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
         return fn(replace(self, nodes=[node.rewrite(fn) for node in self.nodes]))
@@ -808,8 +885,11 @@ class Concat(Node[T]):
             return None
         start = int(state.get("node", 0)) if state else 0
         inner_state: State | None = state.get("inner") if state else None
+        cut: _Cuts = state.get("cut") or {} if state else {}
         end: State | None = None
         for number in range(start, len(self.nodes)):
+            if end is not None:
+                cut = _past(cut, self.cap)
             inner = self.nodes[number].flow(client, inner_state)
             inner_state = None
             while True:
@@ -817,14 +897,20 @@ class Concat(Node[T]):
                 if isinstance(emit, _End):
                     end = emit.state
                     break
-                if not _is_done(emit.state):
-                    position: State = {"node": number, "inner": emit.state}
-                elif number + 1 < len(self.nodes):
-                    position = {"node": number + 1, "inner": None}
-                else:
-                    position = DONE
-                yield replace(emit, state=position)
-        return None if end is None else {"node": len(self.nodes) - 1, "inner": end}
+                done = _is_done(emit.state)
+                yield replace(emit, state=self._place(number, None if done else emit.state, cut))
+        if end is not None:
+            return self._place(len(self.nodes) - 1, end, cut)
+        return self._place(len(self.nodes) - 1, None, cut) if cut else None
+
+    def _place(self, number: int, inner: State | None, cut: _Cuts) -> State:
+        """The checkpoint for a place in a node, or after it if ``inner`` is ``None``."""
+        if inner is None:
+            number += 1
+            if number >= len(self.nodes) and not cut:
+                return DONE
+        place: State = {"node": number, "inner": inner}
+        return {**place, "cut": cut} if cut else place
 
 
 @dataclass(frozen=True)
@@ -1337,6 +1423,8 @@ class Query(Generic[T]):
         # The steps this query was built from, as the caller asked for them,
         # or None if it was built some other way.
         self._steps: tuple[_Step, ...] | None = None
+        # The name and the limit of each of those steps, in the order of the chain.
+        self._limits: tuple[tuple[str, int | None], ...] = ()
 
     def __repr__(self) -> str:
         return f"<{type(self).__name__} of {self._client.name or type(self._client).__name__}>"
@@ -1350,12 +1438,51 @@ class Query(Generic[T]):
     def _open(self) -> tuple[State | None, _Progress | None]:
         """Where an iteration starts, and the progress file it keeps, if any."""
         if self._progress is None:
+            self._refuse_gaps(self._start, "start again without the checkpoint")
             return self._start, None
         progress = replace(self._progress, query=_fingerprint(self), before=0)
         if self._start is not None:
             progress.seen = progress.read()
-            return self._start, progress
-        return progress.load(), progress
+            start = self._start
+        else:
+            start = progress.load()
+        self._refuse_gaps(start, f"delete {progress.path} to start again")
+        return start, progress
+
+    def _raised(self, checkpoint: State | None) -> tuple[str, int, int | None] | None:
+        """The first step whose limit is too high now to continue ``checkpoint``, if there is one.
+
+        That is a step which has gone past lists that a lower limit stopped.
+        The result is its name, that limit and the one it has now.
+        """
+        cuts = _cuts(checkpoint)
+        for step, (name, now) in enumerate(self._limits):
+            before = cuts.get(str(step))
+            if before is not None and (now is None or now > before):
+                return name, before, now
+        return None
+
+    def _refuse_gaps(self, checkpoint: State | None, again: str) -> None:
+        """Refuse a checkpoint that a higher limit cannot continue without a gap.
+
+        :param again: How to start again, for the error.
+        """
+        raised = self._raised(checkpoint)
+        if raised is None:
+            return
+        name, before, now = raised
+        raise ConfigurationError(
+            f"the limit of {name}() was {before} in an earlier run and "
+            f"{'is gone' if now is None else f'is {now}'} now. That run has gone past lists that "
+            "the lower limit cut short, and the rest of their items would stay missing. Go on with "
+            f"limit={before}, or {again}."
+        )
+
+    def _note_limit(self, owner: object, name: str, limit: int | None) -> None:
+        """Record the limit that ``owner.<name>()`` was given, here and in the nodes it added."""
+        before = owner._limits if isinstance(owner, Query) else ()
+        self._limits = (*before, (name, limit))
+        self._node = _capped(self._node, _Cap(len(before), limit), len(before))
 
     def _note_step(
         self, owner: object, name: str, named: Mapping[str, Any], positional: Sequence[Any] = ()
@@ -1365,6 +1492,7 @@ class Query(Generic[T]):
         Called for each public method of a client or query class; see
         :func:`~socialreaper.util.check_extra_keywords`.
         """
+        self._note_limit(owner, name, named.get("limit"))
         if isinstance(owner, Query):
             if owner._steps is None:
                 self._steps = None
@@ -1426,6 +1554,10 @@ class Query(Generic[T]):
         The checkpoint comes from :attr:`QueryIterator.checkpoint` or from the
         ``checkpoint`` of an :class:`~socialreaper.ApiError`, and must have
         been made by a query built the same way as this one.
+
+        :raises ConfigurationError: When iterated, if the checkpoint is not one
+            that this query makes, or if a step has a higher limit than the one
+            that made the query leave items out before the checkpoint.
         """
         query = self._copy(self._node)
         query._start = checkpoint
@@ -1458,7 +1590,9 @@ class Query(Generic[T]):
             arguments differ, that adds or drops :meth:`limit`, or that
             gives a step a limit it did not have or takes one away. The
             numbers given as limits can change between runs, and so can the
-            client's ``page_size`` and the value of a credential.
+            client's ``page_size`` and the value of a credential. Also if a
+            step has a higher limit now, and the lower one has already made
+            the query leave items out.
         """
         query = self._copy(self._node)
         query._progress = _Progress(Path(path), max(0.0, every))
@@ -1620,6 +1754,7 @@ class Query(Generic[T]):
         query._start = self._start
         query._progress = self._progress
         query._steps = self._steps
+        query._limits = self._limits
         return query
 
     def select(self, /, *paths: str, **named: str | tuple[str | int, ...]) -> Query[Item]:

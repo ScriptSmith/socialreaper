@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import io
 import itertools
 import json
@@ -30,7 +31,7 @@ from socialreaper import (
 from socialreaper.cli import main
 from socialreaper.exceptions import ApiError, ConfigurationError, NotFoundError, SchemaError
 from socialreaper.platforms import hackernews as hackernews_module
-from socialreaper.query import Fixed, Limited, Lookup, Node, Page, Paged
+from socialreaper.query import Concat, Fixed, Limited, Lookup, Nested, Node, Page, Paged
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.util import listify
 
@@ -75,12 +76,20 @@ class Library:
         posts = [post for post in self.posts if post["id"] in wanted]
         if kind == "comments":
             found = [self.comment(post, n) for post in posts for n in range(post["comments"])]
+        elif kind == "replies":
+            # Three to the first comment of a post, and one fewer to each after it.
+            found = [{"id": f"{names}r{n}", "at": 9 - n} for n in range(3 - int(names[-1]))]
         else:
-            # The tags of many posts in one list, sorted across all of them.
+            # The tags of many posts or comments in one list, sorted across all of them.
+            places = [(post["id"], 10 * post["at"]) for post in self.posts]
+            for post in self.posts:
+                comments = [self.comment(post, n) for n in range(post["comments"])]
+                places += [(one["id"], 10 * post["at"] + one["at"]) for one in comments]
             found = [
-                {"tag": f"{post['id']}t{n}", "at": 100 * n + post["at"]}
+                {"tag": f"{name}t{n}", "at": 1000 * n + at}
                 for n in (2, 1)
-                for post in posts
+                for name, at in places
+                if name in wanted
             ]
         return self._page(found, params)
 
@@ -98,6 +107,9 @@ class Library:
         return json_response(body)
 
 
+KINDS = ("comments", "tags")
+
+
 class Things(Query[Item]):
     _client: Reader
 
@@ -110,6 +122,35 @@ class Things(Query[Item]):
             lambda post: client._list(f"comments/{self._key(post)}", limit),
             Things,
         )
+
+    def replies(self, *, limit: int | None = None) -> Things:
+        client = self._client
+        return self._each(
+            lambda comment: client._list(f"replies/{self._key(comment)}", limit), Things
+        )
+
+    def commenters(self, *, limit: int | None = None) -> Things:
+        """The authors of each post's comments, in one step that goes through another."""
+        return self.comments(limit=limit).authors()
+
+    def answers(self, *, limit: int | None = None) -> Things:
+        """The replies to every comment on each post, so many for each comment."""
+        client = self._client
+
+        def child(post: Item) -> Node[Item]:
+            comments = client._list(f"comments/{post['id']}")
+            return Nested(comments, lambda one: client._list(f"replies/{one['id']}", limit))
+
+        return self._each(child, Things)
+
+    def everything(self, *, limit: int | None = None) -> Things:
+        """Two lists for each post, one after the other, with a limit on each."""
+        client = self._client
+
+        def child(post: Item) -> Node[Item]:
+            return Concat([client._list(f"{kind}/{post['id']}", limit) for kind in KINDS])
+
+        return self._each(child, Things)
 
     def tags(self) -> Things:
         client = self._client
@@ -143,6 +184,10 @@ class Reader(Client):
 
     def posts(self, *, limit: int | None = None) -> Things:
         return Things(self, self._list("posts", limit))
+
+    def comments_on(self, *posts: str, limit: int | None = None) -> Things:
+        """The comments on each of some posts, with a limit on each list."""
+        return Things(self, Concat([self._list(f"comments/{post}", limit) for post in posts]))
 
 
 def reader(library: Library, page_size: int | None = 2) -> Reader:
@@ -209,6 +254,133 @@ def test_two_runs_give_what_one_gives(chain, before, after):
             assert sorted(got) == sorted(want), taken
         else:
             assert got == want, taken
+
+
+#: Chains whose steps take limits, by name.
+LIMITS: dict[str, Callable[..., Query[Item]]] = {
+    "edge": lambda client, a=None, b=None: client.posts(limit=a).comments(limit=b),
+    "filtered edge": lambda client, a=None, b=None: (
+        client.posts(limit=a).where(quiet).comments(limit=b)
+    ),
+    "edge of an edge": lambda client, a=None, b=None, c=None: (
+        client.posts(limit=a).comments(limit=b).replies(limit=c)
+    ),
+    "total": lambda client, a=None, b=None, total=None: (
+        client.posts(limit=a).comments(limit=b).limit(total)
+    ),
+    "edge of a total": lambda client, b=None, c=None, total=None: (
+        client.posts().comments(limit=b).limit(total).replies(limit=c)
+    ),
+    "edge, changed afterwards": lambda client, a=None, b=None: (
+        client.posts(limit=a).comments(limit=b).skip_errors().map(dict)
+    ),
+    "edge inside an edge": lambda client, a=None, b=None: client.posts(limit=a).answers(limit=b),
+    "several lists for each": lambda client, a=None, b=None: client.posts(limit=a).everything(
+        limit=b
+    ),
+    "several lists first": lambda client, a=None: client.comments_on("p7", "p5", "p6", limit=a),
+    "lookup": lambda client, a=None, b=None: client.posts(limit=a).comments(limit=b).authors(),
+    "lookup in the step": lambda client, a=None, b=None: client.posts(limit=a).commenters(limit=b),
+    "batch": lambda client, a=None, b=None: client.posts(limit=a).comments(limit=b).tags(),
+}
+LIMITS_GROUPED = ("lookup", "lookup in the step", "batch")
+
+
+def limits(chain: str) -> list[tuple[dict[str, int], dict[str, int]]]:
+    """Every way for the limits of a chain to stay or go up, from a few to a few more."""
+    names = inspect.signature(LIMITS[chain]).parameters.keys() - {"client"}
+    steps = {"a": [(2, 2), (2, 5)], "b": [(1, 1), (1, 2), (2, 3)], "c": [(1, 1), (1, 2)]}
+    steps["total"] = [(4, 4), (4, 7), (50, 50)]
+    pairs = []
+    for chosen in itertools.product(*(steps[name] for name in sorted(names))):
+        both = dict(zip(sorted(names), chosen, strict=True))
+        pairs.append(({k: v[0] for k, v in both.items()}, {k: v[1] for k, v in both.items()}))
+    return pairs
+
+
+@pytest.mark.parametrize("chain", LIMITS)
+@pytest.mark.parametrize("page_size", [1, 2, None])
+def test_a_raised_limit_gives_what_one_run_gives_or_is_refused(monkeypatch, chain, page_size):
+    client = reader(Library(), page_size)
+    build = LIMITS[chain]
+    accepted = refused = 0
+    for before, after in limits(chain):
+        want = names(build(client, **after))
+        assert want
+        for taken in range(len(names(build(client, **before))) + 2):
+            first, checkpoint = stopped(build(client, **before), taken)
+            later = build(client, **after).resume(checkpoint)
+            try:
+                got = first + names(later)
+            except ConfigurationError:
+                refused += 1
+                assert before != after
+                if chain in LIMITS_GROUPED:
+                    # What is missing can come back all the same, for another parent.
+                    continue
+                # It is refused only where the two runs would not give the same.
+                with monkeypatch.context() as patch:
+                    patch.setattr(Query, "_refuse_gaps", lambda *_: None)
+                    assert first + names(later) != want, (before, after, taken)
+                continue
+            accepted += before != after
+            if chain not in LIMITS_GROUPED:
+                assert got == want, (before, after, taken)
+            elif before == after or chain == "batch":
+                assert sorted(got) == sorted(want), (before, after, taken)
+            else:
+                assert set(got) == set(want), (before, after, taken)
+    assert accepted
+    assert refused
+
+
+@pytest.mark.parametrize("chain", LIMITS)
+def test_a_limit_can_always_be_lowered(chain):
+    client = reader(Library())
+    low, high = {"a": 2, "b": 1, "c": 1, "total": 3}, {"a": 4, "b": 2, "c": 2, "total": 9}
+    build = LIMITS[chain]
+    taken_by = inspect.signature(build).parameters.keys() - {"client"}
+    before = {name: high[name] for name in taken_by}
+    after = {name: low[name] for name in taken_by}
+    for taken in range(len(names(build(client, **before))) + 2):
+        _, checkpoint = stopped(build(client, **before), taken)
+        iterator = iter(build(client, **after).resume(checkpoint))
+        for _ in iterator:
+            pass
+
+
+def test_a_limit_that_was_lowered_does_not_go_back_up_past_a_gap():
+    def query(limit: int) -> Query[Item]:
+        return reader(Library()).posts().comments(limit=limit)
+
+    # p7 has three comments, p6 has two and p5 has one.
+    first, checkpoint = stopped(query(3), 1)
+    assert first == ["p7c0"]
+    second, checkpoint = stopped(query(1).resume(checkpoint), 2)
+    assert second == ["p6c0", "p5c0"]
+    with pytest.raises(ConfigurationError, match=r"comments\(\) was 1 in an earlier run and is 3"):
+        query(3).resume(checkpoint).collect()
+
+
+@pytest.mark.parametrize(
+    ("limited", "name"),
+    [
+        (lambda client, n: client.posts(limit=5).comments(limit=n).authors(), "comments"),
+        (lambda client, n: client.posts(limit=5).commenters(limit=n), "commenters"),
+        (lambda client, n: client.posts().comments().replies(limit=n), "replies"),
+        (lambda client, n: client.comments_on("p7", "p6", "p5", limit=n), "comments_on"),
+    ],
+)
+def test_the_error_names_the_step_whose_limit_went_up(limited, name):
+    client = reader(Library())
+    _, checkpoint = stopped(limited(client, 1), 99)
+    assert limited(client, 1).resume(checkpoint).collect() == []
+    message = rf"the limit of {name}\(\) was 1 in an earlier run and is 2 now.* start again without"
+    with pytest.raises(ConfigurationError, match=message):
+        limited(client, 2).resume(checkpoint).collect()
+    # No limit at all is a higher one.
+    with pytest.raises(ConfigurationError, match=rf"{name}\(\) was 1 .* and is gone now"):
+        limited(client, None).resume(checkpoint).collect()
 
 
 def drop(*positions: int) -> Callable[[Library], None]:

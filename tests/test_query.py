@@ -1219,12 +1219,45 @@ def test_a_later_steps_limit_can_be_raised_for_the_last_parent(tmp_path, mode):
     # The comments are done; the posts' own limit could still be raised.
     assert json.loads((tmp_path / "one").read_text())["checkpoint"]["child"] is None
 
-    # Several parents: the last one reached gets more, and so do the ones to come.
+    # Several parents: the comments of the first would be missing.
     assert run(client.posts(limit=2).comments(limit=1), "many") == ["p0c0", "p1c0"]
-    assert run(client.posts(limit=3).comments(limit=2), "many") == ["p1c1", "p2c0", "p2c1"]
+    saved = (tmp_path / "many").read_text()
     server.paths.clear()
-    assert run(client.posts(limit=3).comments(limit=2), "many") == []
+    with pytest.raises(ConfigurationError) as caught:
+        run(client.posts(limit=3).comments(limit=2), "many")
+    assert "the limit of comments() was 1 in an earlier run and is 2 now" in str(caught.value)
+    assert f"Go on with limit=1, or delete {tmp_path / 'many'} to start again" in str(caught.value)
+    assert not server.paths
+    assert (tmp_path / "many").read_text() == saved
+    # The limit of the first step can go up all the same.
+    assert run(client.posts(limit=3).comments(limit=1), "many") == ["p2c0"]
+    server.paths.clear()
+    assert run(client.posts(limit=3).comments(limit=1), "many") == []
     assert not any("comments" in path for path in server.paths)
+
+
+def test_a_finished_query_is_not_done_when_a_limit_left_items_out(tmp_path, mode):
+    client, server, _ = toy(ToyServer(posts=3, comments=2))
+    server.comments["p2"] = server.comments["p2"][:1]
+    progress = tmp_path / "progress.json"
+
+    def run(limit: int) -> list[str]:
+        query = client.posts().comments(limit=limit).resumable(progress)
+        return ids(query.collect() if mode == "sync" else asyncio.run(query.acollect()))
+
+    # The last post has no more than its one comment, and the others do.
+    assert run(1) == ["p0c0", "p1c0", "p2c0"]
+    with pytest.raises(ConfigurationError, match="was 1 in an earlier run and is 2 now"):
+        run(2)
+    server.paths.clear()
+    assert run(1) == []
+    assert not server.paths
+
+    # Nothing was left out here, so a higher limit gives nothing more.
+    progress.unlink()
+    assert len(run(2)) == 5
+    assert json.loads(progress.read_text())["checkpoint"] == DONE
+    assert run(3) == []
 
 
 def test_the_checkpoint_at_a_limit_continues_with_a_higher_one():
