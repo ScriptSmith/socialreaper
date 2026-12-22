@@ -201,6 +201,10 @@ is final. The old names are gone without aliases.
   after the first. From 1,000 rows on, it says that it is writing.
 - Mastodon status search no longer repeats statuses after a page with some left
   out.
+- Mastodon searches always ask for 40 results. Without a token, a small
+  `page_size` cut the whole search short, and a saved search with a `limit` gave
+  nothing more when the limit was raised. With a token, a small `limit` could
+  find nothing when the first statuses were from muted accounts.
 - `paginate()` leaves out repeats on Tumblr tags and Hacker News searches by
   date, and ends at the depth limit of long Facebook lists. It used to raise
   there and lose what it had collected.

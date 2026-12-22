@@ -34,7 +34,8 @@ instance.
 
 Each request asks for the most its endpoint allows, 40 statuses or 80
 accounts, or as few as `limit` needs. The client's `page_size` option sets a
-lower cap.
+lower cap. Searches always ask for 40, since only the first page can be had
+without a token.
 
 A token adds:
 
@@ -175,7 +176,7 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   page is not taken as the last: a server can allow fewer results than asked
   for, and Mastodon's status search leaves out, after cutting a page, the
   statuses of accounts the token's user blocks or mutes. For that reason a
-  status search moves on by the number of statuses it asked for, up to 40,
+  status search moves on by the number of statuses it asked for, which is 40,
   rather than the number that came back, which relies on the server allowing
   that many, as Mastodon does. A page whose statuses were all left out ends
   the search early, since nothing else in the answer tells it apart from the

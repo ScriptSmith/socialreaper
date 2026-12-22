@@ -361,7 +361,8 @@ class Mastodon(Client):
         most public data is readable without one.
     :param options: See :class:`~socialreaper.ClientOptions`. A request asks
         for as many items as its endpoint allows, 40 statuses or 80 accounts,
-        unless ``page_size`` or the limit calls for fewer.
+        unless ``page_size`` or the limit calls for fewer. Searches always
+        ask for 40.
     """
 
     name: ClassVar[str] = "mastodon"
@@ -506,10 +507,10 @@ class Mastodon(Client):
                 count = max(count, min(_number(request, "limit"), SEARCH))
             return Page(items, _after(request, count))
 
+        # Without a token there is one page, and Mastodon leaves muted accounts out
+        # of a page after cutting it, so a request for fewer would lose results.
         request = Request(
-            "GET",
-            "api/v2/search",
-            {"q": query, "type": kind, "limit": self._page_size(limit, SEARCH), **params},
+            "GET", "api/v2/search", {"q": query, "type": kind, "limit": SEARCH, **params}
         )
         return Limited(Paged(request, parse), limit)
 

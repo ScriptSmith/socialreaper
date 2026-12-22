@@ -221,7 +221,8 @@ def test_timeline(pairs, collect):
     assert second_page == {**first_page, "max_id": statuses[1]["id"]}
 
 
-def test_search_accounts(mastodon, collect):
+def test_search_accounts(mastodon, collect, monkeypatch):
+    monkeypatch.setattr("socialreaper.platforms.mastodon.SEARCH", 2)
     accounts = collect(mastodon.search_accounts("mastodon", limit=2))
     assert 0 < len(accounts) <= 2
     assert all(
@@ -229,7 +230,8 @@ def test_search_accounts(mastodon, collect):
     )
 
 
-def test_search_statuses_page_by_offset(singles, collect):
+def test_search_statuses_page_by_offset(singles, collect, monkeypatch):
+    monkeypatch.setattr("socialreaper.platforms.mastodon.SEARCH", 1)
     statuses = collect(singles.search_statuses("mastodon", account_id=MASTODON, limit=2))
     assert len(statuses) == 2
     assert len({status["id"] for status in statuses}) == 2
@@ -239,7 +241,8 @@ def test_search_statuses_page_by_offset(singles, collect):
     assert second_page == {**first_page, "offset": "1"}
 
 
-def test_search_hashtags(mastodon, collect):
+def test_search_hashtags(mastodon, collect, monkeypatch):
+    monkeypatch.setattr("socialreaper.platforms.mastodon.SEARCH", 2)
     tags = collect(mastodon.search_hashtags("mastodon", limit=2))
     assert 0 < len(tags) <= 2
     assert all("mastodon" in tag["name"].lower() for tag in tags)
@@ -728,20 +731,64 @@ def test_search_is_one_page_without_a_token_and_paged_with_one():
             }
         )
 
-    client, transport = offline(results("1", "2"), page_size=2)
+    client, transport = offline(results("1", "2"))
     assert [account["id"] for account in client.search_accounts("mastodon")] == ["1", "2"]
     assert len(transport.requests) == 1
 
     client, transport = offline(
-        results("1", "2"), results("3"), results(), page_size=2, access_token="user-token"
+        results("1", "2"), results("3"), results(), access_token="user-token"
     )
     found = client.search_accounts("mastodon", resolve=True)
     assert [account["id"] for account in found] == ["1", "2", "3"]
     assert [request.params for request in transport.requests] == [
-        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2"},
-        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2", "offset": "2"},
-        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2", "offset": "3"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "40"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "40", "offset": "2"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "40", "offset": "3"},
     ]
+
+
+SEARCHES = {
+    "accounts": lambda client, limit: client.search_accounts("x", limit=limit),
+    "statuses": lambda client, limit: client.search_statuses("x", limit=limit),
+    "hashtags": lambda client, limit: client.search_hashtags("x", limit=limit),
+}
+
+
+def matches(kind: str, *ids: int, muted: tuple[int, ...] = ()):
+    """An instance that finds ``ids``, and leaves out the muted ones after cutting a page."""
+
+    def answer(request):
+        start = int(request.params.get("offset", 0))
+        cut = ids[start : start + int(request.params["limit"])]
+        return json_response({kind: [{"id": n} for n in cut if n not in muted]})
+
+    return answer
+
+
+@pytest.mark.parametrize("kind", SEARCHES)
+@pytest.mark.parametrize("token", [None, "user-token"])
+def test_a_saved_search_continues_when_its_limit_is_raised(kind, token, tmp_path):
+    def run(limit: int | None) -> list[int]:
+        client, _ = answering(matches(kind, *range(9)), access_token=token)
+        found = SEARCHES[kind](client, limit).resumable(tmp_path / "search.json")
+        return [item["id"] for item in found]
+
+    assert run(2) == [0, 1]
+    assert run(5) == [2, 3, 4]
+
+
+@pytest.mark.parametrize("kind", SEARCHES)
+def test_a_page_size_does_not_cut_a_search_without_a_token_short(kind):
+    client, transport = answering(matches(kind, *range(9)))
+    client.page_size = 2
+    assert len(SEARCHES[kind](client, None).collect()) == 9
+    assert [request.params["limit"] for request in transport.requests] == ["40"]
+
+
+def test_a_search_with_a_limit_looks_past_the_statuses_left_out():
+    answer = matches("statuses", *range(9), muted=(0, 1))
+    client, _ = answering(answer, access_token="user-token")
+    assert client.search_statuses("x", limit=1).collect() == [{"id": 2}]
 
 
 def test_status_search_moves_on_by_the_page_it_asked_for():
