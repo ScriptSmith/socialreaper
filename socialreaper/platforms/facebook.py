@@ -155,7 +155,9 @@ class Nodes(Query[Item]):
         :param name: The edge, as in ``/{object-id}/{name}``.
         :param fields: Fields to return for each object. The API's defaults if not given.
         :param limit: Most objects per parent.
-        :param params: Further parameters of the edge, sent as they are.
+        :param params: Further parameters of the edge. A ``datetime`` or
+            ``date`` as ``since`` or ``until`` is sent in seconds since 1970,
+            and everything else as it is.
         """
         path, mark, query = name.partition("?")
         edge = f"{segments(path)}{mark}{query}"
@@ -163,6 +165,8 @@ class Nodes(Query[Item]):
 
     def _follow(self, name: str, cls: type[Q], limit: int | None, options: dict[str, Any]) -> Q:
         client = self._client
+        times = {key: graph_time(options[key]) for key in ("since", "until") if key in options}
+        options = {**options, **times}
 
         def child(item: Item) -> Node[Item]:
             key = self._key(item)
@@ -540,12 +544,7 @@ def _posts_of(
     until: When,
     params: dict[str, Any],
 ) -> Posts:
-    options = {
-        "fields": _fields(fields),
-        "since": graph_time(since),
-        "until": graph_time(until),
-        **params,
-    }
+    options = {"fields": _fields(fields), "since": since, "until": until, **params}
     return query._follow(edge, Posts, limit, options)
 
 
@@ -562,7 +561,7 @@ def _comments_of(
         "fields": _fields(fields),
         "order": _order(order),
         "filter": filter,
-        "since": graph_time(since),
+        "since": since,
         **params,
     }
     return query._follow("comments", Comments, limit, options)

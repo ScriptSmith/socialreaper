@@ -426,6 +426,9 @@ is final. The old names are gone without aliases.
 - `since` and `until` take `time.time()` and the times in Hacker News items on
   Bluesky, GitHub, Twitch, X and YouTube, where any number raised
   `AttributeError`. So did a `float` on Facebook and Threads.
+- A `datetime` or `date` as `since` or `until` of `edge()`, `tagged()`, `photos()`
+  and `videos()` on Facebook is sent in seconds, as in `posts()`. It used to be
+  sent as text, such as `2026-01-01 00:00:00`, which leaves the time zone open.
 - Facebook lists paged by time keep the client's base URL and the headers
   given.
 - With a proxy as GitHub's `base_url`, later pages and the comments of issues go

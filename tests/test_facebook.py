@@ -29,7 +29,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -978,6 +978,28 @@ def test_friendly_parameters_and_extra_ones():
         {"order": "reverse_chronological", "filter": "stream"},
         {"type": "LOVE", "summary": "total_count"},
     ]
+
+
+def test_times_for_lists_without_a_date_filter_are_sent_in_seconds():
+    client, transport = offline(*[json_response({"data": []}) for _ in range(4)])
+    page = client.page("1")
+    east = timezone(timedelta(hours=10))
+    page.edge("ratings", since=datetime(2026, 1, 1, 10, tzinfo=east), until="yesterday").collect()
+    page.tagged(since=datetime(2026, 1, 1)).collect()
+    page.photos(until=date(2026, 1, 1)).collect()
+    page.videos(since=1767225600.5, until=None).collect()
+    sent = [
+        {k: v for k, v in request.params.items() if k in ("since", "until")}
+        for request in transport.requests
+    ]
+    assert sent == [
+        {"since": "1767225600", "until": "yesterday"},
+        {"since": "1767225600"},
+        {"until": "1767225600"},
+        {"since": "1767225600"},
+    ]
+    with pytest.raises(ConfigurationError, match="a date is empty"):
+        page.edge("ratings", since="")
 
 
 def test_comments_come_in_the_order_asked_for():
