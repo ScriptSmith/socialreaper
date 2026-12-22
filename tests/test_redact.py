@@ -1,0 +1,283 @@
+"""Credentials stay out of everything that is printed and saved."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import pickle
+from typing import Any
+
+import pytest
+
+from socialreaper import Client, Item, NotFoundError, Request, Response, cli
+from socialreaper.auth import Auth, QueryAuth
+from socialreaper.query import Page
+from socialreaper.redact import BY_NAME
+from socialreaper.testing import MockTransport, Scrubber, instant, json_response
+from socialreaper.transport import HttpxTransport
+
+from .test_client import Answer, serve
+
+SECRET = "s3cret/Pass+1"
+RENEWED = "n3w/Pass+2"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "auth_token",
+        "oauth_token",
+        "session_token",
+        "my_api_key",
+        "api-key",
+        "Api-Key",
+        "apiKey",
+        "API_KEY",
+        "auth[token]",
+        "oauth_token_secret",
+        "X-RapidAPI-Key",
+        "x-rapidapi-key",
+        "Ocp-Apim-Subscription-Key",
+        "X-Access-Key",
+        "X-Auth",
+        "X-Token",
+        "X-App-Secret",
+    ],
+)
+def test_the_name_of_a_credential_is_known_in_any_spelling(name):
+    assert BY_NAME.named(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "page_token",
+        "nextToken",
+        "X-Page-Token",
+        "valid_token",
+        "hide_secret",
+        "sort_key",
+        "keys",
+        "",
+    ],
+)
+def test_a_name_that_can_be_something_else_is_left_alone(name):
+    assert not BY_NAME.named(name)
+
+
+def test_only_a_header_called_something_secret_is_a_credential():
+    assert BY_NAME.named("Foo-Secret", header=True)
+    assert not BY_NAME.named("Foo-Secret")
+
+
+class Listed(Client):
+    """Four pages of two numbers each. The link to a next page repeats every parameter."""
+
+    base_url = "https://listed.test"
+    name = "listed"
+    #: The parameter that says which page.
+    cursor = "page"
+
+    def __init__(self, auth: Auth | None = None, **options: Any) -> None:
+        self.requests: list[Request] = []
+        super().__init__(auth, transport=MockTransport(self.answer), **options)
+        instant(self)
+
+    def answer(self, request: Request) -> Response:
+        self.requests.append(request)
+        page = int(str(request.params.get(self.cursor, 0)))
+        body: dict[str, Any] = {"items": [{"id": 2 * page}, {"id": 2 * page + 1}]}
+        if page < 3:
+            body["next"] = {**request.params, self.cursor: page + 1}
+        return json_response(body)
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        request = response.request
+        following = Request.get(request.url, **body["next"]) if "next" in body else None
+        return Page(body["items"], following)
+
+
+def ids(items: Any) -> list[int]:
+    return [item["id"] for item in items]
+
+
+def test_a_password_in_a_url_is_not_in_a_checkpoint_and_comes_back(tmp_path):
+    file = tmp_path / "list.checkpoint"
+
+    def query(client: Client, password: str) -> Any:
+        return client.paginate(f"https://me:{password}@listed.test/x").resumable(file, every=0)
+
+    client = Listed()
+    iterator = iter(query(client, "s3cret%2FPass"))
+    assert ids([next(iterator) for _ in range(5)]) == [0, 1, 2, 3, 4]
+    iterator.save_checkpoint()
+    for text in (file.read_text(), repr(iterator.checkpoint)):
+        assert "s3cret" not in text
+        assert "listed.test/x" in text
+
+    # A renewed one goes on with the same query.
+    client = Listed()
+    assert ids(query(client, "n3w")) == [5, 6, 7]
+    assert {request.url for request in client.requests} == {"https://me:n3w@listed.test/x"}
+
+
+def test_the_password_of_a_url_goes_to_no_other_host():
+    class Moves(Listed):
+        def _page(self, response: Response) -> Page[Item]:
+            page = super()._page(response)
+            following = page.next and page.next.replace(url="https://it:s3cret@other.test/x")
+            return Page(page.items, following)
+
+    client = Moves()
+    iterator = iter(client.paginate("https://me:pass@listed.test/x"))
+    for _ in range(3):
+        next(iterator)
+    assert "s3cret" not in json.dumps(iterator.checkpoint)
+    client.requests.clear()
+    client.paginate("https://me:pass@listed.test/x").resume(iterator.checkpoint).collect()
+    assert client.requests[0].url == "https://other.test/x"
+
+
+def test_another_password_in_a_url_is_named_in_a_warning(tmp_path, caplog):
+    file = tmp_path / "list.checkpoint"
+    for user in ("me:one", "me:one", "you:two"):
+        client = Listed()
+        iterator = iter(client.paginate(f"https://{user}@listed.test/x").resumable(file, every=0))
+        next(iterator)
+        iterator.save_checkpoint()
+    (record,) = caplog.records
+    assert "the value of url is not the one of the last run" in record.getMessage()
+
+
+class Keyed(Listed):
+    """A client whose auth adds a parameter with a name of its own."""
+
+    def __init__(self, **options: Any) -> None:
+        super().__init__(QueryAuth("app_key", SECRET), **options)
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        ("https://me:s3cret@listed.test/x",),
+        ("https://listed.test/x?app_key=s3cret 1'2&a=1",),
+        ("x", "app_key=s3cret"),
+        ("x", "auth-token=s3cret"),
+        ("x", "my_api_key=s3cret"),
+        ("x", f"q={SECRET}"),
+    ],
+)
+def test_the_command_keeps_no_credential_and_continues_with_a_new_one(tmp_path, words):
+    file, clients = tmp_path / "list.checkpoint", []
+
+    class Kept(Keyed):
+        def __init__(self, **options: Any) -> None:
+            super().__init__(**options)
+            clients.append(self)
+
+    def run(*words: str) -> tuple[int, list[int], str]:
+        out, err = io.StringIO(), io.StringIO()
+        given = ["listed", "paginate", *words, "--checkpoint", str(file)]
+        status = cli.main(given, platforms={"listed": Kept}, stdout=out, stderr=err)
+        return status, ids(map(json.loads, out.getvalue().splitlines())), err.getvalue()
+
+    assert run(*words, "--total", "3")[:2] == (0, [0, 1, 2])
+    assert "s3cret" not in file.read_text()
+    renewed = words if SECRET in words[-1] else [word.replace("s3cret", "n3w") for word in words]
+    status, found, err = run(*renewed)
+    assert (status, found) == (0, [3, 4, 5, 6, 7]), err
+    assert "s3cret" not in file.read_text() + err
+    assert "n3w" not in file.read_text() + err
+
+
+@pytest.mark.parametrize("held", [SECRET, "s3cretkey"])
+def test_a_parameter_of_the_auth_is_hidden_where_the_api_repeats_it(tmp_path, held):
+    class Refuses(Listed):
+        def _page(self, response: Response) -> Page[Item]:
+            page = super()._page(response)
+            if response.request.params.get("page") == "2":
+                raise self._failure(response, NotFoundError, message=f"no page for {held}")
+            return page
+
+    file = tmp_path / "list.checkpoint"
+    client = Refuses(QueryAuth("app_key", held))
+    iterator = iter(client.paginate("x").resumable(file, every=0))
+    with pytest.raises(NotFoundError) as caught:
+        list(iterator)
+    error = caught.value
+    assert str(error).endswith("[GET x?app_key=REDACTED&page=2]")
+    assert "app_key=REDACTED" in str(pickle.loads(pickle.dumps(error)))  # noqa: S301 - made above
+    shown = f"{error} {error.request!r} {json.dumps(error.checkpoint)} {file.read_text()}"
+    assert "s3cret" not in shown
+
+    # The auth adds it again, in its new value.
+    client = Listed(QueryAuth("app_key", RENEWED))
+    assert ids(client.paginate("x").resumable(file)) == [4, 5, 6, 7]
+    assert {str(request.params["app_key"]) for request in client.requests} == {RENEWED}
+
+
+def test_the_same_parameter_is_ordinary_to_another_client():
+    QueryAuth("app_key", SECRET)
+    assert Request.get("x", app_key="abc").describe() == "GET x?app_key=abc"
+
+
+class Unnamed(Auth):
+    """Adds a parameter, and does not say that it holds a credential."""
+
+    def apply(self, request: Request) -> Request:
+        return request.with_params(who=SECRET)
+
+    def secrets(self) -> tuple[str, ...]:
+        return (SECRET,)
+
+
+def test_what_the_client_holds_is_hidden_whatever_it_is_called(caplog):
+    caplog.set_level(logging.DEBUG)
+    with serve(Answer) as (address, _), Client(Unnamed(), base_url=address) as client:
+        client.fetch("a")
+        client.fetch("b", params={"q": SECRET})
+        request = client.send(Request.get("b", q=SECRET)).request
+    assert "s3cret" not in caplog.text
+    assert "a?who=REDACTED " in caplog.text
+    assert request.describe() == "GET b?q=REDACTED"
+    assert "s3cret" not in repr(request)
+
+
+def test_what_the_client_holds_is_not_in_a_checkpoint_if_the_caller_gave_it():
+    client = Listed(Unnamed())
+    iterator = iter(client.paginate("x", params={"q": SECRET, "sort": "new"}))
+    next(iterator)
+    saved = iterator.checkpoint
+    iterator.close()
+    assert "s3cret" not in json.dumps(saved)
+    assert '"sort": "new"' in json.dumps(saved)
+    client.requests.clear()
+    client.paginate("x", params={"q": SECRET, "sort": "new"}).resume(saved).collect()
+    assert {str(request.params["q"]) for request in client.requests} == {SECRET}
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("/x?t=s3cret%2FPass%2B1&a=1", "/x?t=REDACTED&a=1"),
+        ("/x?t=s3cret%2fPass%2b1&a=1", "/x?t=REDACTED&a=1"),
+        ("https://me:s3cret@api.test/x", "https://REDACTED@api.test/x"),
+        ("https://api.test/x?auth-token=abc&page_token=2", None),
+    ],
+)
+def test_a_cassette_has_no_credential_in_any_form(text, shown):
+    shown = shown or "https://api.test/x?auth-token=REDACTED&page_token=2"
+    assert Scrubber([SECRET]).text(text) == shown
+    assert Scrubber([SECRET]).response(json_response({"next": text}))["json"] == {"next": shown}
+
+
+def test_a_transport_of_httpx_is_covered_whoever_makes_it(caplog):
+    caplog.set_level(logging.INFO, logger="httpx")
+    with serve(Answer) as (address, _):
+        transport = HttpxTransport()
+        client = Client(QueryAuth("app_key", SECRET), base_url=address, transport=transport)
+        client.fetch("a", params={"q": 1})
+        transport.close()
+    assert "a?q=1&app_key=REDACTED " in caplog.text

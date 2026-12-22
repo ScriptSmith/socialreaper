@@ -62,6 +62,7 @@ have small daily quotas.
 | `socialreaper/query.py` | Queries and the nodes they are built from; the synchronous and asynchronous drivers. |
 | `socialreaper/http.py`, `transport.py` | Requests and responses as data, and the only code that talks to httpx. |
 | `socialreaper/auth.py`, `ratelimit.py`, `credentials.py` | Credentials, pacing and environment variables. |
+| `socialreaper/redact.py` | The names of credentials, and what hides them in text, checkpoints and cassettes. |
 | `socialreaper/openapi.py`, `graphql.py` | Calls driven by OpenAPI descriptions, and GraphQL queries. |
 | `socialreaper/platforms/` | One module per platform. |
 | `socialreaper/cli.py` | The command line, generated from the platform classes. |

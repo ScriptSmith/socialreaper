@@ -291,11 +291,53 @@ does the client for any error that `_error` returns or an auth's `acquire`
 raises. Use `_failure` for an error that `_page` or a step of your own raises, or
 that a `Page` holds as its `problem`, if its message has text from the response.
 
-`_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials` and
-`_outgoing` cannot be overridden: a class that defines one, or inherits one
+`_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials`,
+`_outgoing` and `_redactor` cannot be overridden: a class that defines one, or inherits one
 from a class other than `Client`, is refused when it is created. Together
 they fetch credentials, keep them to the hosts allowed to receive them and
 keep them out of messages.
+
+## What is hidden
+
+The client hides credentials in logs, error messages and the `repr` of requests,
+and leaves them out of checkpoints. It knows them by their value and by their name.
+
+The values are those that {meth}`~socialreaper.auth.Auth.secrets` of the auth
+returns. They are found as they are, URL-encoded and as in a `repr`. An auth of
+your own returns every credential it holds, and those that it has replaced.
+
+The names are those of parameters, of headers and of fields in a body: `key`,
+`token`, `secret`, `password`, `signature` and the like, and any name that ends in
+`_api_key`, `_access_token`, `_password` or another ending that only credentials
+have. Case does not count, and `Api-Key` and `apiKey` are `api_key`. Names such as
+`page_token` and `next_token` are not those of credentials.
+
+{class}`~socialreaper.auth.QueryAuth` adds the name of its own parameter to these.
+An auth of your own that adds a parameter under another name says so in
+{meth}`~socialreaper.auth.Auth.credential_params`:
+
+```python
+class Signed(Auth):
+    def apply(self, request):
+        return request.with_params(app=self.app, proof=self.proof)
+
+    def secrets(self):
+        return (self.proof,)
+
+    def credential_params(self):
+        return ("proof",)
+```
+
+APIs often repeat such parameters in the link to the next page, and without
+`credential_params` they would be in the checkpoint. The value alone does not
+decide there, since a value that is not a credential can be the same as one by
+chance, such as the id of a user that is also in a cookie.
+
+A checkpoint keeps these as they are, so take a credential out of them yourself:
+
+- the path of a URL, as in a link that has a token between its slashes;
+- what a {class}`~socialreaper.query.Custom` step puts into its own checkpoints;
+- the `carry` of a page.
 
 ## Sessions kept in cookies
 

@@ -31,7 +31,6 @@ from socialreaper import (
     StackExchange,
 )
 from socialreaper.auth import ClientCredentialsAuth
-from socialreaper.http import redact_headers, redact_params
 from socialreaper.query import (
     DONE,
     Concat,
@@ -48,6 +47,7 @@ from socialreaper.query import (
     Paged,
     _fingerprint,
 )
+from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
 
 from .toy import Posts, Toy, ToyServer, toy
@@ -1685,8 +1685,8 @@ def test_a_value_that_was_hidden_and_has_changed_is_named(tmp_path, caplog, name
 
 
 def test_the_trace_of_a_hidden_value_is_the_same_wherever_it_is():
-    params = redact_params({"key": "hunter2", "token": "hunter2", "sort": "new"})
-    headers = redact_headers({"Cookie": "hunter2"})
+    params = BY_NAME.fields({"key": "hunter2", "token": "hunter2", "sort": "new"})
+    headers = BY_NAME.fields({"Cookie": "hunter2"}, header=True)
     assert params == {"key": "REDACTED", "token": "REDACTED", "sort": "new"}
     assert repr(params["key"]) == "'REDACTED'"
     # A trace that depended on the file or the name would let somebody rule out more guesses.

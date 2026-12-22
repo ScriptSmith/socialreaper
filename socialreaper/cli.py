@@ -42,7 +42,6 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 from typing import IO, Any, Literal, Union, cast, get_args, get_origin
-from urllib.parse import parse_qsl, urlencode
 
 from . import credentials
 from .client import Client, __version__
@@ -59,8 +58,6 @@ from .exceptions import (
     _CredentialsError,
 )
 from .files import check_writable, replacing
-from .http import CREDENTIAL_PARAMS, without_userinfo
-from .openapi import credential_argument
 from .query import (
     Limited,
     Query,
@@ -71,6 +68,7 @@ from .query import (
     _is_done,
     _traces,
 )
+from .redact import BY_NAME, CREDENTIAL_NAMES, hide_url
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 from .util import KeywordWarning, _is_async, _signature, get
 
@@ -856,7 +854,7 @@ def _call_step(
             if own is not None and _has_option(own):
                 choices, fixed = _choices(own, module)
                 if value in choices or not fixed:
-                    shown = "VALUE" if credential_argument(key) else shlex.quote(value)
+                    shown = "VALUE" if BY_NAME.named(key) else shlex.quote(value)
                     raise UsageError(
                         f"{name} has an option for {key}: use --{_command(key)} {shown} "
                         f"instead of {word}"
@@ -1061,7 +1059,7 @@ def _looks_negative(word: str) -> bool:
 
 def _shown(word: str) -> str:
     """A word of the line as an error shows it, without a credential in it."""
-    return _without_credentials([word])[0]
+    return BY_NAME.words([word])[0]
 
 
 def _near(word: str, names: Collection[str]) -> str | None:
@@ -1762,7 +1760,7 @@ def _no_endpoint_option(
         if not separator:
             plain = following and not following.startswith("-") and "=" not in following
             value = following if following and plain else "VALUE"
-        if _near(option.lstrip("-").replace("-", "_"), CREDENTIAL_PARAMS):
+        if _near(option.lstrip("-").replace("-", "_"), CREDENTIAL_NAMES):
             value = "VALUE"
         hint = f"write {shlex.quote(_shown(f'{option}={value}').lstrip('-'))} for an API parameter"
     else:
@@ -1926,7 +1924,7 @@ def _about(query: Query[Any], words: Sequence[str], source: str) -> dict[str, An
     return {
         "version": _CHECKPOINT_VERSION,
         "command": list(words),
-        "source": without_userinfo(source),
+        "source": hide_url(source),
         "query": _fingerprint(query),
         "hidden": _traces(query),
     }
@@ -1981,39 +1979,6 @@ def _save_checkpoint(
     data = {**about, "items": count, "finished": finished, "checkpoint": checkpoint}
     with _naming(path), replacing(path, encoding="utf-8") as file:
         file.write(json.dumps(data))
-
-
-def _without_credentials(words: Sequence[str]) -> list[str]:
-    """The words with the values of credential parameters hidden, as a checkpoint keeps them.
-
-    A credential can be given as ``name=value``, inside a URL, or to a step's
-    option, as in ``--api-key KEY``.
-    """
-    hidden: list[str] = []
-    rest = iter(words)
-    for word in rest:
-        # What follows -- is a value, even if it looks like an option.
-        value = next(rest, None) if word == "--" else None
-        if value is not None:
-            hidden.append(word)
-            word = value
-        name, separator, _ = word.partition("=")
-        if credential_argument(name.lstrip("-")):
-            if separator:
-                word = f"{name}=REDACTED"
-            elif value is None and word.startswith("--") and next(rest, None) is not None:
-                hidden += [word, "REDACTED"]
-                continue
-        elif "?" in word:
-            path, _, query = word.partition("?")
-            pairs = parse_qsl(query, keep_blank_values=True)
-            if any(credential_argument(key) for key, _ in pairs):
-                shown = [
-                    (key, "REDACTED" if credential_argument(key) else value) for key, value in pairs
-                ]
-                word = f"{path}?{urlencode(shown)}"
-        hidden.append(without_userinfo(word))
-    return hidden
 
 
 class _Pending:
@@ -2869,7 +2834,7 @@ def _main(
         client = cls.from_env(env_file=early.env_file, **arguments)
         # What a checkpoint shows of the command: the platform and the steps, without
         # the settings, which may hold credentials, or the run-wide options.
-        query_words = [platform, *_without_credentials(_query_words(words.remaining()))]
+        query_words = [platform, *client._redactor.words(_query_words(words.remaining()))]
         # Starting points build their first request as soon as they are
         # called, so the client needs the page size before any step is read.
         if early.page_size is not None:

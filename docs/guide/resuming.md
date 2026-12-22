@@ -9,11 +9,17 @@ had got to: which page of which step, for which parent, and the ids of the
 items it gave from that page. It can be stored as JSON.
 
 The credentials that you give to the client of a built-in platform are not in a
-checkpoint. If you put one into a request yourself, it goes by the name: the
-value of `access_token`, `key` or an `Authorization` header is left out, and is
-taken from the query again when it resumes. A token with another name, such as
-`auth_token`, and a password in a URL that you give to `paginate()` are kept in
-it. Keep the checkpoints of such a query as safe as the token.
+checkpoint. One that you put into a request yourself is left out too, and is
+taken from the query again when it resumes, if it is
+
+- the value of a parameter, a header or a field of a body that has the name of a
+  credential, such as `access_token`, `my_api_key`, `password` or `Authorization`;
+- the user name and password in a URL;
+- the same as one that the client has, under any name.
+
+Anything else is kept, such as a token that you send as `t=...`. Keep the
+checkpoints of such a query as safe as the token. A platform that is not built
+in says what is a credential in its own code (see [](own-platforms.md)).
 
 ## Starting the same script again
 
@@ -108,12 +114,13 @@ given to `select`.
 
 The value of a credential can change too, so a collection continues after you
 have renewed a token that you give in `params=`, in `headers=`, in a URL or as
-an argument of a step. Credentials are told by their names, such as
+an argument of a step, or the password in a URL. Credentials are told by their names, such as
 `access_token`, `token` or `key`. Not every parameter with such a name is a
 credential: the `key` of GitHub's cache list is the start of a cache's name. Two
 queries that differ only in the value of such a parameter count as the same one,
 so give each its own file. When the value has changed since the last run, a
-warning in the `socialreaper` log names the parameter, and the query continues.
+warning in the `socialreaper` log names the parameter, or `url` for a password in
+one, and the query continues.
 To tell a change, the file keeps two hex digits of the value's hash, never the
 value.
 

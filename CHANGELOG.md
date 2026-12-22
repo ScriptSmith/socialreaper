@@ -386,6 +386,19 @@ is final. The old names are gone without aliases.
   credential in the word after `--`.
 - A checkpoint no longer keeps a credential that you put in the body of a request
   of your own.
+- More names count as those of credentials, and are hidden in checkpoints, logs,
+  errors and cassettes: `auth_token`, `oauth_token`, `session_token` and any name
+  that ends like one of a credential, such as `my_api_key`, with `-` or `_` and in
+  any case. So do the headers `X-RapidAPI-Key`, `Ocp-Apim-Subscription-Key`,
+  `X-Access-Key`, `X-Auth` and `X-Token`. `page_token` and the like still show.
+- A password in a URL that you give to `paginate()` is no longer in the checkpoint.
+  A query continues after it has been renewed, and a warning says that it has
+  changed.
+- The parameter of a `QueryAuth` is hidden in errors and is not in checkpoints
+  when the API repeats it in the link to the next page. An auth of your own names
+  the parameters that it adds in `credential_params()`.
+- Cassettes no longer keep the URL-encoded form of a credential or a password in a
+  URL.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that
@@ -600,8 +613,9 @@ is final. The old names are gone without aliases.
   client goes in `_recover`.
 - `Client._credential_hosts()` includes the base URL's port by default when it
   is not the usual one.
-- `socialreaper.transport.hide_param(name)` hides a query parameter in httpx's
-  log. `QueryAuth` calls it.
+- `Auth.credential_params()` names the query parameters that an auth of your own
+  adds. The client hides them in text and keeps them out of checkpoints, whatever
+  they are called. `QueryAuth` names its own.
 
 ## 2.0.0b1 (2026-12-19)
 

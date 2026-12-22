@@ -56,9 +56,9 @@ from socialreaper.auth import (
     HeaderAuth,
     QueryAuth,
 )
-from socialreaper.http import without_userinfo
 from socialreaper.query import Page
 from socialreaper.ratelimit import RateLimit, RateLimiter
+from socialreaper.redact import without_userinfo
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import AsyncHttpxTransport, HttpxTransport, TransportError
 

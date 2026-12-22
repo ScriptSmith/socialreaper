@@ -245,7 +245,8 @@ without one replays the cassette of its name in `tests/handwritten/<name>/`, and
 is skipped if there is none, as most are in CI. So each public method also needs
 a hand-written test that checks its request and its items. Recording scrubs
 credentials: sensitive parameter, header and JSON key names, the
-credential values themselves, and `access_token=...` pairs inside any text.
+credential values themselves, also URL-encoded, and `access_token=...` pairs and
+passwords in URLs inside any text.
 
 Record from the platform's own official or brand accounts and keep limits
 small (2 to 5 items per page). Responses still name members of the public

@@ -18,7 +18,8 @@ from typing import Any, Literal, TypeVar
 from urllib.parse import SplitResult, parse_qsl, quote, unquote, urlsplit
 
 from .exceptions import ConfigurationError
-from .http import redact_params, split_query, without_userinfo
+from .http import split_query
+from .redact import hide_url
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
@@ -260,7 +261,7 @@ def split_url(url: str, what: str | None = None) -> SplitResult:
     try:
         return urlsplit(url)
     except ValueError:
-        shown = what or repr(without_userinfo(split_query(url)[0]))
+        shown = what or repr(hide_url(split_query(url)[0]))
         raise ConfigurationError(f"{shown} is not a valid URL") from None
 
 
@@ -539,8 +540,7 @@ def _given(
     """The arguments of a method call, without ``self`` or defaults it did not give.
 
     First those with names, and then those that can only be given by position,
-    without the names that the method has for them. A credential is hidden,
-    going by the name of its argument or extra keyword.
+    without the names that the method has for them.
     """
     named: dict[str, Any] = {}
     positional: list[Any] = []
@@ -557,7 +557,7 @@ def _given(
             positional.append(value)
         else:
             named[name] = value
-    return redact_params(named), positional
+    return named, positional
 
 
 # The words of the platforms' APIs and methods for the two ends of a date

@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from .exceptions import ConfigurationError
-from .http import CREDENTIAL_HEADERS, CREDENTIAL_PARAMS, Hidden, Request, credential_header
+from .http import Request
 from .util import segment, segments
 
 __all__ = ["OpenAPI", "Operation", "Parameter", "cache_dir"]
@@ -42,28 +42,6 @@ CACHE_SECONDS = 7 * 24 * 3600
 def _loose(name: str) -> str:
     """A name with case and punctuation removed, for forgiving matches."""
     return re.sub(r"[^a-z0-9]", "", name.lower())
-
-
-def credential_argument(name: str) -> bool:
-    """Whether the value of the argument called ``name`` is a credential.
-
-    Names are matched as forgivingly as an operation matches them, so
-    ``accessToken`` and ``x_api_key`` are credentials too. How a name ends says
-    so only for one that starts like a header's: GitHub's ``hide_secret`` is an
-    ordinary parameter.
-    """
-    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+", "-", name).lower()
-    if words.replace("-", "_") in CREDENTIAL_PARAMS or words in CREDENTIAL_HEADERS:
-        return True
-    return words.startswith("x-") and credential_header(words)
-
-
-def redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
-    """The arguments of a call with the values of credentials hidden, going by their names."""
-    return {
-        name: Hidden(value) if credential_argument(name) else value
-        for name, value in arguments.items()
-    }
 
 
 @dataclass(frozen=True, slots=True)

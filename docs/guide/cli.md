@@ -231,10 +231,10 @@ usual.
   its `--total` can be continued with a higher one, or with none. The `--limit`
   of `paginate` and `call` works the same way.
 - The value of a parameter or option with a credential's name, such as
-  `access_token=...` after `paginate`, is not stored, and the command continues
-  after it has changed. A line on standard error then names the parameter,
-  because `key` or `token` can be something other than a credential. Commands
-  that differ only in such a value need a file each.
+  `access_token=...` after `paginate`, is not stored, nor is a password in a URL,
+  and the command continues after it has changed. A line on standard error then
+  names the parameter, because `key` or `token` can be something other than a
+  credential. Commands that differ only in such a value need a file each.
 - A checkpoint file made by another version of socialreaper may be refused;
   delete it to start again. The files of `resumable()` in Python are of another
   kind, and neither can continue the other's.

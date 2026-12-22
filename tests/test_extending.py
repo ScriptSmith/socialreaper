@@ -502,7 +502,14 @@ def test_the_built_in_transports_get_the_clients_settings():
 # -- what a platform may override and be called ------------------------------
 
 
-SEALED = ["_follow", "_credentials_for", "_without_secrets", "_ensure_credentials", "_outgoing"]
+SEALED = [
+    "_follow",
+    "_credentials_for",
+    "_without_secrets",
+    "_ensure_credentials",
+    "_outgoing",
+    "_redactor",
+]
 
 
 @pytest.mark.parametrize("method", SEALED)

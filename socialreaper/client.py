@@ -42,15 +42,9 @@ from .http import (
     Effect,
     Request,
     Response,
-    Secrets,
     Send,
     Sleep,
-    credential_header,
-    redact_headers,
-    redact_params,
     split_query,
-    without_secrets,
-    without_userinfo,
 )
 from .openapi import OpenAPI, Operation
 from .query import (
@@ -67,6 +61,7 @@ from .query import (
     run_sync,
 )
 from .ratelimit import RateLimit, RateLimiter
+from .redact import Redactor, hide_url
 from .retry import Retry, RetryPolicy
 from .transport import (
     AsyncHttpxTransport,
@@ -380,9 +375,9 @@ class Client:
         query = Query(self, self._paged(request, limit))
         named = {name.lower(): value for name, value in request.headers.items()}
         step = {
-            "url": without_userinfo(request.url),
-            "params": redact_params(request.params),
-            "headers": redact_headers(named),
+            "url": hide_url(request.url),
+            "params": self._redactor.fields(request.params),
+            "headers": self._redactor.fields(named, header=True),
             "limit": limit,
         }
         query._note_step(self, "paginate", step)
@@ -415,7 +410,7 @@ class Client:
         step = {
             "operation": operation,
             # Apart from the limit, since a parameter of the API can be called that too.
-            "arguments": openapi.redact_arguments(given),
+            "arguments": self._redactor.fields(given),
             "limit": limit,
         }
         query._note_step(self, "call", step)
@@ -694,7 +689,7 @@ class Client:
             code=code,
             retry_after=retry_after,
         )
-        return _censored(error, self._auth, response.request)
+        return _censored(error, self._redactor, response.request)
 
     def _retry_after(self, response: Response) -> float | None:
         """Seconds to wait according to the ``Retry-After`` header."""
@@ -734,6 +729,11 @@ class Client:
 
     # -- the request pipeline --------------------------------------------
 
+    @property
+    def _redactor(self) -> Redactor:
+        """What hides this client's credentials, and those of its callers, in text and checkpoints."""
+        return Redactor(self._auth.credential_params(), self._auth.secrets)
+
     def _exchange(self, request: Request) -> Generator[Effect, Any, Response]:
         """Send one request and return its successful response.
 
@@ -749,6 +749,7 @@ class Client:
         just_throttled = False
         refreshed = False
         recovered = False
+        request = request._hiding(self._redactor)
         # The hooks read the URL as well, so it is checked before they do.
         try:
             _check_url(request.url)
@@ -784,7 +785,8 @@ class Client:
                 # wake a little early.
                 if self._limiter.blocked(asked + wait, bucket) > 0:
                     continue
-            log.debug("%s: %s", self.name, request.describe())
+            if log.isEnabledFor(logging.DEBUG):
+                log.debug("%s: %s", self.name, request.describe())
             error: ApiError | None
             applied: list[int] = []
             try:
@@ -807,7 +809,6 @@ class Client:
                     raw.content,
                     request,
                     credentials_sent=raw.credentials_sent,
-                    _secrets=raw._secrets,
                 )
                 now = self._clock()
                 limit = self._rate_limit(response)
@@ -820,7 +821,7 @@ class Client:
                     error = Client._error(self, response)
                 if error is None:
                     return response
-                error = _censored(error, self._auth, request)
+                error = _censored(error, self._redactor, request)
                 if (
                     isinstance(error, AuthenticationError)
                     and response.credentials_sent
@@ -904,6 +905,7 @@ class Client:
             fetched, each time they were added.
         """
         for _ in range(MAX_REDIRECTS + 1):
+            request = request._hiding(self._redactor)
             _check_url(request.url)
             outgoing = request
             trusted = False
@@ -932,7 +934,6 @@ class Client:
                     response.content,
                     request,
                     credentials_sent=trusted,
-                    _secrets=Secrets(self._auth.secrets()),
                 )
             if trusted:
                 following = _without_added(following, request, outgoing)
@@ -949,7 +950,7 @@ class Client:
         """
         text = str(exc)
         given = request._secrets() if request is not None else ()
-        hidden = without_secrets(text, (*self._auth.secrets(), *given))
+        hidden = self._redactor.text(text, *given)
         return exc if hidden == text else TransportError(hidden, retryable=exc.retryable)
 
     def _pause(self, seconds: float, reason: str) -> Generator[Sleep, Any, None]:
@@ -976,7 +977,7 @@ class Client:
             try:
                 yield from self._auth.acquire(self)
             except ApiError as exc:
-                _censored(exc, self._auth)
+                _censored(exc, self._redactor)
                 raise
             finally:
                 self._acquiring = False
@@ -1087,7 +1088,14 @@ class Client:
 #: Client: together they fetch credentials, keep them to the hosts allowed to
 #: receive them and keep them out of messages.
 _SEALED = frozenset(
-    {"_follow", "_credentials_for", "_without_secrets", "_ensure_credentials", "_outgoing"}
+    {
+        "_follow",
+        "_credentials_for",
+        "_without_secrets",
+        "_ensure_credentials",
+        "_outgoing",
+        "_redactor",
+    }
 )
 
 
@@ -1175,7 +1183,7 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
     if response.status not in _REDIRECTS or not location:
         return None
     if not _readable(location):
-        shown = without_userinfo(split_query(location)[0])
+        shown = hide_url(split_query(location)[0])
         raise TransportError(f"redirected to a malformed URL, {shown!r}", retryable=False)
     url = urljoin(sent_to, location)
     if (response.status == 303 and request.method != "HEAD") or (
@@ -1198,7 +1206,10 @@ def _onward(client: Client, following: Request, sent_to: str) -> Request:
     url = urljoin(sent_to, following.url)
     if _origin(urlsplit(url)) == _origin(urlsplit(sent_to)) or client._credentials_for(following):
         return following
-    kept = {name: value for name, value in following.headers.items() if not credential_header(name)}
+    named = client._redactor.named
+    kept = {
+        name: value for name, value in following.headers.items() if not named(name, header=True)
+    }
     return following.replace(headers=kept)
 
 
@@ -1221,15 +1232,15 @@ def _without_added(following: Request, request: Request, outgoing: Request) -> R
     return following.replace(params=kept)
 
 
-def _censored(error: ApiError, auth: Auth, request: Request | None = None) -> ApiError:
-    """``error``, with the credentials of ``auth`` and ``request`` hidden in what the API said.
+def _censored(error: ApiError, redactor: Redactor, request: Request | None = None) -> ApiError:
+    """``error``, with the credentials of a client and of ``request`` hidden in what the API said.
 
     It is changed in place, since a platform can build one of a class of its own.
     """
-    secrets = (*auth.secrets(), *(request._secrets() if request is not None else ()))
+    given = request._secrets() if request is not None else ()
 
     def hide(value: Any) -> Any:
-        return without_secrets(value, secrets) if isinstance(value, str) else value
+        return redactor.text(value, *given) if isinstance(value, str) else value
 
     error.message, error.code = hide(error.message), hide(error.code)
     error.args = tuple(map(hide, error.args))

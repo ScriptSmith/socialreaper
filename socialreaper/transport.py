@@ -35,17 +35,15 @@ transport sends a request.
 from __future__ import annotations
 
 import logging
-import re
 import ssl
-import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol, runtime_checkable
-from urllib.parse import quote_plus
 
 import httpx
 
-from .http import CREDENTIAL_PARAMS, Headers, Request, Response, without_userinfo
+from .http import Headers, Request, Response
+from .redact import active
 
 __all__ = [
     "AsyncHttpxTransport",
@@ -57,46 +55,18 @@ __all__ = [
 ]
 
 
-def _credential_pattern(names: Iterable[str]) -> re.Pattern[str]:
-    listed = "|".join(map(re.escape, sorted(names)))
-    return re.compile(rf"(?i)(?:\b|(?<=[?&]))({listed})=([^&\s\"']+)")
-
-
-# The query parameters whose values the log filter hides, in lower case, by their
-# names and by what those look like in a URL.
-_hidden_params = set(CREDENTIAL_PARAMS)
-_URL_CREDENTIAL = _credential_pattern(_hidden_params)
-_hiding = threading.Lock()
-
-
-def hide_param(name: str) -> None:
-    """Hide the value of the query parameter called ``name`` in the URLs httpx logs.
-
-    The names in :data:`~socialreaper.http.CREDENTIAL_PARAMS` are hidden
-    already. :class:`~socialreaper.auth.QueryAuth` calls this for the name
-    it adds, and so can an auth of your own that adds a parameter under
-    another name.
-    """
-    global _URL_CREDENTIAL
-    forms = {name.lower(), quote_plus(name).lower()}
-    with _hiding:
-        if not forms <= _hidden_params:
-            _hidden_params.update(forms)
-            _URL_CREDENTIAL = _credential_pattern(_hidden_params)
-
-
 class _HideCredentials(logging.Filter):
     """Hides credentials in the URLs that httpx logs.
 
     Some APIs take their key as a query parameter, and httpx logs every
     request's full URL at INFO, so ``logging.basicConfig(level=logging.INFO)``
     would otherwise print keys. A user name and password in a URL are hidden
-    too.
+    too, and so is whatever the client that sends the request holds.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        hidden = without_userinfo(_URL_CREDENTIAL.sub(r"\1=REDACTED", message))
+        hidden = active().links(message)
         if hidden != message:
             record.msg, record.args = hidden, ()
         return True

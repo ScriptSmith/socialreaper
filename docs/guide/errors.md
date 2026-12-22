@@ -170,8 +170,9 @@ except ApiError as error:
 `error.request` and `error.response` are `None` where there was none, as in the
 `NotFoundError` of `one()` on a query without items.
 
-Error messages, logs and `error.request` never contain the credentials the
-client adds. If the API repeats one in its answer, `error.message` and
+Error messages and logs never contain the credentials the client adds. Nor does
+`error.request`, unless the API put one into its link to the next page, and then
+its text hides it. If the API repeats one in its answer, `error.message` and
 `error.code` have `REDACTED` in its place, while `error.response` holds the
 answer as it came. A credential you pass as a parameter yourself stays in
 `error.request` as you gave it, but messages and logs hide the values of

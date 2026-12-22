@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from .files import replacing
-from .http import CREDENTIAL_PARAMS, Headers, Request, Response
+from .http import Headers, Request, Response
+from .redact import REDACTED, Redactor
 from .retry import Retry
 from .transport import AsyncTransport, Transport, TransportError
 
@@ -47,8 +48,6 @@ __all__ = [
     "instant",
     "json_response",
 ]
-
-REDACTED = "REDACTED"
 
 Handler = Callable[[Request], "Response | TransportError"]
 
@@ -163,42 +162,9 @@ def instant(client: Client, start: float = 1_000_000.0) -> FakeClock:
 
 # -- recording and replaying ---------------------------------------------------
 
-_SENSITIVE_NAMES = frozenset(
-    {
-        "access_token",
-        "accessjwt",
-        "api_key",
-        "apikey",
-        "app_password",
-        "appsecret_proof",
-        "authorization",
-        "client_id",
-        "client-id",
-        "client_secret",
-        "cookie",
-        "id_token",
-        "input_token",
-        "key",
-        "password",
-        "proxy-authorization",
-        "refresh_token",
-        "refreshjwt",
-        "secret",
-        "set-cookie",
-        "sig",
-        "signature",
-        "token",
-        "x-api-key",
-    }
-)
-
 _KEPT_RESPONSE_HEADERS = re.compile(
     r"content-type|link|retry-after|deprecation|sunset|x-poll-interval"
     r"|.*rate-?limit.*|.*usage.*|.*quota.*|.*backoff.*|.*api-version.*"
-)
-
-_URL_SECRET = re.compile(
-    rf"(?i)\b({'|'.join(map(re.escape, sorted(CREDENTIAL_PARAMS)))})=([^&\"'\s\\]+)"
 )
 
 
@@ -208,8 +174,11 @@ class Scrubber:
     Three rules apply, to both sides of an exchange: values of parameters,
     headers and JSON keys whose name is sensitive (``access_token``,
     ``Authorization``, ...) are replaced; so is every occurrence of each
-    string in ``secrets``; and so are ``access_token=...`` style pairs inside
-    any text, which is how "next page" URLs leak tokens.
+    string in ``secrets``, also as it looks in a URL; and so are
+    ``access_token=...`` style pairs and passwords in URLs inside any text,
+    which is how "next page" URLs leak tokens.
+
+    :param names: More names that are sensitive.
     """
 
     def __init__(
@@ -219,24 +188,20 @@ class Scrubber:
         more: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.secrets = sorted({s for s in secrets if s and len(s) >= 4}, key=len, reverse=True)
-        self.names = _SENSITIVE_NAMES | {name.lower() for name in names}
+        # A client id is no secret, but it says whose app made the recording.
+        self._redactor = Redactor(("client_id", *names), self._all_secrets)
         #: Called each time for secrets that only exist once requests have
         #: run, such as a token a client fetched: pass ``client._auth.secrets``.
         self.more = more
 
     def _all_secrets(self) -> list[str]:
-        if self.more is None:
-            return self.secrets
-        found = {s for s in self.more() if s and len(s) >= 4} | set(self.secrets)
-        return sorted(found, key=len, reverse=True)
+        return [*self.secrets, *(self.more() if self.more is not None else ())]
 
     def text(self, value: str) -> str:
-        for secret in self._all_secrets():
-            value = value.replace(secret, REDACTED)
-        return _URL_SECRET.sub(lambda match: f"{match.group(1)}={REDACTED}", value)
+        return self._redactor.links(value)
 
     def value(self, value: Any, name: str | None = None) -> Any:
-        if name is not None and name.lower() in self.names and value not in (None, ""):
+        if name is not None and self._redactor.hides(name, value):
             return REDACTED
         if isinstance(value, str):
             return self.text(value)

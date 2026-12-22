@@ -27,7 +27,6 @@ from .exceptions import (
     _CredentialsError,
 )
 from .http import Effect, Request, Response, Send
-from .transport import hide_param
 
 if TYPE_CHECKING:
     from .client import Client
@@ -140,6 +139,15 @@ class Auth:
         """
         return ()
 
+    def credential_params(self) -> tuple[str, ...]:
+        """Names of the query parameters that :meth:`apply` puts credentials in.
+
+        The client hides their values, and keeps them out of checkpoints, also
+        where the API repeats them, such as in the link to the next page. The
+        usual names, such as ``api_key``, need no mention.
+        """
+        return ()
+
 
 class NoAuth(Auth):
     """Sends requests as they are."""
@@ -148,20 +156,22 @@ class NoAuth(Auth):
 class QueryAuth(Auth):
     """Adds a fixed query parameter, such as an API key.
 
-    Its value is hidden in the URLs that httpx logs, whatever the parameter
-    is called.
+    Its value is hidden in logs and errors and is not in checkpoints, whatever
+    the parameter is called.
     """
 
     def __init__(self, name: str, value: str) -> None:
         self.name = name
         self.value = clean_credential(value, f"{name} parameter")
-        hide_param(name)
 
     def apply(self, request: Request) -> Request:
         return request.with_params(**{self.name: self.value})
 
     def secrets(self) -> tuple[str, ...]:
         return (self.value,)
+
+    def credential_params(self) -> tuple[str, ...]:
+        return (self.name,)
 
 
 class HeaderAuth(Auth):

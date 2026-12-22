@@ -13,185 +13,19 @@ cassette.
 
 from __future__ import annotations
 
-import hashlib
+import copy
 import json as jsonlib
-import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias, cast
-from urllib.parse import parse_qsl, quote, urlencode
+from urllib.parse import parse_qsl, urlencode
 
 from .exceptions import ResponseError, SchemaError
+from .redact import BY_NAME, Redactor, hide_url
 
 __all__ = ["Call", "Effect", "Headers", "Request", "Response", "Send", "Sleep"]
 
 Params = Mapping[str, Any]
-
-#: Query parameters whose values are credentials, in any case. Their values
-#: are hidden wherever a request is described, in case a caller puts one there.
-CREDENTIAL_PARAMS = frozenset(
-    {
-        "access_token",
-        "api_key",
-        "apikey",
-        "app_password",
-        "appsecret_proof",
-        "client_secret",
-        "id_token",
-        "input_token",
-        "key",
-        "password",
-        "refresh_token",
-        "secret",
-        "sig",
-        "signature",
-        "token",
-    }
-)
-
-#: Request headers whose values are credentials, in any case. Checkpoints keep
-#: a placeholder in their place, in case a caller puts one in a request. See
-#: :func:`credential_header`, which also goes by how a name ends.
-CREDENTIAL_HEADERS = frozenset(
-    {
-        "api-key",
-        "apikey",
-        "authorization",
-        "cookie",
-        "private-token",
-        "proxy-authorization",
-        "x-api-key",
-        "x-apikey",
-    }
-)
-
-#: Endings of header names whose values are credentials, such as
-#: ``X-Auth-Token`` and ``X-Goog-Api-Key``. A plain ``-token`` is not one of
-#: them, since some APIs send a page token in a header.
-CREDENTIAL_HEADER_ENDINGS = (
-    "-access-token",
-    "-api-key",
-    "-apikey",
-    "-auth-key",
-    "-auth-token",
-    "-csrf-token",
-    "-csrftoken",
-    "-id-token",
-    "-password",
-    "-refresh-token",
-    "-secret",
-    "-security-token",
-    "-session-token",
-    "-xsrf-token",
-)
-
-
-def credential_header(name: str) -> bool:
-    """Whether the value of the request header called ``name`` is a credential."""
-    name = name.lower()
-    return name in CREDENTIAL_HEADERS or name.endswith(CREDENTIAL_HEADER_ENDINGS)
-
-
-class Hidden(str):
-    """``"REDACTED"`` in place of a value, with a trace that tells whether the value has changed.
-
-    The trace is two hex digits of the value's hash. Checkpoint files keep it, so it must
-    be of no use for finding out a password. It lets somebody rule out guesses, and two digits
-    still leave forty of the ten thousand most common passwords. The price is that one change
-    in 256 goes unnoticed. A salt would make it worse: every file with a salt of its own would
-    rule out more guesses.
-    """
-
-    trace: str
-
-    def __new__(cls, value: Any) -> Hidden:
-        hidden = super().__new__(cls, "REDACTED")
-        hidden.trace = hashlib.sha256(str(value).encode(errors="replace")).hexdigest()[:2]
-        return hidden
-
-
-def redact_params(params: Mapping[str, Any]) -> dict[str, Any]:
-    """``params`` with the values of credentials hidden, going by their names.
-
-    ``True`` and ``False`` are no credentials, whatever their name.
-    """
-    return {
-        name: Hidden(value)
-        if name.lower() in CREDENTIAL_PARAMS and not isinstance(value, bool)
-        else value
-        for name, value in params.items()
-    }
-
-
-def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    """``headers`` with the values of credentials hidden, going by their names."""
-    return {
-        name: Hidden(value) if credential_header(name) else value for name, value in headers.items()
-    }
-
-
-def credential_field(name: Any, value: Any) -> bool:
-    """Whether ``value`` is a credential, as the field called ``name`` of a request's body.
-
-    ``True``, ``False``, ``None`` and an empty value are none, whatever their name.
-    """
-    return bool(value) and value is not True and str(name).lower() in CREDENTIAL_PARAMS
-
-
-def redact_body(body: Any) -> Any:
-    """``body``, JSON data or a form, with the values of credentials hidden at any depth.
-
-    See :func:`credential_field`.
-    """
-    if isinstance(body, Mapping):
-        return {
-            name: Hidden(value) if credential_field(name, value) else redact_body(value)
-            for name, value in body.items()
-        }
-    if isinstance(body, (list, tuple)):
-        return [redact_body(item) for item in body]
-    return body
-
-
-_USERINFO = re.compile(r"(?i)([\"']?)\b([a-z][a-z0-9+.-]*://)([^\s/?#]+@)")
-
-
-def without_userinfo(text: str) -> str:
-    """``text`` with the user name and password of each URL in it hidden.
-
-    ``https://user:password@host/`` becomes ``https://REDACTED@host/``. A
-    password can have a quote in it. Only a URL with a quote right before it
-    ends at the next one of that kind, unless a backslash comes before that
-    or a letter or digit after it.
-    """
-    return _USERINFO.sub(_hide_userinfo, text)
-
-
-def _hide_userinfo(match: re.Match[str]) -> str:
-    quote, scheme, rest = match.groups()
-    closing = re.search(rf"(?<!\\){quote}(?!\w)", rest) if quote else None
-    end = closing.start() if closing else len(rest)
-    userinfo, _, host = rest[:end].rpartition("@")
-    if not userinfo:
-        return match[0]
-    return f"{quote}{scheme}REDACTED@{host}{rest[end:]}"
-
-
-def without_secrets(text: str, secrets: Iterable[str]) -> str:
-    """``text`` with each secret replaced, also as it looks in a ``repr`` or in a URL.
-
-    One shorter than four characters is left alone, since it would be found
-    inside ordinary words.
-    """
-    forms: set[str] = set()
-    for secret in secrets:
-        if not isinstance(secret, str):
-            continue
-        for value in (secret, secret.strip()):
-            forms |= {value, repr(value)[1:-1], repr(value.encode())[2:-1], quote(value, safe="")}
-    for form in sorted((form for form in forms if len(form) >= 4), key=len, reverse=True):
-        text = text.replace(form, "REDACTED")
-    return text
 
 
 def _scalar(value: Any) -> str:
@@ -264,6 +98,8 @@ class Request:
     headers: Mapping[str, str] = field(default_factory=dict)
     json: Any = None
     data: Mapping[str, Any] | None = None
+    # That of the client that sends it.
+    _redactor: Redactor = field(default=BY_NAME, init=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "method", self.method.upper())
@@ -278,10 +114,12 @@ class Request:
             object.__setattr__(self, "data", clean_params(self.data))
 
     def __repr__(self) -> str:
-        return (
-            f"Request(method={self.method!r}, url={without_userinfo(self.url)!r}, "
-            f"params={redact_params(self.params)!r}, headers={redact_headers(self.headers)!r}, "
-            f"json={redact_body(self.json)!r}, data={redact_body(self.data)!r})"
+        hide = self._redactor
+        return hide.text(
+            f"Request(method={self.method!r}, url={hide_url(self.url)!r}, "
+            f"params={hide.fields(self.params)!r}, "
+            f"headers={hide.fields(self.headers, header=True)!r}, "
+            f"json={hide.body(self.json)!r}, data={hide.body(self.data)!r})"
         )
 
     @classmethod
@@ -311,7 +149,7 @@ class Request:
             "data": self.data,
         }
         values.update(changes)
-        return Request(**values)
+        return Request(**values)._hiding(self._redactor)
 
     def with_params(self, **params: Any) -> Request:
         """A copy with query parameters added or replaced; ``None`` removes one."""
@@ -327,22 +165,29 @@ class Request:
         """A copy with headers added or replaced."""
         return self.replace(headers={**self.headers, **headers})
 
+    def _hiding(self, redactor: Redactor) -> Request:
+        """A copy whose text has no credentials of the client that ``redactor`` belongs to."""
+        hiding = copy.copy(self)
+        object.__setattr__(hiding, "_redactor", redactor)
+        return hiding
+
     def _secrets(self) -> list[str]:
         """The credentials that the caller put in the parameters and headers, going by their names."""
         found: list[str] = []
         for name, value in self.params.items():
-            if name.lower() in CREDENTIAL_PARAMS:
+            if self._redactor.named(name):
                 found += value if isinstance(value, list) else [value]
         for name, value in self.headers.items():
-            if credential_header(name):
+            if self._redactor.named(name, header=True):
                 # An API may repeat the token of "Bearer <token>" alone.
                 found += [value, value.rpartition(" ")[2]]
         return found
 
     def describe(self) -> str:
         """``METHOD url?query`` for messages and logs, with credentials in the URL hidden."""
-        query = urlencode(redact_params(self.params), doseq=True)
-        return f"{self.method} {without_userinfo(self.url)}{'?' + query if query else ''}"
+        query = urlencode(self._redactor.fields(self.params), doseq=True)
+        text = f"{self.method} {hide_url(self.url)}{'?' + query if query else ''}"
+        return self._redactor.text(text)
 
     def to_dict(self) -> dict[str, Any]:
         """A JSON-serialisable form, as used in checkpoints and cassettes."""
@@ -426,26 +271,6 @@ class _UNSET:
     """Stands for a body that is not parsed yet. A class is still itself in a copy or a pickle."""
 
 
-class Secrets:
-    """The credentials that a :class:`Response` holds, to hide them in the text of its errors.
-
-    They stay where they are: a pickle has none of them, since job queues and
-    :mod:`multiprocessing` store errors that way, and neither the ``repr`` of
-    this object nor :func:`dataclasses.asdict` of a response shows them.
-    """
-
-    __slots__ = ("values",)
-
-    def __init__(self, values: Iterable[str] = ()) -> None:
-        self.values = tuple(values)
-
-    def __deepcopy__(self, memo: Any) -> Secrets:
-        return self
-
-    def __reduce__(self) -> tuple[type[Secrets], tuple[()]]:
-        return Secrets, ()
-
-
 @dataclass(slots=True)
 class Response:
     """One HTTP response.
@@ -462,7 +287,6 @@ class Response:
     request: Request
     credentials_sent: bool = field(default=False, kw_only=True)
     _json: Any = field(default=_UNSET, repr=False, compare=False)
-    _secrets: Secrets = field(default=Secrets(), repr=False, compare=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.headers, Headers):
@@ -488,8 +312,8 @@ class Response:
 
         They are hidden first, since the cut could leave part of one.
         """
-        secrets = (*self._secrets.values, *self.request._secrets())
-        return without_secrets(self.text.strip(), secrets)[:200]
+        request = self.request
+        return request._redactor.text(self.text.strip(), *request._secrets())[:200]
 
     def json(self) -> Any:
         """The body parsed as JSON.

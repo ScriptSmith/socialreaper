@@ -64,21 +64,8 @@ from .exceptions import (
     SchemaError,
 )
 from .files import replacing
-from .http import (
-    CREDENTIAL_PARAMS,
-    Call,
-    Effect,
-    Hidden,
-    Request,
-    Send,
-    Sleep,
-    credential_field,
-    credential_header,
-    redact_body,
-    redact_headers,
-    redact_params,
-    without_userinfo,
-)
+from .http import Call, Effect, Request, Send, Sleep
+from .redact import Hidden, Redactor, give_back, hide_url
 from .transport import TransportError
 from .util import _signature, check_extra_keywords, get
 
@@ -349,116 +336,6 @@ def _item_name(item: Any, key: Callable[[Any], Any] | None) -> Any:
     return _name(item, key) if name is None and key is not None else name
 
 
-#: What a checkpoint holds in place of the value of a credential parameter.
-_WITHHELD = "REDACTED"
-
-
-def _saved(request: Request, origin: Request) -> dict[str, Any]:
-    """``request`` as a checkpoint keeps it, without the values of credentials.
-
-    A caller can put a credential in a request's parameters, in the query
-    string of a URL, or in a header such as ``Authorization`` or ``Cookie``.
-    Checkpoints are written to files and printed, so they keep a placeholder
-    instead, which :func:`_restored` fills in again.
-
-    A field of a body can have the name of a credential and hold something
-    else, such as a page cursor called ``token``. It is withheld only if
-    ``origin``, the first request of the step, has the same value there. The
-    places of those are kept too, since a body can hold any text itself.
-    """
-    data = request.to_dict()
-    params = data.get("params")
-    if params:
-        data["params"] = {
-            name: _WITHHELD if name.lower() in CREDENTIAL_PARAMS else value
-            for name, value in params.items()
-        }
-    headers = data.get("headers")
-    if headers:
-        data["headers"] = {
-            name: _WITHHELD if credential_header(name) else value for name, value in headers.items()
-        }
-    given = origin.to_dict()
-    withheld = [
-        [part, *place]
-        for part in ("json", "data")
-        for place in _shared_credentials(data.get(part), given.get(part))
-    ]
-    if withheld:
-        data = {**copy.deepcopy(data), "withheld": withheld}
-        for *place, name in withheld:
-            _at(data, place)[name] = _WITHHELD
-    return data
-
-
-def _restored(data: Mapping[str, Any], origin: Request) -> Request:
-    """The request that :func:`_saved` kept, with its credentials taken from ``origin``.
-
-    ``origin`` is the first request of the step as it was built for this
-    run. A credential it does not have is left out.
-    """
-    places = data.get("withheld")
-    if places:
-        data, given = copy.deepcopy(data), origin.to_dict()
-        for *place, name in places:
-            value = _at(given, [*place, name])
-            if value is None:
-                del _at(data, place)[name]
-            else:
-                _at(data, place)[name] = value
-    request = Request.from_dict(data)
-    withheld = [
-        name
-        for name, value in request.params.items()
-        if name.lower() in CREDENTIAL_PARAMS and value == _WITHHELD
-    ]
-    if withheld:
-        request = request.with_params(**{name: origin.params.get(name) for name in withheld})
-    if any(
-        credential_header(name) and value == _WITHHELD for name, value in request.headers.items()
-    ):
-        given = {name.lower(): value for name, value in origin.headers.items()}
-        headers = {}
-        for name, value in request.headers.items():
-            if credential_header(name) and value == _WITHHELD:
-                value = given.get(name.lower())
-                if value is None:
-                    continue
-            headers[name] = value
-        request = request.replace(headers=headers)
-    return request
-
-
-def _shared_credentials(body: Any, origin: Any, place: tuple[Any, ...] = ()) -> Iterator[Any]:
-    """The place of each credential that two bodies have in common, going by the names of fields.
-
-    A place is the names and list positions that lead to the field.
-    """
-    if isinstance(body, Mapping):
-        for name, value in body.items():
-            there = _at(origin, [name])
-            if credential_field(name, value) and value == there:
-                yield (*place, name)
-            else:
-                yield from _shared_credentials(value, there, (*place, name))
-    elif isinstance(body, (list, tuple)) and isinstance(origin, (list, tuple)):
-        for index, pair in enumerate(zip(body, origin, strict=False)):
-            yield from _shared_credentials(*pair, (*place, index))
-
-
-def _at(body: Any, place: Sequence[Any]) -> Any:
-    """What ``body`` has at ``place``, or ``None`` if there is nothing."""
-    for step in place:
-        if isinstance(body, Mapping):
-            # JSON turns names that are numbers into strings.
-            body = {str(name): value for name, value in body.items()}.get(str(step))
-        elif isinstance(body, (list, tuple)) and isinstance(step, int) and step < len(body):
-            body = body[step]
-        else:
-            return None
-    return body
-
-
 def _mark(data: Any) -> str:
     """A short hash that tells an item, or the dictionary of a request, from others."""
     text = json.dumps(data, sort_keys=True, default=str)
@@ -566,14 +443,19 @@ class Paged(Node[T]):
         carry = self.carry
         refused: str | None = None
         size: str | None = None
+        first = self.request.to_dict()
         if state:
             if "request" in state:
-                request = _restored(state["request"], self.request)
+                request = Request.from_dict(give_back(state["request"], first))
             given, carry = list(state["given"]), state.get("carry", carry)
             refused = state.get("refused")
             size = request.params.get(client._page_size_param or "")
             if not given and refused is None:
                 request = self._sized(client, request, size)
+
+        def saved(request: Request) -> dict[str, Any]:
+            return client._redactor.withhold(request.to_dict(), first)
+
         sent: set[str] = set()
         before: Counter[Any] | None = None
         same = 0
@@ -590,7 +472,7 @@ class Paged(Node[T]):
             stop: str | None = None
             if following is not None and problem is None:
                 # A checkpoint holds this one, so it is made without credentials.
-                mark = _mark(_saved(following, self.request))
+                mark = _mark(saved(following))
                 ends = following == request
                 circles = (
                     same > 0 if ends else _mark(following.to_dict()) in sent or same >= _SAME_PAGES
@@ -601,14 +483,15 @@ class Paged(Node[T]):
                     following = None
             if following is not None:
                 following = self._sized(client, following, size)
-            after = DONE if following is None else self._place(following, moved, page.carry)
+            here = saved(request)
+            after = DONE if following is None else self._place(saved(following), moved, page.carry)
             for position, (item, name) in enumerate(items, 1):
                 given = [*given, name]
                 last = position == len(items) and problem is None
-                yield Emit(item, after if last else self._place(request, given, carry, stop))
+                yield Emit(item, after if last else self._place(here, given, carry, stop))
             if problem is not None:
                 if stop is not None and not items:
-                    yield Place(self._place(request, given, carry, stop))
+                    yield Place(self._place(here, given, carry, stop))
                 raise problem
             if not items and following is not None:
                 yield Place(after)
@@ -629,13 +512,14 @@ class Paged(Node[T]):
         return request.with_params(**{name: new})
 
     def _place(
-        self, request: Request, given: list[Any], carry: Any, refused: str | None = None
+        self, request: dict[str, Any], given: list[Any], carry: Any, refused: str | None = None
     ) -> State:
         """The checkpoint for a place in a page.
 
+        :param request: The request for the page, without credentials.
         :param refused: The mark of the request for the page after it, if that is not to be sent.
         """
-        place: State = {"request": _saved(request, self.request), "given": given}
+        place: State = {"request": request, "given": given}
         if self.carry is not None:
             place["carry"] = carry
         return place if refused is None else {**place, "refused": refused}
@@ -1276,7 +1160,8 @@ def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
                 elif isinstance(effect, Call):
                     result = _call(effect.function)
                 else:
-                    result = transport.send(client._outgoing(effect.request))
+                    with client._redactor.active():
+                        result = transport.send(client._outgoing(effect.request))
             except TransportError as exc:
                 effect = steps.throw(exc)
             except Exception as exc:
@@ -1308,7 +1193,8 @@ async def run_async(steps: Generator[Effect, Any, R], client: Client) -> R:
                 elif isinstance(effect, Call):
                     result = await asyncio.to_thread(_call, effect.function)
                 else:
-                    result = await transport.asend(client._outgoing(effect.request))
+                    with client._redactor.active():
+                        result = await transport.asend(client._outgoing(effect.request))
             except TransportError as exc:
                 effect = steps.throw(exc)
             except Exception as exc:
@@ -1449,12 +1335,19 @@ def _fingerprint(query: Query[Any]) -> str:
     left out, so that the functions and paths given to them can change
     between runs.
     """
-    source = without_userinfo(query._client._source())
+    source = hide_url(query._client._source())
     if query._steps is not None:
         where = [query._client.name, source]
         text = json.dumps([*where, query._steps], sort_keys=True, default=str)
     else:
-        node = query._node.rewrite(_without_shaping)
+        by_name = Redactor(query._client._redactor.names)
+
+        def bare(node: Node[Any]) -> Node[Any]:
+            if isinstance(node, Paged):
+                return replace(node, request=node.request._hiding(by_name))
+            return _without_shaping(node)
+
+        node = query._node.rewrite(bare)
         text = source + _ADDRESS.sub("", repr(node))
         text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
@@ -1467,6 +1360,7 @@ def _traces(query: Query[Any]) -> dict[str, str]:
     differ only there have the same fingerprint.
     """
     found: dict[str, str] = {}
+    redactor = query._client._redactor
 
     def look(name: str, value: Any) -> None:
         if isinstance(value, Hidden):
@@ -1481,8 +1375,10 @@ def _traces(query: Query[Any]) -> dict[str, str]:
     def look_in(node: Node[Any]) -> Node[Any]:
         if isinstance(node, Paged):
             request = node.request
-            look("", [redact_params(request.params), redact_headers(request.headers)])
-            look("", [redact_body(request.json), redact_body(request.data)])
+            look("url", hide_url(request.url))
+            look("", redactor.fields(request.params))
+            look("", redactor.fields(request.headers, header=True))
+            look("", [redactor.body(request.json), redactor.body(request.data)])
         return node
 
     if query._steps is None:
@@ -1895,7 +1791,8 @@ class Query(Generic[T]):
             before = owner._steps
         else:
             before = ()
-        given = {key: _plain(value) for key, value in named.items() if key != "limit"}
+        shown = self._client._redactor.fields(named)
+        given = {key: _plain(value) for key, value in shown.items() if key != "limit"}
         if named.get("limit") is not None:
             given["limit"] = True
         step = (name, given, _plain(positional)) if positional else (name, given)

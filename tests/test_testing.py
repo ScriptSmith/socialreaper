@@ -76,9 +76,9 @@ def test_scrubber_redacts_tokens_inside_next_page_urls():
 
 
 def test_scrubber_hides_every_credential_parameter_inside_links():
-    from socialreaper.http import CREDENTIAL_PARAMS
+    from socialreaper.redact import CREDENTIAL_NAMES
 
-    for name in sorted(CREDENTIAL_PARAMS):
+    for name in sorted(CREDENTIAL_NAMES):
         link = f"https://graph.test/v1/me/posts?{name}=0123abcd4567ef&after=XYZ"
         assert Scrubber().text(link) == link.replace("0123abcd4567ef", REDACTED), name
 

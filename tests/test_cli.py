@@ -39,6 +39,7 @@ from socialreaper import (
 )
 from socialreaper.cli import main
 from socialreaper.query import Limited, Paged
+from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 from socialreaper.util import takes_dates
@@ -3970,7 +3971,7 @@ def test_a_checkpoint_keeps_no_credential_options(tmp_path, monkeypatch, given):
 
 def test_the_words_a_checkpoint_keeps_hide_credential_values():
     words = ["s", "--token", "a", "--api-key=b", "--", "--token", "c", "refresh_token=d", "--key"]
-    assert cli._without_credentials(words) == [
+    assert BY_NAME.words(words) == [
         "s",
         "--token",
         "REDACTED",
@@ -3981,17 +3982,24 @@ def test_the_words_a_checkpoint_keeps_hide_credential_values():
         "refresh_token=REDACTED",
         "--key",
     ]
-    words = ["posts", "--", "token=a", "accessToken=b", "X-Api-Key=c", "https://me:d@host/x?key=e"]
-    assert cli._without_credentials(words) == [
+    words = [
+        "posts",
+        "--",
+        "token=a",
+        "accessToken=b",
+        "X-Api-Key=c",
+        "https://me:d@host/x?api_key=e&q=1",
+    ]
+    assert BY_NAME.words(words) == [
         "posts",
         "--",
         "token=REDACTED",
         "accessToken=REDACTED",
         "X-Api-Key=REDACTED",
-        "https://REDACTED@host/x?key=REDACTED",
+        "https://REDACTED@host/x?api_key=REDACTED&q=1",
     ]
     words = ["posts?page_token=a", "hide_secret=b", "--", "--"]
-    assert cli._without_credentials(words) == words
+    assert BY_NAME.words(words) == words
 
 
 def test_a_checkpoint_does_not_keep_the_password_of_a_base_url(tmp_path, monkeypatch):
