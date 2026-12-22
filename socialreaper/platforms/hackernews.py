@@ -294,7 +294,7 @@ def _conditions(value: Any) -> list[str]:
 
 
 def _by_date(request: Request) -> bool:
-    return urlsplit(request.url).path.rstrip("/").endswith("search_by_date")
+    return request.url.rstrip("/").endswith("search_by_date")
 
 
 def _older(request: Request, hits: list[Item]) -> Page[Item]:

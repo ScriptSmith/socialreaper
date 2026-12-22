@@ -270,6 +270,10 @@ is final. The old names are gone without aliases.
 - `main()` restores the level of the `socialreaper` logger.
 - A download that fails leaves the earlier file as it was.
 - Cassettes with half of an emoji in them are saved.
+- A malformed address, such as `https://[half/`, raises `NetworkError` when it
+  comes from a redirect or is given to `fetch` or `paginate`, and
+  `ConfigurationError` as `base_url`. It used to end in a bare `ValueError`,
+  without a checkpoint to go on from.
 - `error.response.json()` works after an error has been pickled, as between two
   processes. It used to return a bare `object`.
 

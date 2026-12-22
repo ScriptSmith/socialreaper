@@ -47,6 +47,7 @@ from .http import (
     credential_header,
     redact_headers,
     redact_params,
+    split_query,
     without_secrets,
     without_userinfo,
 )
@@ -234,6 +235,8 @@ class Client:
             )
         self._auth: Auth = auth or NoAuth()
         self._base_url = (base_url or self.base_url).rstrip("/")
+        if not _readable(self._base_url):
+            raise ConfigurationError("base_url is not a valid URL")
         self._limiter = RateLimiter(self.min_interval if min_interval is None else min_interval)
         self.retry: RetryPolicy = retry or Retry()
         #: What this client has done so far. See :class:`Stats`.
@@ -541,8 +544,8 @@ class Client:
         the host was named with (443 unless the name has one). Plain HTTP
         to anywhere but the base URL only reaches this machine.
         """
-        url = urlsplit(request.url)
         try:
+            url = urlsplit(request.url)
             port = url.port
         except ValueError:
             return False
@@ -687,6 +690,11 @@ class Client:
         throttles = 0
         refreshed = False
         recovered = False
+        # The hooks read the URL as well, so it is checked before they do.
+        try:
+            _check_url(request.url)
+        except TransportError as exc:
+            raise NetworkError(str(exc), platform=self.name or None, request=request) from exc
         bucket = self._bucket(request)
         while True:
             prepared = self._prepare(request)
@@ -830,6 +838,7 @@ class Client:
             fetched, each time they were added.
         """
         for _ in range(MAX_REDIRECTS + 1):
+            _check_url(request.url)
             outgoing = request
             trusted = False
             if credentials:
@@ -920,7 +929,7 @@ class Client:
         token with them and say nothing, so a request with both is refused.
         """
         given = {name.lower() for name in request.headers}
-        if "authorization" in given:
+        if "authorization" in given and _readable(request.url):
             url = urlsplit(request.url)
             if url.username or url.password:
                 raise ConfigurationError(
@@ -1053,6 +1062,25 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
+def _readable(url: str) -> bool:
+    """Whether ``url`` can be taken apart. ``https://[half`` cannot, for one."""
+    try:
+        urlsplit(url)
+    except ValueError:
+        return False
+    return True
+
+
+def _check_url(url: str) -> None:
+    """Refuse a URL that cannot be taken apart, as a request that will never get an answer.
+
+    The message has no part of the URL, which can hold a password. The error
+    that the caller gets names the request.
+    """
+    if not _readable(url):
+        raise TransportError("the URL is malformed", retryable=False)
+
+
 def _host(netloc: str) -> str:
     """The host and port of a URL's ``netloc``, without a user name and password."""
     return netloc.rpartition("@")[2]
@@ -1073,10 +1101,15 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
     Headers carry over as they are, without the credentials the auth added,
     since ``request`` has none. A relative location is resolved against
     ``sent_to``, the URL the request went to, which the auth may have changed.
+
+    :raises TransportError: If the location is malformed.
     """
     location = response.headers.get("location", "").strip()
     if response.status not in _REDIRECTS or not location:
         return None
+    if not _readable(location):
+        shown = without_userinfo(split_query(location)[0])
+        raise TransportError(f"redirected to a malformed URL, {shown!r}", retryable=False)
     url = urljoin(sent_to, location)
     if (response.status == 303 and request.method != "HEAD") or (
         response.status in (301, 302) and request.method == "POST"

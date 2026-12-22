@@ -283,7 +283,7 @@ def _carried(
 
 
 def _is_tagged(request: Request) -> bool:
-    return urlsplit(request.url).path.rstrip("/").endswith("tagged")
+    return request.url.rstrip("/").endswith("tagged")
 
 
 def _tagged_posts(response: Response) -> list[Item]:

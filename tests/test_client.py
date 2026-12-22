@@ -26,9 +26,12 @@ from socialreaper import (
     ApiError,
     AuthenticationError,
     BadRequestError,
+    Bluesky,
     Client,
     ConfigurationError,
     ForbiddenError,
+    GitHub,
+    HackerNews,
     NetworkError,
     NotFoundError,
     QuotaExceededError,
@@ -37,9 +40,20 @@ from socialreaper import (
     ResponseError,
     Retry,
     ServerError,
+    StackExchange,
+    Threads,
+    Tumblr,
+    X,
     YouTube,
 )
-from socialreaper.auth import Auth, BearerAuth, ClientCredentialsAuth, HeaderAuth, QueryAuth
+from socialreaper.auth import (
+    Auth,
+    BearerAuth,
+    ClientCredentialsAuth,
+    CookieAuth,
+    HeaderAuth,
+    QueryAuth,
+)
 from socialreaper.query import Page
 from socialreaper.ratelimit import RateLimit, RateLimiter
 from socialreaper.testing import MockTransport, instant, json_response
@@ -1483,6 +1497,72 @@ def test_how_redirects_are_followed():
         client.fetch("nowhere")
     assert caught.value.status == 302
     assert client.stats.retries == 0
+
+
+@pytest.mark.parametrize(
+    ("location", "shown"),
+    [
+        ("https://[bad", "https://[bad"),
+        ("//[bad/x", "//[bad/x"),
+        ("https://user:pa55@[bad/x?api_key=s3cret-key", "https://REDACTED@[bad/x"),
+        ("https://user:pa55@ex\u2100mple.test/x", "https://REDACTED@ex\u2100mple.test/x"),
+    ],
+)
+def test_a_redirect_to_a_malformed_url_is_a_network_error(fetch, location, shown):
+    transport = redirecting(location)
+    client = Client(
+        QueryAuth("api_key", "s3cret-key"), base_url="https://api.test", transport=transport
+    )
+    clock = instant(client)
+    with pytest.raises(NetworkError) as caught:
+        fetch(client, "start")
+    assert str(caught.value) == f"redirected to a malformed URL, {shown!r} [GET start]"
+    assert (len(transport.requests), clock.sleeps) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        Client(CookieAuth("sid=abcd"), base_url="https://api.test"),
+        # These read the URL in a hook or in their auth.
+        Bluesky(),
+        GitHub("t"),
+        HackerNews(),
+        StackExchange(),
+        Threads("t"),
+        Tumblr("k"),
+        X("t"),
+    ],
+    ids=lambda client: client.name or "client",
+)
+def test_a_malformed_url_is_a_network_error(collect, fetch, client):
+    client._transport = MockTransport([])
+    for url in ("https://[bad/x", "https://user:pa55@ex\u2100mple.test/x"):
+        with pytest.raises(NetworkError, match="the URL is malformed") as caught:
+            fetch(client, url)
+        assert "pa55" not in str(caught.value)
+        assert not caught.value.__cause__.retryable
+        with pytest.raises(NetworkError, match="the URL is malformed"):
+            collect(client.paginate(url))
+
+
+def test_a_query_stopped_by_a_malformed_redirect_has_a_checkpoint():
+    client, server, _ = toy(ToyServer(posts=5, page_size=2))
+    moved = json_response(None, 302, {"Location": "https://[bad"})
+    client._transport._handler = lambda r: moved if r.params.get("cursor") else server(r)
+    items = iter(client.posts())
+    assert [next(items)["id"], next(items)["id"]] == ["p0", "p1"]
+    with pytest.raises(NetworkError) as caught:
+        next(items)
+    client._transport._handler = server
+    rest = client.posts().resume(caught.value.checkpoint).collect()
+    assert [item["id"] for item in rest] == ["p2", "p3", "p4"]
+
+
+def test_a_malformed_base_url_is_a_configuration_error():
+    with pytest.raises(ConfigurationError, match="base_url") as caught:
+        Client(base_url="https://user:pa55@[bad/v1")
+    assert "pa55" not in str(caught.value)
 
 
 CALLERS_HEADERS = {
