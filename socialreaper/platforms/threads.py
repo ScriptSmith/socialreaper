@@ -231,6 +231,7 @@ class Users(_Query):
         """
         return self._posts("mentions", limit, since, until, fields, POST_FIELDS, params)
 
+    @own_words("metric")
     def insights(
         self,
         *,
@@ -337,6 +338,7 @@ class Posts(_Query):
         """
         return self._under("conversation", limit, order, fields, params)
 
+    @own_words("metric")
     def insights(self, *, metrics: Fields = None, **params: Any) -> Query[Item]:
         """Each post's metrics, one item per metric. Only for the token owner's posts.
 

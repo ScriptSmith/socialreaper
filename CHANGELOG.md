@@ -432,6 +432,8 @@ is final. The old names are gone without aliases.
 - YouTube `replies(text_format="html")` uses the replies it already has.
 - Concurrent signed-out Bluesky searches all move to the session after a
   refusal.
+- `insights(metric="views")` on Threads, by the API's own name, does not warn that
+  `metrics` was meant.
 - With `--select`, `--flatten` no longer empties the columns of a CSV file.
 - `--pretty always` and `--color always` apply to files.
 - `main()` restores the level of the `socialreaper` logger.

@@ -755,6 +755,17 @@ def test_an_empty_profile_is_missing():
         client.profile("nobody").collect()
 
 
+def test_insights_by_the_apis_own_name(recwarn):
+    client, transport = offline(json_response({"data": []}), json_response({"data": []}))
+    client.me().insights(metric="views").collect()
+    client.post("7").insights(metric="views,likes").collect()
+    assert [request.params for request in transport.requests] == [
+        {"metric": "views"},
+        {"metric": "views,likes"},
+    ]
+    assert not recwarn.list
+
+
 def test_insights_requests():
     client, transport = offline(
         json_response({"data": [{"name": "follower_demographics"}]}),
