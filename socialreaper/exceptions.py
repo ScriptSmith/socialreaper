@@ -46,7 +46,13 @@ class SocialReaperError(Exception):
 
 
 class ConfigurationError(SocialReaperError, ValueError):
-    """Credentials or arguments are missing or invalid, found before any request."""
+    """Credentials or arguments are missing or invalid.
+
+    Most are found before any request. Some show only while a query runs, such
+    as a query with several items in :meth:`~socialreaper.Query.one`, or a
+    function given to :meth:`~socialreaper.Query.where` that returns something
+    to await.
+    """
 
 
 class _CredentialsError(ConfigurationError):
@@ -61,7 +67,8 @@ class ApiError(SocialReaperError):
 
     :ivar message: What went wrong, from the API where it said.
     :ivar platform: Name of the platform client that raised the error.
-    :ivar request: The request that failed, without credentials.
+    :ivar request: The request that failed, without credentials, or ``None`` if
+        no request led to the error.
     :ivar response: The API's response, or ``None`` if there was none.
     :ivar status: HTTP status code, or ``None`` if there was no response.
     :ivar code: The platform's own error code or reason, if it gave one.
