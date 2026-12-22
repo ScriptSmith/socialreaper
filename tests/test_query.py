@@ -30,6 +30,7 @@ from socialreaper.query import (
     DONE,
     Concat,
     Custom,
+    Ending,
     Fixed,
     Item,
     Limited,
@@ -813,12 +814,141 @@ def test_a_query_is_told_apart_by_where_its_client_gets_data():
     assert instance("https://mastodon.social") != instance("https://fosstodon.org")
 
 
+def assert_told_apart(same: list[Query[Any]], different: list[Query[Any]]) -> None:
+    """Check that ``same`` count as one query, and each of ``different`` as one of its own."""
+    assert len({_fingerprint(query) for query in same}) == 1
+    prints = [_fingerprint(query) for query in [same[0], *different]]
+    assert len(set(prints)) == len(prints)
+
+
+def test_paginate_queries_are_told_apart_by_what_was_asked_for():
+    client, _, _ = toy()
+
+    def query(
+        url: str = "posts?sort=new", headers: dict[str, str] | None = None, **params: Any
+    ) -> Query[Item]:
+        return client.paginate(url, params=params, headers=headers, limit=3)
+
+    assert_told_apart(
+        [
+            query(lang="en", per_page=5),
+            query(per_page="5", lang="en"),
+            query("posts", sort="new", lang="en", per_page=5),
+            client.paginate("posts?sort=new&lang=en&per_page=5", limit=30),
+        ],
+        [
+            query("users?sort=new", lang="en", per_page=5),
+            query(lang="de", per_page=5),
+            query(lang="en"),
+            query(lang="en", per_page=5, limit=5),
+            query(lang="en", per_page=5, headers={"Accept": "text/html"}),
+            query(lang="en", per_page=5, headers={"Accept": "text/plain"}),
+            client.paginate("posts?sort=new&lang=en&per_page=5"),
+            query(lang="en", per_page=5).limit(3),
+        ],
+    )
+    assert_told_apart(
+        [query(headers={"Accept": "text/html"}), query(headers={"accept": "text/html"})], []
+    )
+
+
+def test_calls_are_told_apart_by_what_was_asked_for():
+    client, _, _ = toy()
+    assert_told_apart(
+        [
+            client.call("posts/list", limit=3, lang="en"),
+            client.call("posts/list", limit=30, params={"lang": "en"}),
+        ],
+        [
+            client.call("posts/list", lang="en"),
+            client.call("posts/find", limit=3, lang="en"),
+            client.call("posts/list", limit=3, lang="de"),
+            client.call("posts/list", limit=3, lang="en", sort="new"),
+            # Parameters of the API with the names of call()'s own.
+            client.call("posts/list", limit=3, lang="en", params={"limit": 3}),
+            client.call("posts/list", limit=3, lang="en", params={"limit": 4}),
+            client.call("posts/list", lang="en", params={"limit": 3}),
+            client.call("posts/list", limit=3, lang="en", params={"params": "x"}),
+        ],
+    )
+
+
+def test_a_credentials_value_does_not_tell_queries_apart():
+    client = searchable()
+
+    def by_hand(token: str) -> Query[Any]:
+        headers = {"Authorization": f"Bearer {token}"}
+        request = Request("GET", f"https://me:{token}@toy.test/api/posts", {"key": token}, headers)
+        return Query(client, Paged(request, client._page))
+
+    def at(token: str) -> Query[Any]:
+        return Searchable(base_url=f"https://me:{token}@toy.test/api").search("cats")
+
+    ways = [
+        lambda token: client.paginate("posts", params={"access_token": token}),
+        lambda token: client.paginate(f"posts?access_token={token}&sort=new"),
+        lambda token: client.paginate(f"https://me:{token}@toy.test/api/posts"),
+        lambda token: client.paginate("posts", headers={"X-Api-Key": token}),
+        lambda token: client.paginate("posts", headers={"Authorization": f"Bearer {token}"}),
+        lambda token: client.call("posts/list", access_token=token),
+        lambda token: client.call("posts/list", accessToken=token),
+        lambda token: client.call("posts/list", authorization=f"Bearer {token}"),
+        lambda token: client.call("posts/list", x_foo_api_key=token),
+        lambda token: client.call("posts/list", params={"X-Api-Key": token}),
+        lambda token: client.search("cats", access_token=token),
+        lambda token: client.search("cats", access_token=token).comments(),
+        by_hand,
+        at,
+    ]
+    assert_told_apart([ways[0]("A1"), ways[0]("B2")], [way("A1") for way in ways[1:5]])
+    for number, way in enumerate(ways):
+        assert _fingerprint(way("A1")) == _fingerprint(way("B2")), number
+
+
+def test_a_parameter_with_a_name_like_a_credentials_tells_queries_apart():
+    client = searchable()
+    for name in ("page_token", "pageToken", "valid_token", "hide_secret"):
+        for ask in (client.search, client.call):
+            assert_told_apart([ask("cats", **{name: "a"})], [ask("cats", **{name: "b"})])
+
+
+def test_a_query_continues_with_a_renewed_credential(tmp_path, collect):
+    transport = MockTransport(ToyServer(posts=5, page_size=2))
+
+    def posts(token: str) -> Query[Item]:
+        client = Toy(transport=transport)
+        instant(client)
+        given = {"params": {"access_token": token}, "headers": {"X-Api-Key": token}}
+        return client.paginate("posts", **given).resumable(tmp_path / "posts.progress", every=0)
+
+    iterator = iter(posts("A1"))
+    assert ids([next(iterator) for _ in range(3)]) == ["p0", "p1", "p2"]
+    iterator.save_progress()
+    asked = len(transport.requests)
+    assert ids(collect(posts("B2"))) == ["p3", "p4"]
+    for request in transport.requests[asked:]:
+        assert (request.params["access_token"], request.headers["X-Api-Key"]) == ("B2", "B2")
+
+
+def test_how_a_client_follows_a_list_does_not_tell_queries_apart():
+    class Ends(Toy):
+        def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+            return Limited(Ending(super()._paged(request, None), lambda error: False), limit)
+
+    for ask in (lambda client: client.paginate("posts"), lambda client: client.call("posts/list")):
+        assert _fingerprint(ask(Ends())) == _fingerprint(ask(Toy()))
+
+
 FINGERPRINT_SCRIPT = """
 import datetime
 from tests.test_query import searchable
 from socialreaper.query import _fingerprint
-query = searchable().search("cats", tags={"b", "a", "c"}, since=datetime.date(2026, 1, 2))
+since = datetime.date(2026, 1, 2)
+client = searchable()
+query = client.search("cats", tags={"b", "a", "c"}, since=since)
 print(_fingerprint(query.comments(order="top")))
+print(_fingerprint(client.paginate("posts?sort=new", params={"n": 5}, headers={"A": "b"}, limit=3)))
+print(_fingerprint(client.call("posts/list", tags={"b", "a", "c"}, since=since, limit=3)))
 """
 
 
@@ -834,9 +964,9 @@ def test_fingerprints_are_the_same_in_every_process(tmp_path):
             text=True,
             check=True,
         )
-        prints.add(result.stdout.strip())
+        prints.add(tuple(result.stdout.split()))
     # A change here would make progress files from earlier releases look like other queries.
-    assert prints == {"d87ea53e6b628a3c"}
+    assert prints == {("d87ea53e6b628a3c", "6971cd852ea724e3", "0a0b6ecda367167b")}
 
 
 def test_adding_or_removing_a_limit_after_resumable_makes_another_query(tmp_path):

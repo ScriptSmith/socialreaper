@@ -57,6 +57,7 @@ from .http import (
     Send,
     Sleep,
     credential_header,
+    without_userinfo,
 )
 from .transport import TransportError
 from .util import check_extra_keywords, get
@@ -1072,19 +1073,22 @@ def _fingerprint(query: Query[Any]) -> str:
     can change between runs, and so are the page sizes that follow from
     limits and from the client's ``page_size``. Whether a step has a limit at
     all is kept, since that can change how the step is fetched and what its
-    checkpoints hold. A query built some other way, such as with
-    :meth:`Client.paginate`, is known by the requests in its nodes.
+    checkpoints hold. The values of credentials are left out too, going by
+    the names of parameters and headers, so that a renewed one continues the
+    same query. A query built some other way, from nodes of the caller's own,
+    is known by the requests in them.
 
     :meth:`Query.map`, :meth:`Query.where` and :meth:`Query.select` are
     left out, so that the functions and paths given to them can change
     between runs.
     """
+    source = without_userinfo(query._client._source())
     if query._steps is not None:
-        where = [query._client.name, query._client._source()]
+        where = [query._client.name, source]
         text = json.dumps([*where, query._steps], sort_keys=True, default=str)
     else:
         node = query._node.rewrite(_without_shaping)
-        text = query._client._source() + re.sub(r" at 0x[0-9a-f]+", "", repr(node))
+        text = source + re.sub(r" at 0x[0-9a-f]+", "", repr(node))
         text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -1449,7 +1453,7 @@ class Query(Generic[T]):
             arguments differ, that adds or drops :meth:`limit`, or that
             gives a step a limit it did not have or takes one away. The
             numbers given as limits can change between runs, and so can the
-            client's ``page_size``.
+            client's ``page_size`` and the value of a credential.
         """
         query = self._copy(self._node)
         query._progress = _Progress(Path(path), max(0.0, every))

@@ -91,6 +91,21 @@ def credential_header(name: str) -> bool:
     return name in CREDENTIAL_HEADERS or name.endswith(CREDENTIAL_HEADER_ENDINGS)
 
 
+def redact_params(params: Mapping[str, Any]) -> dict[str, Any]:
+    """``params`` with the values of credentials hidden, going by their names."""
+    return {
+        name: "REDACTED" if name.lower() in CREDENTIAL_PARAMS else value
+        for name, value in params.items()
+    }
+
+
+def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
+    """``headers`` with the values of credentials hidden, going by their names."""
+    return {
+        name: "REDACTED" if credential_header(name) else value for name, value in headers.items()
+    }
+
+
 _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#\"']+@")
 
 
@@ -178,6 +193,9 @@ class Request:
     before them, so that adding a parameter later cannot lose it. A
     parameter in ``params`` wins over one of the same name in the query
     string. The fragment is dropped, since it never reaches the server.
+
+    Its ``repr`` hides credentials in the URL, the parameters and the headers,
+    in case a caller puts one there, and shows a body as it is.
     """
 
     method: str
@@ -198,6 +216,13 @@ class Request:
         object.__setattr__(self, "headers", dict(self.headers))
         if self.data is not None:
             object.__setattr__(self, "data", clean_params(self.data))
+
+    def __repr__(self) -> str:
+        return (
+            f"Request(method={self.method!r}, url={without_userinfo(self.url)!r}, "
+            f"params={redact_params(self.params)!r}, headers={redact_headers(self.headers)!r}, "
+            f"json={self.json!r}, data={self.data!r})"
+        )
 
     @classmethod
     def get(cls, url: str, **params: Any) -> Request:
@@ -256,11 +281,7 @@ class Request:
 
     def describe(self) -> str:
         """``METHOD url?query`` for messages and logs, with credentials in the URL hidden."""
-        shown = {
-            name: "REDACTED" if name.lower() in CREDENTIAL_PARAMS else value
-            for name, value in self.params.items()
-        }
-        query = urlencode(shown, doseq=True)
+        query = urlencode(redact_params(self.params), doseq=True)
         return f"{self.method} {without_userinfo(self.url)}{'?' + query if query else ''}"
 
     def to_dict(self) -> dict[str, Any]:

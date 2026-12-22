@@ -102,6 +102,12 @@ numbers given as limits can change between runs, and so can the client's
 `page_size`, the functions given to `map` and `where`, and the paths given to
 `select`.
 
+The value of a credential can change too, so a collection continues after you
+have renewed a token that you give in `params=`, in `headers=`, in a URL or as
+an extra keyword. Credentials are told by their names, such as `access_token`,
+`token` or `key`. Two queries that differ only in the value of such a parameter
+count as the same one, so do not let them share a file.
+
 A limit counts items over all the runs together. A query that stopped at its
 limit collects nothing more with the same limit, and a higher one continues
 from where it stopped. When a later step has a limit, as in

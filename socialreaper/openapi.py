@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .exceptions import ConfigurationError
-from .http import Request
+from .http import CREDENTIAL_HEADERS, CREDENTIAL_PARAMS, Request, credential_header
 
 __all__ = ["OpenAPI", "Operation", "Parameter", "cache_dir"]
 
@@ -42,6 +42,24 @@ CACHE_SECONDS = 7 * 24 * 3600
 def _loose(name: str) -> str:
     """A name with case and punctuation removed, for forgiving matches."""
     return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """The arguments of a call with the values of credentials hidden, going by their names.
+
+    Names are matched as forgivingly as an operation matches them, so
+    ``accessToken`` and ``x_api_key`` are credentials too. How a name ends says
+    so only for one that starts like a header's: GitHub's ``hide_secret`` is an
+    ordinary parameter.
+    """
+
+    def credential(name: str) -> bool:
+        words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|[^A-Za-z0-9]+", "-", name).lower()
+        if words.replace("-", "_") in CREDENTIAL_PARAMS or words in CREDENTIAL_HEADERS:
+            return True
+        return words.startswith("x-") and credential_header(words)
+
+    return {name: "REDACTED" if credential(name) else value for name, value in arguments.items()}
 
 
 @dataclass(frozen=True, slots=True)

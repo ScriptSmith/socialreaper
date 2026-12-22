@@ -125,6 +125,11 @@ is final. The old names are gone without aliases.
   mostly empty edge finishes under a daily quota.
 - A step of your own can no longer forget how many items it gave in earlier
   runs, because only `Limited` counts them.
+- `paginate()` and `call()` queries are known by the arguments given to them,
+  as the other steps are, and no longer by how the client fetches them.
+- A query continues after a credential in its `params`, headers, URL or extra
+  keywords has been renewed. Its progress file used to be refused as that of a
+  different query.
 - Changing the arguments of a step inherited from a mixin makes a different
   query, which refuses the progress file of the old one.
 - Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
@@ -154,6 +159,8 @@ is final. The old names are gone without aliases.
   logs and error messages.
 - A credential that the API repeats in its answer is hidden in error messages,
   error codes and logs. `error.response` still holds the answer as it came.
+- The `repr` of a `Request`, which some tracebacks show, hides credentials in
+  its URL, parameters and headers.
 - `refresh_token`, `password`, `app_password`, `id_token` and `secret` are
   hidden in checkpoints and cassettes, and so are credentials given as step
   options. Delete older checkpoint files that may hold one.

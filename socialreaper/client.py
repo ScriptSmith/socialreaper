@@ -45,7 +45,10 @@ from .http import (
     Send,
     Sleep,
     credential_header,
+    redact_headers,
+    redact_params,
     without_secrets,
+    without_userinfo,
 )
 from .openapi import OpenAPI, Operation
 from .query import Flow, Item, Limited, Node, Page, Paged, Query, State, run_async, run_sync
@@ -346,7 +349,16 @@ class Client:
         :param headers: Extra headers, such as an ``Accept`` media type.
         """
         request = Request("GET", url, params or {}, headers or {})
-        return Query(self, self._paged(request, limit))
+        query = Query(self, self._paged(request, limit))
+        named = {name.lower(): value for name, value in request.headers.items()}
+        step = {
+            "url": without_userinfo(request.url),
+            "params": redact_params(request.params),
+            "headers": redact_headers(named),
+            "limit": limit,
+        }
+        query._note_step(self, "paginate", step)
+        return query
 
     def call(
         self,
@@ -370,7 +382,16 @@ class Client:
             parameter is called ``limit`` or ``params``.
         :param arguments: The operation's path, query and header parameters.
         """
-        return Query(self, _Call(operation, {**(params or {}), **arguments}, limit))
+        given = {**(params or {}), **arguments}
+        query = Query(self, _Call(operation, given, limit))
+        step = {
+            "operation": operation,
+            # Apart from the limit, since a parameter of the API can be called that too.
+            "arguments": openapi.redact_arguments(given),
+            "limit": limit,
+        }
+        query._note_step(self, "call", step)
+        return query
 
     def operations(self, search: str = "", *, refresh: bool = False) -> list[Operation]:
         """The read operations in the platform's OpenAPI description.

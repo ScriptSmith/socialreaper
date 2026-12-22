@@ -13,6 +13,8 @@ from datetime import UTC, date, datetime
 from types import FunctionType
 from typing import Any, TypeVar
 
+from .http import redact_params
+
 __all__ = [
     "ISO_TIME",
     "UNIX_TIME",
@@ -252,14 +254,17 @@ def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., A
 def _given(
     signature: inspect.Signature, args: Sequence[Any], kwargs: dict[str, Any]
 ) -> dict[str, Any]:
-    """The arguments of a method call by name, without ``self`` or defaults it did not give."""
+    """The arguments of a method call by name, without ``self`` or defaults it did not give.
+
+    Extra keywords are parameters of the API, so a credential among them is hidden.
+    """
     given: dict[str, Any] = {}
     bound = signature.bind(*args, **kwargs)
     for position, (name, value) in enumerate(bound.arguments.items()):
         if position == 0:
             continue
         if signature.parameters[name].kind is inspect.Parameter.VAR_KEYWORD:
-            given.update(value)
+            given.update(redact_params(value))
         else:
             given[name] = value
     return given
