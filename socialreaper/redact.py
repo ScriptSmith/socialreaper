@@ -151,9 +151,31 @@ def _take_apart(url: str) -> tuple[str, str, str, str]:
     return (found[1], found[2] or "", found[3], url[found.end() :]) if found else ("", "", "", url)
 
 
+def bad_port(url: str) -> bool:
+    """Whether the port in ``url`` cannot be one, as in ``https://user:pass/word@host/``.
+
+    A ``/``, ``?`` or ``#`` in a password that is not encoded ends the host, so the start of
+    the password is where the port would be.
+    """
+    scheme, _, host, _ = _take_apart(url)
+    port = host.rpartition("]")[2].partition(":")[2]
+    if not port or scheme.strip().lower() not in _WITH_PORTS:
+        return False
+    return not (port.isascii() and port.isdigit() and int(port[:6]) < 65536)
+
+
+#: Other schemes can have anything there, such as the ``at://did:plc:...`` of Bluesky.
+_WITH_PORTS = {"//", "http://", "https://", "socks5://", "socks5h://"}
+
+
 def hide_url(url: str) -> str:
-    """``url`` without its user name and password, and with a trace of them if it has any."""
+    """``url`` without its user name and password, and with a trace of them if it has any.
+
+    Nothing after the scheme is left of one with a :func:`bad_port`.
+    """
     scheme, userinfo, host, rest = _take_apart(url)
+    if bad_port(url):
+        return Hidden(url, scheme + REDACTED)
     return Hidden(userinfo, f"{scheme}{REDACTED}@{host}{rest}") if userinfo else url
 
 
@@ -204,6 +226,9 @@ _IN_TEXT = re.compile(r"(?!\\?[\"'])(?:[^&\s\"'\\<>]|\\?[\"'](?=\w))+")
 #: The same in what httpx logs, which has the URL between spaces and without quotes.
 IN_LOG = re.compile(r"[^&\s]+")
 _ALONE = re.compile(r"[^&]+")
+
+#: The ``name=`` of a word on the command line.
+_BEFORE_VALUE = re.compile(r"[^=:/?#]*=")
 
 
 class Redactor:
@@ -318,7 +343,9 @@ class Redactor:
                 elif value is None and word.startswith("--") and next(rest, None) is not None:
                     hidden += [word, REDACTED]
                     continue
-            hidden.append(self.links(hide_url(word), _ALONE))
+            given = _BEFORE_VALUE.match(word)
+            start = given.end() if given else 0
+            hidden.append(self.links(word[:start] + hide_url(word[start:]), _ALONE))
         return hidden
 
     # -- in checkpoints ---------------------------------------------------

@@ -180,6 +180,10 @@ parameters with names such as `access_token`, `key` and `input_token`,
 whether you gave them in `params` or wrote them into the URL, also where the
 API repeats them.
 
+A password in a URL has to be percent-encoded: `/` is `%2F`, `?` is `%3F` and `#`
+is `%23`. Without that the URL ends in the middle of the password. If its port is
+invalid because of that, the error says so and does not show the URL.
+
 Credentials lose any whitespace around them, such as the line break at the
 end of a token read from a file. One with a line break or another control
 character inside, or one sent in a header with a character outside ASCII

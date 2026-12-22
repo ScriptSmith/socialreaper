@@ -405,6 +405,10 @@ is final. The old names are gone without aliases.
   in an error or a log line.
 - The `httpx` log hides all of a credential that has a quote in it, in a URL given
   to `download()` or returned by an API.
+- A URL with a `/`, `?` or `#` in its password that is not percent-encoded is
+  refused with a message that says so and does not show the URL. The start of the
+  password was in the message as an invalid port, and the URL was in it as given.
+  A `base_url` or `proxy` like that raises `ConfigurationError` at once.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that

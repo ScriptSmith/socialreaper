@@ -45,6 +45,7 @@ from .http import (
     Send,
     Sleep,
     split_query,
+    url_problem,
 )
 from .openapi import OpenAPI, Operation
 from .query import (
@@ -252,8 +253,9 @@ class Client:
             )
         self._auth: Auth = auth or NoAuth()
         self._base_url = (base_url or self.base_url).rstrip("/")
-        if not _readable(self._base_url):
-            raise ConfigurationError("base_url is not a valid URL")
+        for name, url in (("base_url", self._base_url), ("proxy", str(proxy or ""))):
+            if problem := url_problem(url):
+                raise ConfigurationError(f"{name} {problem}")
         self._limiter = RateLimiter(self.min_interval if min_interval is None else min_interval)
         self.retry: RetryPolicy = retry or Retry()
         #: What this client has done so far. See :class:`Stats`.
@@ -376,7 +378,7 @@ class Client:
         named = {name.lower(): value for name, value in request.headers.items()}
         step = {
             "url": hide_url(request.url),
-            "params": self._redactor.fields(request.params),
+            "params": request._hiding(self._redactor)._shown_params(),
             "headers": self._redactor.fields(named, header=True),
             "limit": limit,
         }
@@ -473,7 +475,7 @@ class Client:
         if request.url.startswith(("http://", "https://")):
             return request
         if not self._base_url:
-            raise ConfigurationError(f"{request.url!r} is not an absolute URL")
+            raise ConfigurationError(f"{hide_url(request.url)!r} is not an absolute URL")
         return request.replace(url=f"{self._base_url}/{request.url.lstrip('/')}")
 
     def _page(self, response: Response) -> Page[Item]:
@@ -1147,13 +1149,12 @@ def _readable(url: str) -> bool:
 
 
 def _check_url(url: str) -> None:
-    """Refuse a URL that cannot be taken apart, as a request that will never get an answer.
+    """Refuse a URL that nothing can be sent to, as a request that will never get an answer.
 
-    The message has no part of the URL, which can hold a password. The error
-    that the caller gets names the request.
+    The error that the caller gets names the request.
     """
-    if not _readable(url):
-        raise TransportError("the URL is malformed", retryable=False)
+    if problem := url_problem(url):
+        raise TransportError(f"the URL {problem}", retryable=False)
 
 
 def _host(netloc: str) -> str:

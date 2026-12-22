@@ -18,10 +18,10 @@ import json as jsonlib
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias, cast
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .exceptions import ResponseError, SchemaError
-from .redact import BY_NAME, Redactor, hide_url
+from .redact import BY_NAME, Redactor, bad_port, hide_url
 
 __all__ = ["Call", "Effect", "Headers", "Request", "Response", "Send", "Sleep"]
 
@@ -74,6 +74,21 @@ def split_query(url: str, drop: Iterable[str] = ()) -> tuple[str, dict[str, str 
     return bare, params
 
 
+def url_problem(url: str) -> str | None:
+    """What is wrong with ``url`` if nothing can be sent there, without any part of it.
+
+    It can hold a password, which may be the reason that it cannot be read.
+    """
+    if bad_port(url):
+        return "has an invalid port; a password in a URL has to be percent-encoded"
+    try:
+        urlsplit(url)
+    except ValueError:
+        # Such as https://[half
+        return "is malformed"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Request:
     """One HTTP request, as data.
@@ -117,7 +132,7 @@ class Request:
         hide = self._redactor
         return hide.text(
             f"Request(method={self.method!r}, url={hide_url(self.url)!r}, "
-            f"params={hide.fields(self.params)!r}, "
+            f"params={self._shown_params()!r}, "
             f"headers={hide.fields(self.headers, header=True)!r}, "
             f"json={hide.body(self.json)!r}, data={hide.body(self.data)!r})"
         )
@@ -183,9 +198,16 @@ class Request:
                 found += [value, value.rpartition(" ")[2]]
         return found
 
+    def _shown_params(self) -> dict[str, Any]:
+        """The parameters for a text, with credentials hidden.
+
+        After a ``?`` in a password that is not encoded, the rest of it is in the parameters.
+        """
+        return {} if bad_port(self.url) else self._redactor.fields(self.params)
+
     def describe(self) -> str:
         """``METHOD url?query`` for messages and logs, with credentials in the URL hidden."""
-        query = urlencode(self._redactor.fields(self.params), doseq=True)
+        query = urlencode(self._shown_params(), doseq=True)
         text = f"{self.method} {hide_url(self.url)}{'?' + query if query else ''}"
         return self._redactor.text(text)
 

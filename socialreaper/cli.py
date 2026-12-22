@@ -854,7 +854,7 @@ def _call_step(
             if own is not None and _has_option(own):
                 choices, fixed = _choices(own, module)
                 if value in choices or not fixed:
-                    shown = "VALUE" if BY_NAME.named(key) else shlex.quote(value)
+                    shown = "VALUE" if BY_NAME.named(key) else shlex.quote(_shown(value))
                     raise UsageError(
                         f"{name} has an option for {key}: use --{_command(key)} {shown} "
                         f"instead of {word}"

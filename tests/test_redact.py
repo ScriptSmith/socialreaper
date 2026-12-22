@@ -6,12 +6,22 @@ import io
 import json
 import logging
 import pickle
+import re
 import time
 from typing import Any
 
 import pytest
 
-from socialreaper import Client, Item, NotFoundError, Request, Response, cli
+from socialreaper import (
+    Client,
+    ConfigurationError,
+    Item,
+    NetworkError,
+    NotFoundError,
+    Request,
+    Response,
+    cli,
+)
 from socialreaper.auth import Auth, QueryAuth
 from socialreaper.query import Page
 from socialreaper.redact import BY_NAME, Redactor
@@ -177,6 +187,79 @@ def test_a_name_that_only_credentials_have_is_left_out_whatever_the_value(name):
     assert iterator.checkpoint is not None
     request = iterator.checkpoint["inner"]["request"]
     assert request["params"] == {name: "REDACTED", "page": "1"}
+
+
+def refused(kind: type[Exception], call: Any, *args: Any, **options: Any) -> Exception:
+    with pytest.raises(kind) as caught:
+        call(*args, **options)
+    return caught.value
+
+
+#: What somebody writes whose password is "s3c/ret" or "s3c?ret". By the rules for URLs the host
+#: ends before the password does, so the start of the password is the port.
+BAD_PORTS = [
+    "https://me:s3c/ret@listed.test/x",
+    "https://me:s3c?ret@listed.test/x",
+    "https://me:s3c#ret@listed.test/x",
+    "HTTP://me:s3c/ret@listed.test/x",
+    "https://me:s3c:s3c/ret@listed.test/x",
+    "https://me:123456/ret@listed.test/x",
+]
+
+
+@pytest.mark.parametrize("url", BAD_PORTS)
+def test_a_password_that_is_not_encoded_is_in_no_message(tmp_path, fetch, url, caplog):
+    caplog.set_level(logging.DEBUG)
+    client = Listed()
+    file = tmp_path / "list.checkpoint"
+    problem = "has an invalid port; a password in a URL has to be percent-encoded"
+    raised = [
+        refused(NetworkError, fetch, client, url),
+        refused(NetworkError, download, url, tmp_path / "file"),
+        refused(NetworkError, client.paginate(url).resumable(file).collect),
+        refused(ConfigurationError, Listed, base_url=url),
+        refused(ConfigurationError, Listed, proxy=url),
+    ]
+    scheme = url.partition("//")[0]
+    assert [str(error) for error in raised] == [
+        f"listed: the URL {problem} [GET {scheme}//REDACTED]",
+        f"the URL {problem} [GET {scheme}//REDACTED]",
+        f"listed: the URL {problem} [GET {scheme}//REDACTED]",
+        f"base_url {problem}",
+        f"proxy {problem}",
+    ]
+    assert client.requests == []
+    texts = [repr(Request.get(url)), caplog.text, *BY_NAME.words([url, f"u={url}", f"--u={url}"])]
+    texts += [str(error.__cause__) for error in raised]
+    if file.exists():
+        texts.append(file.read_text())
+    for text in texts:
+        assert not {"me", "s3c", "ret", "123456"} & set(re.split(r"\W+", text)), text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://listed.test:8443/x",
+        "https://listed.test:/x",
+        "https://[2001:db8::1]/x",
+        "https://[2001:db8::1]:8443/x",
+        "https://me:pass@[::1]:8443/x",
+        "//listed.test:80/x",
+        "http://h\u00f6st.test:80/x",
+    ],
+)
+def test_a_url_with_a_port_that_is_one_works(url):
+    client = Listed(base_url="https:" + url if url.startswith("//") else url)
+    client.fetch("a")
+    shown = url.replace("me:pass", "REDACTED")
+    assert Request.get(url).describe() == f"GET {shown}"
+    assert BY_NAME.words([url]) == [shown]
+
+
+def test_an_address_with_colons_is_not_taken_for_one_with_a_password():
+    uri = "at://did:plc:abc123/app.bsky.feed.post/1"
+    assert BY_NAME.words([uri, f"uri={uri}"]) == [uri, f"uri={uri}"]
 
 
 def test_the_password_of_a_url_goes_to_no_other_host():

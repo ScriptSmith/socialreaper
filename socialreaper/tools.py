@@ -30,7 +30,7 @@ import httpx
 
 from .exceptions import ConfigurationError, NetworkError
 from .files import check_writable, end_of, is_special, last_lines, replacing
-from .http import Request
+from .http import Request, url_problem
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
 
@@ -810,6 +810,8 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
     :raises NetworkError: If the file did not arrive whole.
     """
     target = Path(path)
+    if problem := url_problem(url):
+        raise NetworkError(f"the URL {problem}", request=Request.from_url(url))
     try:
         with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as response:
             if response.status_code != 200:
