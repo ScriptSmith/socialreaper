@@ -517,6 +517,10 @@ is final. The old names are gone without aliases.
 
 ### Fixed: other
 
+- The progress line shows the name of the output file as it is. `a[b].jsonl` was
+  shown as `a.jsonl`, and `-o 'a[/x].jsonl'` ended in a traceback. Lines of the log
+  above it no longer have an emoji in place of a part such as the `:key:` of
+  `did:key:z6Mk`.
 - The help of a step describes its required arguments, such as the search
   syntax for `socialreaper github search-issues`. It used to leave them out.
 - `--variables` of `socialreaper github graphql` takes a JSON object. Any value

@@ -2988,6 +2988,26 @@ def test_progress_shows_when_the_items_go_elsewhere(tmp_path, monkeypatch):
     assert shown.rstrip().endswith("wrote 7 items to c.jsonl; there may be more past --total 7")
 
 
+@pytest.mark.parametrize(
+    "name", ["a[/x].jsonl", "a[b].jsonl", r"a\[b].jsonl", "a{b}{0}.jsonl", ":key:"]
+)
+def test_progress_shows_the_name_of_the_output_as_it_is(name, monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("COLUMNS", "150")
+    err = Terminal()
+    line = cli._ProgressLine(err, CliToy(), f"Toy \u2192 {name}", None, 0, None)
+    line.stop(finished=True)
+    assert f"\x1b[1mToy \u2192 {name}\x1b[0m 0 items" in err.getvalue()
+
+
+def test_a_name_that_looks_like_markup_does_not_stop_a_run_with_progress(tmp_path):
+    (tmp_path / "a[").mkdir()
+    status, _, err = run("toy", "posts", "-o", "a[/x].jsonl", "--progress", "always")
+    assert status == 0
+    assert "Toy \u2192 a[/x].jsonl" in err
+    assert file_ids(tmp_path / "a[" / "x].jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+
+
 def test_progress_stays_out_of_the_way(monkeypatch):
     monkeypatch.setenv("TERM", "xterm-256color")
     for out, extra in ((Terminal(), []), (io.StringIO(), ["--progress", "never"])):
@@ -3102,6 +3122,18 @@ def test_messages_go_above_the_progress_line(tmp_path, monkeypatch):
     shown = plain(err.getvalue())
     # The message starts where the line that rich clears did, and the line follows below it.
     assert re.search(r"\rtoy: failed with 500; retrying in [\d.]+s\n.*Toy → p", shown)
+
+
+def test_messages_above_the_progress_line_show_as_they_are(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    err = Terminal()
+    handler = logging.StreamHandler(err)
+    line = cli._ProgressLine(err, CliToy(), "Toy", None, 0, handler)
+    # An address can have what rich reads as an emoji or as markup.
+    message = "GET https://toy.test/did:key:z6Mk?ids[]=1&a[/b]={0}"
+    handler.stream.write(f"{message}\n")
+    line.stop(finished=True)
+    assert f"{message}\n" in err.getvalue()
 
 
 def test_messages_go_straight_to_the_terminal_after_the_progress_line():

@@ -2735,7 +2735,7 @@ class _ProgressLine:
 
         columns: list[Any] = [
             Mark(table_column=fixed()),
-            TextColumn("[bold]{task.description}", table_column=fixed()),
+            TextColumn("{task.description}", style="bold", markup=False, table_column=fixed()),
         ]
         if total is None:
             columns += [Items(table_column=fixed()), TimeElapsedColumn(table_column=fixed())]
@@ -2783,7 +2783,7 @@ class _ConsoleLines:
         if _is_terminal(self._console.file):
             text = _escaped(text)
         if text:
-            self._console.print(text, markup=False, highlight=False, soft_wrap=True)
+            self._console.print(text, markup=False, emoji=False, highlight=False, soft_wrap=True)
 
     def flush(self) -> None:
         pass
