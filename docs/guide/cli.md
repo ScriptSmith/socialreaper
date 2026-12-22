@@ -236,10 +236,12 @@ done
 - An option that takes several values, such as the languages of Twitch's
   `streams`, can be given more than once: `--language en --language de`. One
   that takes a single value, such as `--limit`, can be given only once.
-- A positional argument can be written as an option too, as in
-  `--ids 8863 --ids 121003`, but not both ways in one step. Words fill the
-  arguments in order, those given as options included, so
-  `bluesky search --query cats dogs` is refused.
+- A positional argument that has a name in Python can be written as an option
+  too, as in `twitch user --login twitchdev`, but not both ways in one step.
+  Words fill the arguments in order, those given as options included, so
+  `bluesky search --query cats dogs` is refused. What `youtube video VIDEO` and
+  `hackernews items IDS ...` start from has no name, and is always given as
+  words. A step's help says which arguments have an option.
 - An argument that is a dictionary in Python, such as the variables of GitHub's
   `graphql`, is a JSON object: `--variables '{"owner": "cli", "name": "cli"}'`.
 - `-P name=value` passes any other parameter straight to the API:

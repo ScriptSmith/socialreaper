@@ -681,6 +681,7 @@ class StackExchange(Client):
     def questions(
         self,
         ids: Ids = None,
+        /,
         *,
         tagged: Many = None,
         sort: str = "activity",
@@ -721,7 +722,7 @@ class StackExchange(Client):
             Questions, "questions/{ids}", "question_id", ids, limit, site or self.site, options
         )
 
-    def question(self, id: int | str, *, site: str | None = None, **params: Any) -> Questions:
+    def question(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Questions:
         """One question by id.
 
         Its edges, such as ``.answers()``, go straight to their own request.
@@ -802,6 +803,7 @@ class StackExchange(Client):
     def answers(
         self,
         ids: Ids = None,
+        /,
         *,
         sort: str = "activity",
         order: str = "desc",
@@ -832,7 +834,7 @@ class StackExchange(Client):
             return self._start(Answers, self._list("answers", limit, site, options), site)
         return self._by_ids(Answers, "answers/{ids}", "answer_id", ids, limit, site, options)
 
-    def answer(self, id: int | str, *, site: str | None = None, **params: Any) -> Answers:
+    def answer(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Answers:
         """One answer by id.
 
         :param site: The site to ask instead of the client's.
@@ -845,6 +847,7 @@ class StackExchange(Client):
     def users(
         self,
         ids: Ids = None,
+        /,
         *,
         inname: str | None = None,
         sort: str = "reputation",
@@ -880,7 +883,7 @@ class StackExchange(Client):
             raise ConfigurationError("inname does not apply to users fetched by id")
         return self._by_ids(Users, "users/{ids}", "user_id", ids, limit, site, options)
 
-    def user(self, id: int | str, *, site: str | None = None, **params: Any) -> Users:
+    def user(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Users:
         """One user by id. The Community account, on every site, is ``-1``.
 
         :param site: The site to ask instead of the client's.

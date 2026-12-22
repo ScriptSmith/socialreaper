@@ -171,15 +171,17 @@ def check_extra_keywords(cls: type) -> None:
     is close to one of the method's own arguments, when it is another
     platform's word for the start or the end of a date range, when it is an
     argument that the method used to have, or when ``limit`` goes to a method
-    that has none.
+    that has none. The name of an argument that can only be given by position
+    raises :class:`TypeError` when that argument is missing, since the keyword
+    would go to the API in its place.
 
     This includes methods that ``cls`` inherits from classes outside the
     package, such as a mixin that gives two query classes the same step.
 
     Each public method is also wrapped to note, on what it returns, which
     step made it and with which arguments, if the result has a
-    ``_note_step(owner, name, arguments)`` method. Queries use this to tell
-    themselves apart between runs.
+    ``_note_step(owner, name, named, positional)`` method. Queries use this to
+    tell themselves apart between runs.
     """
     for name in dir(cls):
         if name.startswith("_"):
@@ -235,16 +237,24 @@ def _is_async(function: FunctionType) -> bool:
 
 def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., Any]:
     signature = inspect.signature(function)
+    by_position = [p.name for p in signature.parameters.values() if p.kind is p.POSITIONAL_ONLY]
 
     @functools.wraps(function)
     def checked(*args: Any, **kwargs: Any) -> Any:
         if known is not None:
+            absent = by_position[len(args) :]
+            for name in absent:
+                if name in kwargs:
+                    raise TypeError(
+                        f"{function.__name__}() takes {' and '.join(by_position[1:])} by position, "
+                        f"so leave out {name}="
+                    )
             for key in kwargs.keys() - set(known):
-                _warn_about_keyword(function, args, key, kwargs[key], known)
+                _warn_about_keyword(function, args, key, kwargs[key], known, absent)
         result = function(*args, **kwargs)
         note = getattr(result, "_note_step", None)
         if note is not None and args:
-            note(args[0], function.__name__, _given(signature, args, kwargs))
+            note(args[0], function.__name__, *_given(signature, args, kwargs))
         return result
 
     _CHECKED.add(checked)
@@ -253,21 +263,29 @@ def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., A
 
 def _given(
     signature: inspect.Signature, args: Sequence[Any], kwargs: dict[str, Any]
-) -> dict[str, Any]:
-    """The arguments of a method call by name, without ``self`` or defaults it did not give.
+) -> tuple[dict[str, Any], list[Any]]:
+    """The arguments of a method call, without ``self`` or defaults it did not give.
 
-    Extra keywords are parameters of the API, so a credential among them is hidden.
+    First those with names, and then those that can only be given by position,
+    without the names that the method has for them. Extra keywords are parameters
+    of the API, so a credential among them is hidden.
     """
-    given: dict[str, Any] = {}
+    named: dict[str, Any] = {}
+    positional: list[Any] = []
     bound = signature.bind(*args, **kwargs)
     for position, (name, value) in enumerate(bound.arguments.items()):
         if position == 0:
             continue
-        if signature.parameters[name].kind is inspect.Parameter.VAR_KEYWORD:
-            given.update(redact_params(value))
+        kind = signature.parameters[name].kind
+        if kind is inspect.Parameter.VAR_KEYWORD:
+            named.update(redact_params(value))
+        elif kind is inspect.Parameter.VAR_POSITIONAL:
+            positional.extend(value)
+        elif kind is inspect.Parameter.POSITIONAL_ONLY:
+            positional.append(value)
         else:
-            given[name] = value
-    return given
+            named[name] = value
+    return named, positional
 
 
 # The words of the platforms' APIs and methods for the two ends of a date
@@ -289,7 +307,12 @@ def _plain(name: str) -> str:
 
 
 def _warn_about_keyword(
-    function: FunctionType, args: Sequence[Any], key: str, value: Any, known: list[str]
+    function: FunctionType,
+    args: Sequence[Any],
+    key: str,
+    value: Any,
+    known: list[str],
+    absent: list[str],
 ) -> None:
     method = function.__name__
     if key == "limit":
@@ -307,14 +330,15 @@ def _warn_about_keyword(
     if former in known:
         close = [former]
     elif end is None:
-        close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
+        close = difflib.get_close_matches(key, [*known, *absent], n=1, cutoff=0.8)
     elif _is_meant(args, key, value, end in known):
         return
     else:
         close = [name for name in known if _plain(name) in _DATE_WORDS[end]]
     if close:
+        meant = f"{method}({value!r})" if close[0] in absent else close[0]
         warnings.warn(
-            f"{method}() sends {key}={value!r} to the API as it is; did you mean {close[0]}?",
+            f"{method}() sends {key}={value!r} to the API as it is; did you mean {meant}?",
             stacklevel=3,
         )
     # The API of a client from elsewhere may have a parameter by that name.

@@ -793,6 +793,39 @@ def test_the_arguments_of_every_step_tell_queries_apart():
     assert _fingerprint(query.limit(5)) == _fingerprint(query.limit(50))
 
 
+def test_the_name_of_an_argument_by_position_can_change_between_versions(tmp_path):
+    class Before(Toy):
+        def post(self, id: str, order: str | None = None, /, **params: Any) -> Posts:
+            request = Request.get("posts", **{"q": id, **params})
+            return Posts(self, Limited(Paged(request, self._page), None))
+
+    class After(Toy):
+        def post(self, post: str, sort: str | None = None, /, **params: Any) -> Posts:
+            request = Request.get("posts", **{"q": post, **params})
+            return Posts(self, Limited(Paged(request, self._page), None))
+
+    def client(cls: type[Any]) -> Any:
+        return cls(transport=MockTransport(ToyServer(posts=3)))
+
+    before, after = client(Before), client(After)
+    progress = tmp_path / "progress.json"
+    iterator = iter(before.post("a").resumable(progress, every=0))
+    next(iterator)
+    iterator.save_progress()
+    assert ids(after.post("a").resumable(progress).collect()) == ["p1", "p2"]
+    # The order they are given in still counts, and so does a parameter with the old name.
+    different = [
+        after.post("a"),
+        after.post("b"),
+        after.post("a", "b"),
+        after.post("b", "a"),
+        after.post("a", id="b"),
+        after.post("b", id="a"),
+        after.post("a", post="b"),
+    ]
+    assert len({_fingerprint(query) for query in different}) == len(different)
+
+
 def test_a_progress_file_refuses_a_query_whose_edge_has_other_arguments(tmp_path):
     progress = tmp_path / "progress.json"
     iterator = iter(searchable().search("cats").comments(order="new").resumable(progress))

@@ -47,6 +47,11 @@ is final. The old names are gone without aliases.
 - The argument of `insights()` on Facebook is `metrics` in place of `metric`, as
   on Threads.
 - `version` is `api_version` on `Facebook` and `Threads`, as on `GitHub`.
+- What a method starts from, such as the id in `youtube.video(id)` or the names
+  in `github.repo("python/cpython")`, can only be given by position, as every
+  example does. `youtube.video(video="...")` raises `TypeError`. Arguments with
+  an alternative, such as `twitch.user(login=None, *, id=None)`, still have
+  names, and so has the `query` of a search.
 - A list goes into one CSV cell as JSON. It used to get a column for each
   position, so the columns depended on the items. `fields=["tags.0"]` or
   `--select tags.0` still reads one position. `tools.flatten` takes
@@ -106,6 +111,8 @@ is final. The old names are gone without aliases.
   `--state`. Their options can also come before the path, and `--` goes before a
   path that starts with `-`.
 - An option that takes one value is refused when it is given twice.
+- What a step starts from is always given as words, as in `youtube video ID`,
+  unless it has an alternative. `--video ID` and `--ids 1 --ids 2` are refused.
 - An argument given both as a word and as an option is refused with a message
   that names the two. It used to be Python's own error.
 - An option that is missing its value is refused. It used to take the next

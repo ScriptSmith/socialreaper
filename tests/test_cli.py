@@ -490,6 +490,88 @@ def test_help_describes_every_argument_once():
     assert "arguments" not in out
 
 
+class ByPosition(CliToy):
+    """Toy API client with arguments that can only be given by position."""
+
+    def items(self, ids: Many, /, *, limit: int | None = None, **params: Any) -> Posts:
+        """Posts by id."""
+        self.searched = {"ids": ids, **params}
+        return self.posts(limit=limit)
+
+    def listed(self, ids: Many = None, /, **params: Any) -> Posts:
+        """Posts by id, or every post."""
+        self.searched = {"ids": ids, **params}
+        return self.posts()
+
+    def nearest(self, place: int, /, region: str = "US") -> Posts:
+        """Posts near a place."""
+        self.searched = {"place": place, "region": region}
+        return self.posts()
+
+
+@pytest.mark.parametrize(
+    ("words", "searched"),
+    [
+        (["items", "1", "2"], {"ids": ["1", "2"]}),
+        (["listed"], {"ids": None}),
+        (["nearest", "1", "--region", "GB"], {"place": 1, "region": "GB"}),
+        (["nearest", "1", "GB"], {"place": 1, "region": "GB"}),
+    ],
+)
+def test_an_argument_without_a_name_is_given_as_a_word(monkeypatch, words, searched):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, _, err = run("toy", *words, platforms={"toy": ByPosition})
+    assert status == 0, err
+    assert clients[-1].searched == searched
+
+
+def test_a_parameter_can_have_the_name_of_an_argument_without_one(monkeypatch):
+    seen: list[dict[str, Any]] = []
+
+    class Seen(ByPosition):
+        def items(self, ids: Many, /, **params: Any) -> Posts:
+            seen.append({"given": ids, **params})
+            return self.posts()
+
+    for words in (["1", "2", "-P", "ids=3"], ["-P", "ids=3", "1", "2"]):
+        status, _, err = run("toy", "items", *words, platforms={"toy": Seen})
+        assert status == 0, err
+        assert seen.pop() == {"given": ["1", "2"], "ids": "3"}
+
+
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        (["items", "--ids", "1"], "items has no option --ids: IDS is given as a word"),
+        (["items", "1", "--ids=2"], "items has no option --ids: IDS is given as a word"),
+        (["listed", "--ids", "1"], "listed has no option --ids: IDS is given as a word"),
+        (["items", "-P", "ids=1"], "items: IDS is given as a word, so -P cannot give it"),
+        (["listed", "-P", "ids=1"], "listed: IDS is given as a word, so -P cannot give it"),
+        (["items"], "items: missing a required argument: 'ids'"),
+        (["nearest", "--region", "GB"], "nearest: missing a required argument: 'place'"),
+        (["nearest", "here"], "PLACE needs a whole number, not 'here'"),
+        (["nearest", "1", "GB", "--region", "US"], "'GB' already gives the REGION, so --region"),
+        (["nearest", "--region", "GB", "1", "US"], "'US' would be the REGION that --region"),
+    ],
+)
+def test_an_argument_without_a_name_has_no_option(words, message):
+    status, out, err = run("toy", *words, platforms={"toy": ByPosition})
+    assert (status, out) == (2, "")
+    assert message in err
+    assert SERVERS[-1].paths == []
+
+
+def test_help_offers_no_option_for_an_argument_without_a_name():
+    platforms: dict[str, type[CliToy]] = {"toy": ByPosition}
+    _, out, _ = run("toy", "items", "--help", platforms=platforms)
+    assert out.startswith("usage: ... items IDS ... [options]\n")
+    assert "\narguments:\n  IDS ...\n\noptions:\n  --limit LIMIT\n" in out
+    assert "--ids" not in out
+    _, out, _ = run("toy", "nearest", "--help", platforms=platforms)
+    assert "\narguments (also as --region REGION):\n  PLACE\n  REGION  Default: US.\n" in out
+
+
 @pytest.mark.parametrize(
     ("annotation", "several"),
     [

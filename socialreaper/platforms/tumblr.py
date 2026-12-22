@@ -578,7 +578,7 @@ class Tumblr(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def blog(self, name: str, *, fields: Many = None, **params: Any) -> Blogs:
+    def blog(self, name: str, /, *, fields: Many = None, **params: Any) -> Blogs:
         """One blog's information: title, description, post count, avatar and theme.
 
         Edges such as ``.posts()`` go straight to their own request without
@@ -602,6 +602,7 @@ class Tumblr(Client):
         self,
         blog: str,
         id: int | str,
+        /,
         *,
         npf: bool = True,
         notes_info: bool = False,
@@ -629,6 +630,7 @@ class Tumblr(Client):
     def tagged(
         self,
         tag: str,
+        /,
         *,
         limit: int | None = None,
         until: When = None,

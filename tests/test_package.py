@@ -116,7 +116,9 @@ def test_steps_that_take_several_values_take_them_as_words():
             for step, method in public_steps(owner).items():
                 signature = inspect.signature(method)
                 parameters = list(signature.parameters.values())[1:]
-                positional = [p for p in parameters if p.kind == p.POSITIONAL_OR_KEYWORD]
+                positional = [
+                    p for p in parameters if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)
+                ]
                 if not positional:
                     continue
                 calls = []
@@ -160,6 +162,33 @@ def test_steps_that_take_several_values_take_them_as_words():
         "x posts",
         "x users",
         "youtube videos",
+    }
+
+
+def test_what_a_step_starts_from_is_given_by_position_only():
+    # So that its name can change. A search keeps the name of its text.
+    named = set()
+    for name, cls in PLATFORMS.items():
+        for step, method in public_steps(cls).items():
+            first = list(inspect.signature(method).parameters.values())[1:2]
+            if any(p.kind == p.POSITIONAL_OR_KEYWORD and p.name != "query" for p in first):
+                named.add(f"{name} {step}({first[0].name})")
+    assert named == {
+        "pinterest trending_keywords(region)",
+        "stackexchange similar(title)",
+        # These can be given an id or another name by keyword instead.
+        "kick categories(name)",
+        "kick channel(slug)",
+        "kick channels(slugs)",
+        "mastodon account(account)",
+        "twitch game(name)",
+        "twitch games(names)",
+        "twitch team(name)",
+        "twitch user(login)",
+        "twitch users(logins)",
+        "x user(username)",
+        "x users(usernames)",
+        "youtube channel(channel)",
     }
 
 

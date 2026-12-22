@@ -482,6 +482,17 @@ def _takes_object(parameter: inspect.Parameter, module: object) -> bool:
     return any(kind in _OBJECTS.values() for kind in _kinds(parameter, module))
 
 
+def _has_option(parameter: inspect.Parameter) -> bool:
+    """Whether a parameter can be given by its name, and so as an option."""
+    return parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+
+
+def _called(parameter: inspect.Parameter) -> str:
+    """What messages call a parameter: its option, or its place in the usage line."""
+    name = parameter.name
+    return f"--{_command(name)}" if _has_option(parameter) else name.upper()
+
+
 def _positional(method: Callable[..., Any]) -> list[inspect.Parameter]:
     """The parameters that take the words of a step which are not options."""
     return [
@@ -525,14 +536,14 @@ def _convert(text: str, parameter: inspect.Parameter | None, module: object = No
             return value
         if str not in _kinds(parameter, module):
             raise UsageError(
-                f"--{_command(parameter.name)} needs a JSON object, such as "
+                f"{_called(parameter)} needs a JSON object, such as "
                 f'\'{{"name": "value"}}\', not {text!r}'
             )
         return text
     if (isinstance(default, bool) or "bool" in annotation) and text.lower() in _TRUE + _FALSE:
         return text.lower() in _TRUE
     if parameter is not None and _only_bool(parameter):
-        raise UsageError(f"--{_command(parameter.name)} is true or false, not {text!r}")
+        raise UsageError(f"{_called(parameter)} is true or false, not {text!r}")
     whole = bool(re.search(r"\bint\b", annotation)) or (
         isinstance(default, int) and not isinstance(default, bool)
     )
@@ -552,7 +563,7 @@ def _convert(text: str, parameter: inspect.Parameter | None, module: object = No
                     return number
         if parameter is not None and not re.search(r"\b(str|Any)\b", annotation):
             kind = "a number" if fraction else "a whole number"
-            raise UsageError(f"--{_command(parameter.name)} needs {kind}, not {text!r}")
+            raise UsageError(f"{_called(parameter)} needs {kind}, not {text!r}")
     return text
 
 
@@ -584,7 +595,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     positional = _positional(method)
     variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
     takes_rest = _takes_rest(method) is not None
-    by_option = {_command(p.name): p for p in parameters if p.kind != p.VAR_KEYWORD}
+    by_option = {_command(p.name): p for p in parameters if _has_option(p)}
     takes_extra = any(p.kind == p.VAR_KEYWORD for p in parameters)
     known = {"-P", "--param", *_option_names(by_option)}
     following = _next_steps(method)
@@ -605,7 +616,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             if not takes_extra:
                 raise UsageError(f"{name} takes no extra parameters")
             own = signature.parameters.get(key)
-            if own is not None and own.kind in (own.POSITIONAL_OR_KEYWORD, own.KEYWORD_ONLY):
+            if own is not None and _has_option(own):
                 raise UsageError(
                     f"{name} has an option for {key}: use --{_command(key)} {shlex.quote(value)} "
                     f"instead of {word}"
@@ -632,6 +643,9 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
                     raise UsageError(
                         f"{name} has no option --{option}: --{option[3:]} is not a yes-or-no option"
                     )
+                if word.startswith("--") and option in (_command(p.name) for p in positional):
+                    label = option.replace("-", "_").upper()
+                    raise UsageError(f"{name} has no option --{option}: {label} is given as a word")
                 hint = " (use -P name=value for raw API parameters)" if takes_extra else ""
                 if positional and not word.startswith("--"):
                     hint += "; put -- before a value that starts with -"
@@ -661,7 +675,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
         required_left = any(
             p.default is inspect.Parameter.empty and p.kind != p.VAR_POSITIONAL
             for p in positional[filled:]
-            if p.name not in kwargs
+            if p.name not in kwargs or not _has_option(p)
         )
         if not forced and _command(word) in following and not required_left:
             if not (dry or args or kwargs) and _takes_search_words(positional, module):
@@ -675,7 +689,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             choices = f"; a step would be one of: {', '.join(following)}" if following else ""
             raise UsageError(f"{name} has no place for {word!r}{choices}")
         parameter = positional[min(filled, len(positional) - 1)]
-        if parameter.name in kwargs:
+        if parameter.name in kwargs and _has_option(parameter):
             raise _given_twice(name, method, parameter, word, after=True)
         value = _convert(words.take(), parameter, module)
         given.append(word)
@@ -683,6 +697,14 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             args.append(value)
         else:
             args[-1] = [*args[-1], value] if isinstance(args[-1], list) else [args[-1], value]
+    for parameter in positional[len(args) :]:
+        if parameter.kind != parameter.POSITIONAL_ONLY:
+            continue
+        if parameter.name in kwargs:
+            label = parameter.name.upper()
+            raise UsageError(f"{name}: {label} is given as a word, so -P cannot give it")
+        if parameter.default is parameter.empty:
+            raise UsageError(f"{name}: missing a required argument: {parameter.name!r}")
     try:
         signature.bind(*args, **kwargs)
     except TypeError as exc:
@@ -882,7 +904,7 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     usage = [name]
     arguments: list[tuple[str, str]] = []
     options: list[tuple[str, str]] = []
-    named = ""
+    flags: list[str] = []
     rest = _takes_rest(method)
     for parameter in inspect.signature(method).parameters.values():
         label = parameter.name.upper()
@@ -905,8 +927,8 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
             continue
         usage.append(words if required else f"[{words}]")
         arguments.append((words, described))
-        if parameter.kind == parameter.POSITIONAL_OR_KEYWORD:
-            named = named or f" (or as options, such as {flag})"
+        if _has_option(parameter):
+            flags.append(flag)
     text = inspect.getdoc(method) or ""
     fields = re.search(r"^\s*:(param|raises|returns?|rtype|type)\b", text, re.MULTILINE)
     prose = text[: fields.start()] if fields else text
@@ -915,6 +937,9 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     if about:
         lines += ["", *about]
     if arguments:
+        named = f" (or as options, such as {flags[0]})" if flags else ""
+        if flags and any(p.kind == p.POSITIONAL_ONLY for p in _positional(method)):
+            named = f" (also as {', '.join(flags)})"
         lines += ["", f"arguments{named}:", *_table(arguments)]
     if options:
         lines += ["", "options:", *_table(options)]

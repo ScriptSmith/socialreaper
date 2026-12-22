@@ -530,7 +530,7 @@ class HackerNews(Client):
         """
         return self._listing("jobstories", limit, params)
 
-    def item(self, id: int | str, **params: Any) -> Items:
+    def item(self, id: int | str, /, **params: Any) -> Items:
         """One item by id: a story, comment, job, poll or poll option.
 
         A dead or deleted item comes as the API returns it, with ``dead`` or
@@ -540,11 +540,11 @@ class HackerNews(Client):
         """
         return Items(self, self._one(f"item/{_segment(id)}.json", "item", params))
 
-    def items(self, ids: Ids, **params: Any) -> Items:
+    def items(self, ids: Ids, /, **params: Any) -> Items:
         """Several items by id, one request each. Ids with no item are left out."""
         return Items(self, self._items(Fixed(unique(listify(ids))), None, params))
 
-    def user(self, name: str, **params: Any) -> Users:
+    def user(self, name: str, /, **params: Any) -> Users:
         """One user's profile, by username. Usernames are case-sensitive.
 
         Only users who have posted something have a profile.

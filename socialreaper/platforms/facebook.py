@@ -130,7 +130,7 @@ class Nodes(Query[Item]):
 
     @takes_dates("since", "until")
     def edge(
-        self, name: str, *, fields: Fields = None, limit: int | None = None, **params: Any
+        self, name: str, /, *, fields: Fields = None, limit: int | None = None, **params: Any
     ) -> Nodes:
         """The objects on one edge of each object, by the edge's Graph API name.
 
@@ -788,7 +788,7 @@ class Facebook(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def page(self, id: str, *, fields: Fields = None, **params: Any) -> Pages:
+    def page(self, id: str, /, *, fields: Fields = None, **params: Any) -> Pages:
         """One Page, by id or by username (the name in its ``facebook.com`` address).
 
         Edges such as ``.posts()`` go straight to their own request without
@@ -806,7 +806,7 @@ class Facebook(Client):
         """
         return self._one(id, Pages, fields, params)
 
-    def post(self, id: str, *, fields: Fields = None, **params: Any) -> Posts:
+    def post(self, id: str, /, *, fields: Fields = None, **params: Any) -> Posts:
         """One post, by its id, which looks like ``{page-id}_{post-id}``.
 
         :param fields: Fields to return. See :meth:`Pages.posts`.
@@ -814,7 +814,7 @@ class Facebook(Client):
         """
         return self._one(id, Posts, fields, params)
 
-    def comment(self, id: str, *, fields: Fields = None, **params: Any) -> Comments:
+    def comment(self, id: str, /, *, fields: Fields = None, **params: Any) -> Comments:
         """One comment by id.
 
         :param fields: Fields to return. See :meth:`Posts.comments`.
@@ -822,7 +822,7 @@ class Facebook(Client):
         """
         return self._one(id, Comments, fields, params)
 
-    def photo(self, id: str, *, fields: Fields = None, **params: Any) -> Photos:
+    def photo(self, id: str, /, *, fields: Fields = None, **params: Any) -> Photos:
         """One photo by id.
 
         :param fields: Fields to return, such as ``images``, ``name`` and ``link``.
@@ -830,7 +830,7 @@ class Facebook(Client):
         """
         return self._one(id, Photos, fields, params)
 
-    def video(self, id: str, *, fields: Fields = None, **params: Any) -> Videos:
+    def video(self, id: str, /, *, fields: Fields = None, **params: Any) -> Videos:
         """One video by id.
 
         :param fields: Fields to return, such as ``title``, ``description``,
@@ -839,7 +839,7 @@ class Facebook(Client):
         """
         return self._one(id, Videos, fields, params)
 
-    def album(self, id: str, *, fields: Fields = None, **params: Any) -> Albums:
+    def album(self, id: str, /, *, fields: Fields = None, **params: Any) -> Albums:
         """One photo album by id.
 
         :param fields: Fields to return, such as ``name``, ``count`` and ``link``.
@@ -847,7 +847,7 @@ class Facebook(Client):
         """
         return self._one(id, Albums, fields, params)
 
-    def node(self, id: str, *, fields: Fields = None, **params: Any) -> Nodes:
+    def node(self, id: str, /, *, fields: Fields = None, **params: Any) -> Nodes:
         """Any object in the graph, by id.
 
         With :meth:`Nodes.edge` this reaches what has no method of its own.
@@ -904,7 +904,7 @@ class Facebook(Client):
         options = {"q": query, "fields": _fields(fields), **params}
         return Pages(self, self._list("pages/search", limit, options))
 
-    def as_page(self, page_id: str) -> Facebook:
+    def as_page(self, page_id: str, /) -> Facebook:
         """A client that reads as one of your Pages, with that Page's own token.
 
         The names of people who comment, and a Page's insights, are only
@@ -915,7 +915,7 @@ class Facebook(Client):
         """
         return self._page_client(self.send(self._page_token(page_id)))
 
-    async def aas_page(self, page_id: str) -> Facebook:
+    async def aas_page(self, page_id: str, /) -> Facebook:
         """Asynchronous :meth:`as_page`."""
         return self._page_client(await self.asend(self._page_token(page_id)))
 

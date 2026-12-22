@@ -594,25 +594,25 @@ class Twitch(Client):
         }
         return Streams(self, self._list("streams", limit, {**filters, **params}))
 
-    def video(self, id: str, **params: Any) -> Videos:
+    def video(self, id: str, /, **params: Any) -> Videos:
         """One video by id.
 
         :raises NotFoundError: When iterated, if there is no such video.
         """
         return Videos(self, self._one("videos", "video", {"id": id, **params}))
 
-    def videos(self, ids: Many, **params: Any) -> Videos:
+    def videos(self, ids: Many, /, **params: Any) -> Videos:
         """Several videos by id. Unknown ones are left out."""
         return Videos(self, self._lookup("videos", "id", listify(ids), params))
 
-    def clip(self, id: str, **params: Any) -> Clips:
+    def clip(self, id: str, /, **params: Any) -> Clips:
         """One clip by id.
 
         :raises NotFoundError: When iterated, if there is no such clip.
         """
         return Clips(self, self._one("clips", "clip", {"id": id, **params}))
 
-    def clips(self, ids: Many, **params: Any) -> Clips:
+    def clips(self, ids: Many, /, **params: Any) -> Clips:
         """Several clips by id. Unknown ones are left out."""
         return Clips(self, self._lookup("clips", "id", listify(ids), params))
 

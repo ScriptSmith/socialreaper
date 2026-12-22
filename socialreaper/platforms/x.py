@@ -612,6 +612,7 @@ class X(Client):
     def post(
         self,
         id: str | int,
+        /,
         *,
         fields: Many = None,
         expansions: Many = None,
@@ -635,6 +636,7 @@ class X(Client):
     def posts(
         self,
         ids: Ids,
+        /,
         *,
         fields: Many = None,
         expansions: Many = None,

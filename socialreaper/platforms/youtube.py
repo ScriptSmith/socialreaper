@@ -726,7 +726,7 @@ class YouTube(Client):
             query._known = Fixed([{"id": selector["id"]}])
         return query
 
-    def video(self, video: str, *, parts: Many = None, **params: Any) -> Videos:
+    def video(self, video: str, /, *, parts: Many = None, **params: Any) -> Videos:
         """One video, by id or by URL.
 
         ``.comments()`` skips the lookup and goes straight to its own request.
@@ -745,7 +745,7 @@ class YouTube(Client):
         query._known = Fixed([{"id": found}])
         return query
 
-    def videos(self, videos: Many, *, parts: Many = None, **params: Any) -> Videos:
+    def videos(self, videos: Many, /, *, parts: Many = None, **params: Any) -> Videos:
         """Several videos, by id or by URL, 50 per request. Unknown ones are left out.
 
         :param videos: Video ids or URLs.
@@ -784,7 +784,7 @@ class YouTube(Client):
         )
         return Videos(self, self._list("videos", limit, BATCH, {**options, **params}))
 
-    def playlist(self, playlist: str, *, parts: Many = None, **params: Any) -> Playlists:
+    def playlist(self, playlist: str, /, *, parts: Many = None, **params: Any) -> Playlists:
         """One playlist, by id or by URL.
 
         ``.items()`` and ``.videos()`` skip the lookup and go straight to
@@ -805,7 +805,7 @@ class YouTube(Client):
         return query
 
     def comment_thread(
-        self, thread: str, *, text_format: str | None = None, **params: Any
+        self, thread: str, /, *, text_format: str | None = None, **params: Any
     ) -> CommentThreads:
         """One comment thread by id, which is also the id of its top-level comment.
 

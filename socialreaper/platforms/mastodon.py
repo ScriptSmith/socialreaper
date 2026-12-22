@@ -581,7 +581,7 @@ class Mastodon(Client):
         acct = self._acct(str(account))
         return Accounts(self, self._one("api/v1/accounts/lookup", {"acct": acct, **params}))
 
-    def status(self, status: str, **params: Any) -> Statuses:
+    def status(self, status: str, /, **params: Any) -> Statuses:
         """One status, by id or by the address of its page.
 
         An id is this instance's own, and an address on this instance has the
@@ -617,6 +617,7 @@ class Mastodon(Client):
     def hashtag(
         self,
         tag: str,
+        /,
         *,
         limit: int | None = None,
         local: bool = False,

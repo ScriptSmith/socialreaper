@@ -1059,8 +1059,9 @@ class _Progress:
         self.seen = text
 
 
-#: One step of a query as the caller asked for it: the method's name and its arguments.
-_Step: TypeAlias = tuple[str, dict[str, Any]]
+#: One step of a query as the caller asked for it: the method's name, its arguments by name
+#: and, if it has any, a list of those that can only be given by position.
+_Step: TypeAlias = tuple[str, dict[str, Any]] | tuple[str, dict[str, Any], list[Any]]
 
 
 def _fingerprint(query: Query[Any]) -> str:
@@ -1069,14 +1070,15 @@ def _fingerprint(query: Query[Any]) -> str:
     A query is known by its platform, where the client gets its data (such
     as a Mastodon instance or a Stack Exchange site), and the steps it was
     built from, with the arguments given to each: what was asked for, not
-    how it is fetched. The numbers given as limits are left out so that they
-    can change between runs, and so are the page sizes that follow from
-    limits and from the client's ``page_size``. Whether a step has a limit at
-    all is kept, since that can change how the step is fetched and what its
-    checkpoints hold. The values of credentials are left out too, going by
-    the names of parameters and headers, so that a renewed one continues the
-    same query. A query built some other way, from nodes of the caller's own,
-    is known by the requests in them.
+    how it is fetched. An argument that can only be given by position counts
+    without its name, so that the name can change. The numbers given as
+    limits are left out so that they can change between runs, and so are the
+    page sizes that follow from limits and from the client's ``page_size``.
+    Whether a step has a limit at all is kept, since that can change how the
+    step is fetched and what its checkpoints hold. The values of credentials
+    are left out too, going by the names of parameters and headers, so that a
+    renewed one continues the same query. A query built some other way, from
+    nodes of the caller's own, is known by the requests in them.
 
     :meth:`Query.map`, :meth:`Query.where` and :meth:`Query.select` are
     left out, so that the functions and paths given to them can change
@@ -1355,8 +1357,10 @@ class Query(Generic[T]):
             return self._start, progress
         return progress.load(), progress
 
-    def _note_step(self, owner: object, name: str, arguments: Mapping[str, Any]) -> None:
-        """Record that ``owner.<name>(**arguments)`` made this query.
+    def _note_step(
+        self, owner: object, name: str, named: Mapping[str, Any], positional: Sequence[Any] = ()
+    ) -> None:
+        """Record that ``owner.<name>(*positional, **named)`` made this query.
 
         Called for each public method of a client or query class; see
         :func:`~socialreaper.util.check_extra_keywords`.
@@ -1368,10 +1372,11 @@ class Query(Generic[T]):
             before = owner._steps
         else:
             before = ()
-        given = {key: _plain(value) for key, value in arguments.items() if key != "limit"}
-        if arguments.get("limit") is not None:
+        given = {key: _plain(value) for key, value in named.items() if key != "limit"}
+        if named.get("limit") is not None:
             given["limit"] = True
-        self._steps = (*before, (name, given))
+        step = (name, given, _plain(positional)) if positional else (name, given)
+        self._steps = (*before, step)
 
     @property
     def continuing(self) -> bool:

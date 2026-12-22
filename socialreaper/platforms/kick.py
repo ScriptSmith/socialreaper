@@ -343,7 +343,7 @@ class Kick(Client):
         ]
         return Channels(self, Concat(nodes))
 
-    def user(self, id: int | str, **params: Any) -> Users:
+    def user(self, id: int | str, /, **params: Any) -> Users:
         """One user by id.
 
         An app token gets the id, name and profile picture. Kick has no
@@ -356,11 +356,11 @@ class Kick(Client):
         query._known = Fixed([{"user_id": id}])
         return query
 
-    def users(self, ids: Ids, **params: Any) -> Users:
+    def users(self, ids: Ids, /, **params: Any) -> Users:
         """Several users by id. Unknown ones are left out."""
         return Users(self, self._lookup(USERS, "id", listify(ids), USER_BATCH, params))
 
-    def category(self, id: int | str, **params: Any) -> Categories:
+    def category(self, id: int | str, /, **params: Any) -> Categories:
         """One category by id.
 
         :raises NotFoundError: When iterated, if there is no such category.

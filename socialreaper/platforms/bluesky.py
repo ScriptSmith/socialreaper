@@ -827,7 +827,7 @@ class Bluesky(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def profile(self, actor: str, **params: Any) -> Profiles:
+    def profile(self, actor: str, /, **params: Any) -> Profiles:
         """One account, with its description and its follower, follow and post counts.
 
         Its edges, such as ``.posts()``, go straight to their own request
@@ -844,7 +844,7 @@ class Bluesky(Client):
         query._known = Fixed([{"did": who}])
         return query
 
-    def profiles(self, actors: Many, **params: Any) -> Profiles:
+    def profiles(self, actors: Many, /, **params: Any) -> Profiles:
         """Several accounts, by handle, DID or profile URL. Unknown ones are left out."""
         wanted = unique(_actor(actor) for actor in listify(actors))
         nodes = [
@@ -856,7 +856,7 @@ class Bluesky(Client):
         ]
         return Profiles(self, Concat(nodes))
 
-    def post(self, post: str, **params: Any) -> Posts:
+    def post(self, post: str, /, **params: Any) -> Posts:
         """One post, with its text, embeds and its like, repost, reply and quote counts.
 
         Its edges, such as ``.likes()``, go straight to their own request
@@ -883,7 +883,7 @@ class Bluesky(Client):
         query._known = located
         return query
 
-    def posts(self, posts: Many, **params: Any) -> Posts:
+    def posts(self, posts: Many, /, **params: Any) -> Posts:
         """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out."""
         located = Concat([self._located(post, POST, required=False) for post in listify(posts)])
 
@@ -967,7 +967,7 @@ class Bluesky(Client):
         self._session_needed("the home timeline")
         return Posts(self, self._list("app.bsky.feed.getTimeline", "feed", limit, params))
 
-    def feed(self, feed: str, **params: Any) -> Feeds:
+    def feed(self, feed: str, /, **params: Any) -> Feeds:
         """One custom feed: who made it, its description and whether it is online.
 
         ``item["view"]`` describes the feed. ``.posts()`` reads it.
@@ -990,7 +990,7 @@ class Bluesky(Client):
         return query
 
     # Defined last: inside the class, a method called ``list`` hides the built-in.
-    def list(self, list: str, **params: Any) -> Lists:
+    def list(self, list: str, /, **params: Any) -> Lists:
         """One list of accounts: its name, purpose, maker and size.
 
         ``.members()`` reads the accounts on it and ``.posts()`` what they post.

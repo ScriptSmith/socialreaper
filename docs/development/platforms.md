@@ -101,6 +101,11 @@ twitch.top_games(limit=5).streams(limit=20).users()
 - Parameters are snake_case keywords with sensible defaults. `limit` is the
   most items for that step: in total for a starting point, per parent for an
   edge. `**params` goes to the API unchanged and wins over the friendly ones.
+- What a step starts from, such as the id of a post, can only be given by
+  position: `def post(self, id: str, /, **params: Any)`. Its name can then
+  change, and the API can have a parameter of the same name. Leave the `/` out
+  where the caller chooses between names, as in Twitch's
+  `user(login=None, *, id=None)`, and for the `query` of a search.
 - The ends of a date range are `since` and `until`, whatever the API calls
   them. The docstring says whether each is inclusive: "at or after" or
   "after", "at or before" or "before". If an endpoint filters by date and its

@@ -130,6 +130,42 @@ def test_limit_on_a_step_without_one_is_warned_about():
         Edges().users(limit=1)
 
 
+def test_an_argument_by_position_is_refused_as_a_keyword():
+    transport = MockTransport([])
+    client = StackExchange(transport=transport)
+    with pytest.raises(
+        TypeError, match=r"^questions\(\) takes ids by position, so leave out ids=$"
+    ):
+        client.questions(ids=[1, 2])
+    with pytest.raises(
+        TypeError, match=r"^video\(\) takes video by position, so leave out video=$"
+    ):
+        youtube.video(video="abc")
+    with pytest.raises(
+        TypeError, match=r"^post\(\) takes blog and id by position, so leave out id=$"
+    ):
+        tumblr.post("staff", id=1)
+    with pytest.raises(TypeError, match="positional-only"):
+        facebook.as_page(page_id="1")
+    assert transport.requests == []
+
+
+def test_a_word_close_to_an_argument_by_position_is_warned_about():
+    with pytest.warns(
+        UserWarning, match=re.escape("sends id=5 to the API as it is; did you mean questions(5)?")
+    ):
+        stackexchange.questions(id=5)
+
+
+def test_the_name_of_an_argument_by_position_is_free_for_the_api(recwarn):
+    transport = MockTransport([json_response({"data": []})])
+    client = Facebook("a-token", transport=transport)
+    client.page("1").edge("ratings", name="a").collect()
+    assert transport.requests[0].url.endswith("/1/ratings")
+    assert transport.requests[0].params["name"] == "a"
+    assert not recwarn.list
+
+
 def test_other_keywords_pass_quietly(recwarn):
     assert Steps().posts(safeSearch="none", max_id="9") == {"safeSearch": "none", "max_id": "9"}
     assert not recwarn.list
@@ -303,10 +339,12 @@ def test_a_clients_own_words_are_its_own_business(recwarn):
 
 class Noted:
     def __init__(self) -> None:
-        self.notes: list[tuple[object, str, dict[str, object]]] = []
+        self.notes: list[tuple[object, str, dict[str, object], list[object]]] = []
 
-    def _note_step(self, owner: object, name: str, arguments: dict[str, object]) -> None:
-        self.notes.append((owner, name, arguments))
+    def _note_step(
+        self, owner: object, name: str, named: dict[str, object], positional: list[object]
+    ) -> None:
+        self.notes.append((owner, name, named, positional))
 
 
 class Chain:
@@ -315,6 +353,9 @@ class Chain:
 
     def step(self, a, b=2, *rest, c=3, **params):
         """What a step says about itself."""
+        return self.result
+
+    def start(self, post, other=None, /, *, c=3, **params):
         return self.result
 
     async def later(self, a):
@@ -330,9 +371,20 @@ def test_each_step_is_noted_on_what_it_returns():
     assert chain.step(1, 5, 6, 7, c=4, d=8) is result
     assert chain.step(a=1) is result
     assert result.notes == [
-        (chain, "step", {"a": 1, "b": 5, "rest": (6, 7), "c": 4, "d": 8}),
-        (chain, "step", {"a": 1}),
+        (chain, "step", {"a": 1, "b": 5, "c": 4, "d": 8}, [6, 7]),
+        (chain, "step", {"a": 1}, []),
     ]
     assert Chain.step.__doc__ == "What a step says about itself."
     assert str(inspect.signature(Chain.step)) == "(self, a, b=2, *rest, c=3, **params)"
     assert inspect.iscoroutinefunction(Chain.later)
+
+
+def test_an_argument_by_position_is_noted_next_to_a_keyword_with_its_name():
+    result = Noted()
+    chain = Chain(result)
+    chain.start(1, None, c=4, post=2, other=3)
+    chain.start(1)
+    assert result.notes == [
+        (chain, "start", {"c": 4, "post": 2, "other": 3}, [1, None]),
+        (chain, "start", {}, [1]),
+    ]

@@ -309,7 +309,7 @@ class Pinterest(Client):
             self, self._list("boards", limit, {**compact({"privacy": privacy}), **params})
         )
 
-    def board(self, id: str, **params: Any) -> Boards:
+    def board(self, id: str, /, **params: Any) -> Boards:
         """One of the account's boards, by its numeric id.
 
         The id is the number in the API's own results, not the name in the
@@ -354,7 +354,7 @@ class Pinterest(Client):
         )
         return Pins(self, self._list("pins", limit, {**options, **params}))
 
-    def pin(self, id: str, *, metrics: bool = False, **params: Any) -> Pins:
+    def pin(self, id: str, /, *, metrics: bool = False, **params: Any) -> Pins:
         """One of the account's pins, by its numeric id.
 
         :param metrics: Add 90-day and lifetime metrics, under ``pin_metrics``.

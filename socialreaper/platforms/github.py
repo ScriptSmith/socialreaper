@@ -819,7 +819,7 @@ class GitHub(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def user(self, login: str, **params: Any) -> Users:
+    def user(self, login: str, /, **params: Any) -> Users:
         """One account by login name. Organisations are accounts too.
 
         Its edges, such as ``.repos()``, go straight to their own request
@@ -831,7 +831,7 @@ class GitHub(Client):
         query._known = Fixed([{"login": login}])
         return query
 
-    def org(self, login: str, **params: Any) -> Orgs:
+    def org(self, login: str, /, **params: Any) -> Orgs:
         """One organisation by login name.
 
         :raises NotFoundError: When iterated, if there is no such organisation.
@@ -840,7 +840,7 @@ class GitHub(Client):
         query._known = Fixed([{"login": login}])
         return query
 
-    def repo(self, full_name: str, **params: Any) -> Repos:
+    def repo(self, full_name: str, /, **params: Any) -> Repos:
         """One repository by its full name, ``"owner/name"``.
 
         :raises NotFoundError: When iterated, if the repository is missing or private.

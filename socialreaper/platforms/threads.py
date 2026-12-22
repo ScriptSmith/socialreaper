@@ -581,7 +581,7 @@ class Threads(Client):
         query._known = Fixed([{"id": "me"}])
         return query
 
-    def post(self, id: str | int, *, fields: Fields = None, **params: Any) -> Posts:
+    def post(self, id: str | int, /, *, fields: Fields = None, **params: Any) -> Posts:
         """One post or reply, by its numeric media id.
 
         The id is the ``id`` field of a post from this API. The API has no
@@ -651,7 +651,7 @@ class Threads(Client):
         )
         return Posts(self, node)
 
-    def profile(self, username: str, **params: Any) -> Profiles:
+    def profile(self, username: str, /, **params: Any) -> Profiles:
         """One public profile, by exact username, with its follower count.
 
         Needs the ``threads_profile_discovery`` permission. Until the app has
@@ -679,6 +679,7 @@ class Threads(Client):
     def oembed(
         self,
         url: str,
+        /,
         *,
         max_width: int | None = None,
         theme: str | None = None,
