@@ -14,6 +14,8 @@ whatever the Python API has, the command has too.
 
 from __future__ import annotations
 
+import ast
+import builtins
 import contextlib
 import difflib
 import errno
@@ -39,10 +41,21 @@ import types
 import warnings
 from collections import deque
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
-from typing import IO, Any, Literal, Union, cast, get_args, get_origin
+from typing import (
+    IO,
+    Annotated,
+    Any,
+    ForwardRef,
+    Literal,
+    Optional,
+    Union,
+    cast,
+    get_args,
+    get_origin,
+)
 
 from . import credentials
 from .client import Client, __version__
@@ -72,6 +85,14 @@ from .query import (
 from .redact import BY_NAME, CREDENTIAL_NAMES, hide_url
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 from .util import KeywordWarning, _is_async, _signature, get
+
+if sys.version_info >= (3, 12):
+    from typing import TypeAliasType as _TypeAlias
+else:
+
+    class _TypeAlias:
+        """No alias is one before ``type`` makes them."""
+
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
@@ -578,22 +599,7 @@ def _param_docs(obj: object) -> dict[str, str]:
     return {name: _plain(text) for name, text in docs.items()}
 
 
-def _is_flag(parameter: inspect.Parameter) -> bool:
-    return isinstance(parameter.default, bool) or str(parameter.annotation) in (
-        "bool",
-        "bool | None",
-    )
-
-
-def _only_bool(parameter: inspect.Parameter) -> bool:
-    """Whether a parameter takes nothing but true or false (or None)."""
-    annotation = parameter.annotation
-    if annotation is inspect.Parameter.empty:
-        return isinstance(parameter.default, bool)
-    return str(annotation) in ("bool", "bool | None", "<class 'bool'>")
-
-
-#: The types a parameter that takes a single value can be annotated with.
+#: The types that a parameter that takes a single value can be annotated with.
 _SINGLE: dict[str, type] = {
     "int": int,
     "float": float,
@@ -612,184 +618,311 @@ _SEVERAL: dict[str, type] = {
 #: The types that a parameter that takes a JSON object can be annotated with.
 _OBJECTS: dict[str, type] = {kind.__name__: kind for kind in (Mapping, dict)}
 
+#: What an annotation can name although its module does not have it, as when it
+#: is imported for a type checker only.
+_KNOWN: dict[str, Any] = {
+    **_SINGLE,
+    **_SEVERAL,
+    **_OBJECTS,
+    "Annotated": Annotated,
+    "Any": Any,
+    "Literal": Literal,
+    "Optional": Optional,
+    "Union": Union,
+}
 
-def _kinds(parameter: inspect.Parameter, module: object) -> list[object]:
-    """The types a parameter can take, without what they hold: ``Iterable`` for ``Iterable[str]``.
 
-    Annotations are text, so a type alias such as a platform's ``When`` is
-    looked up in ``module``, where the method was written. One that is not
-    found is ``None``.
+class _Missing(type):
+    """Lets :class:`_Unresolved` stand wherever a name can in an annotation."""
+
+    def __getattr__(cls, name: str) -> Any:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return _KNOWN.get(name, cls)
+
+    def __getitem__(cls, item: Any) -> Any:
+        return types.GenericAlias(cls, item)
+
+    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
+        return cls
+
+
+class _Unresolved(metaclass=_Missing):
+    """In place of a type that is not there when the code runs."""
+
+
+#: Marks a union that an annotation has by its name, as ``When`` is one.
+_ALIAS = object()
+
+
+class _Names(dict[str, Any]):
+    """The names in the module of an annotation, and something for each that it does not have."""
+
+    def __getitem__(self, name: str) -> Any:
+        value = super().__getitem__(name)
+        if get_origin(value) in (Union, types.UnionType):
+            return cast("Any", Annotated)[value, _ALIAS]
+        return value
+
+    def __missing__(self, name: str) -> Any:
+        return _KNOWN.get(name) or getattr(builtins, name, _Unresolved)
+
+
+def _evaluated(text: str, module: object) -> list[Any]:
+    """The type that an annotation in text stands for, or the parts of a union, which can be text."""
+    names = _Names(vars(module) if module is not None else {})
+    with contextlib.suppress(Exception):
+        return [eval(text, {}, names)]  # noqa: S307 - the module's own code
+    try:
+        tree = ast.parse(text, mode="eval").body
+    except SyntaxError:
+        return [_Unresolved]
+    if isinstance(tree, ast.BinOp):
+        # Python cannot evaluate "Region" | None with the quotes.
+        return [ast.unparse(tree.left), ast.unparse(tree.right)]
+    return [_Unresolved]
+
+
+def _value(alias: Any) -> Any:
+    """What an alias made with ``type`` stands for, which Python evaluates when it is asked for."""
+    try:
+        return alias.__value__
+    except Exception:
+        return _Unresolved
+
+
+@dataclass
+class _Takes:
+    """What an annotation says that a parameter takes."""
+
+    #: What a value can be, apart from a listed one or a mapping. ``object`` is
+    #: for what is no class.
+    types: set[Any] = field(default_factory=set)
+    #: Those that a word is turned into. One that an alias has next to ``str`` is
+    #: not: the methods that take a ``When`` or several ids read the text themselves.
+    reads: set[Any] = field(default_factory=set)
+    choices: dict[str, Any] = field(default_factory=dict)
+    several: bool = False
+    mapping: bool = False
+
+
+def _takes(annotation: Any, module: object, within: Collection[Any] = ()) -> _Takes:
+    """Read an annotation, given as a type or as text from ``module``.
+
+    :param within: The names being read already. A type alias can name itself.
     """
-    annotation = parameter.annotation
-    if isinstance(annotation, str):
-        # The bars inside brackets are between the types that something holds.
-        parts = re.split(r"\|(?![^\[]*\])", annotation)
-        names = [part.partition("[")[0].strip() for part in parts]
-        found = [
-            _SINGLE.get(name)
-            or getattr(module, name, None)
-            or {**_SEVERAL, **_OBJECTS, "Literal": Literal}.get(name.rpartition(".")[-1])
-            for name in names
-        ]
-    else:
-        found = [annotation]
-    members: list[object] = []
-    for kind in found:
-        members += get_args(kind) if get_origin(kind) in (Union, types.UnionType) else [kind]
-    return [get_origin(member) or member for member in members]
-
-
-def _takes_one(parameter: inspect.Parameter, module: object) -> bool:
-    """Whether a parameter takes a single value, so that giving it twice is a mistake.
-
-    A parameter not known to take a single value may take several.
-    """
-    one = (*_SINGLE.values(), *_OBJECTS.values(), Literal)
-    return all(kind in one for kind in _kinds(parameter, module))
-
-
-def _takes_object(parameter: inspect.Parameter, module: object) -> bool:
-    """Whether a parameter takes a mapping, which is a JSON object on the command line."""
-    return any(kind in _OBJECTS.values() for kind in _kinds(parameter, module))
-
-
-def _choices(parameter: inspect.Parameter, module: object) -> tuple[dict[str, Any], bool]:
-    """The values that a parameter's type lists, by how each is written.
-
-    They are in a ``Literal``, which can be behind a type alias or be what
-    the parameter takes several of. The second result says whether they are
-    all it takes, apart from ``None``.
-    """
-    kind = parameter.annotation
-    if isinstance(kind, str):
-        try:
-            kind = eval(kind, {"Literal": Literal, **vars(module)})  # noqa: S307 - the module's own code
-        except Exception:
-            # A name that is only imported for a type checker, for one.
-            return {}, False
-    choices: dict[str, Any] = {}
-    others = False
-    waiting = [kind]
+    takes, named = _Takes(), {*within}
+    waiting = [(annotation, False)]
     while waiting:
-        kind = waiting.pop(0)
-        origin = get_origin(kind)
-        if origin is Literal:
-            choices.update((str(value), value) for value in get_args(kind))
-        elif origin in (Union, types.UnionType, *_SEVERAL.values()):
-            waiting += get_args(kind)
-        elif kind not in (None, type(None), ...):
-            others = True
-    return choices, bool(choices) and not others
+        kind, as_text = waiting.pop(0)
+        if isinstance(kind, ForwardRef):
+            kind = kind.__forward_arg__
+        origin, args = get_origin(kind), get_args(kind)
+        is_alias = origin is Annotated and any(note is _ALIAS for note in args[1:])
+        if isinstance(kind, (str, _TypeAlias)):
+            if kind in named:
+                continue
+            named.add(kind)
+            if isinstance(kind, str):
+                waiting += [(part, as_text) for part in _evaluated(kind, module)]
+                continue
+            is_alias, origin, args = True, Annotated, (_value(kind),)
+        if origin is Annotated:
+            as_text = as_text or (is_alias and str in _takes(args[0], module, named).types)
+            waiting.append((args[0], as_text))
+        elif origin is Literal:
+            takes.choices.update((str(value), value) for value in args)
+        elif origin in (Union, types.UnionType):
+            waiting += [(part, as_text) for part in args]
+        elif (origin or kind) in _SEVERAL.values():
+            takes.several = True
+            waiting += [(part, as_text) for part in args]
+        elif (origin or kind) in _OBJECTS.values():
+            takes.mapping = True
+        elif kind is not ...:
+            one = type(None) if kind is None else origin or kind
+            one = one if isinstance(one, type) else object
+            takes.types.add(one)
+            if not as_text:
+                takes.reads.add(one)
+            waiting += [(part, as_text) for part in args]
+    if str in takes.types and {date, datetime} & takes.types:
+        # 20260101 is a date, and as a number a time in 1970.
+        takes.reads -= {int, float}
+    return takes
 
 
-def _has_option(parameter: inspect.Parameter) -> bool:
-    """Whether a parameter can be given by its name, and so as an option."""
-    return parameter.kind in (parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY)
+@dataclass(frozen=True, eq=False)
+class _Parameter:
+    """A parameter of a step, or a setting of a platform, as the command line has it.
 
-
-def _called(parameter: inspect.Parameter) -> str:
-    """What messages call a parameter: its option, or its place in the usage line."""
-    name = parameter.name
-    return f"--{_command(name)}" if _has_option(parameter) else name.upper()
-
-
-def _positional(method: Callable[..., Any]) -> list[inspect.Parameter]:
-    """The parameters that take the words of a step which are not options."""
-    return [
-        p
-        for p in _signature_of(method).parameters.values()
-        if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
-    ]
-
-
-def _takes_rest(method: Callable[..., Any]) -> str | None:
-    """The name of the last positional parameter, if it takes every word up to the next step.
-
-    That is ``*args``, or a parameter annotated to take any number of
-    values, as ``str | Iterable[str]`` is.
+    Reading the line, help, errors and completion all go by this.
     """
-    positional = _positional(method)
-    if not positional:
-        return None
-    last = positional[-1]
-    several = any(kind in _SEVERAL.values() for kind in _kinds(last, _module(method)))
-    return last.name if several or last.kind == last.VAR_POSITIONAL else None
 
+    name: str
+    default: Any
+    kind: Any
+    #: What a value can be: see :class:`_Takes`.
+    types: frozenset[Any]
+    reads: frozenset[Any]
+    #: The values that its type lists, by how each is written. They are in a
+    #: ``Literal``, which can be behind an alias or be what it takes several of.
+    choices: Mapping[str, Any]
+    #: Whether those are all it takes, apart from ``None``.
+    fixed: bool
+    #: Whether it takes a mapping, which is a JSON object on the command line.
+    takes_object: bool
+    #: Whether its type is for any number of values.
+    several: bool
+    #: Whether it takes a single value, so that giving it twice is a mistake. One
+    #: not known to may take several.
+    takes_one: bool
+    #: Whether it takes nothing but true or false (or ``None``).
+    only_bool: bool
 
-def _convert(
-    text: str, parameter: inspect.Parameter | None, module: object = None, *, extra: bool = False
-) -> Any:
-    """Turn a command-line word into the type a parameter expects.
+    @classmethod
+    def of(cls, parameter: inspect.Parameter, module: object = None) -> _Parameter:
+        """The record of a parameter. ``module`` is where its method was written."""
+        takes = _takes(parameter.annotation, module)
+        kinds, others = takes.types, takes.types - {type(None)}
+        choices = {} if _Unresolved in kinds else takes.choices
+        plain = not (takes.several or takes.mapping or takes.choices)
+        unannotated = parameter.annotation is parameter.empty
+        return cls(
+            name=parameter.name,
+            default=parameter.default,
+            kind=parameter.kind,
+            types=frozenset(kinds),
+            reads=frozenset(takes.reads),
+            choices=choices,
+            fixed=bool(choices) and not others and not takes.mapping,
+            takes_object=takes.mapping,
+            several=takes.several,
+            takes_one=not takes.several and kinds <= {*_SINGLE.values()},
+            only_bool=(plain and others == {bool})
+            or (unannotated and isinstance(parameter.default, bool)),
+        )
 
-    :param module: Where the method with the parameter was written.
-    :param extra: Whether ``-P`` can give the parameter a value that is not
-        one of its choices.
-    """
-    choices, fixed = _choices(parameter, module) if parameter is not None else ({}, False)
-    if text in choices:
-        return choices[text]
-    if parameter is not None and fixed:
-        same = next((choice for choice in choices if choice.lower() == text.lower()), None)
-        if same is None and text.lower() == "none" and type(None) in _kinds(parameter, module):
-            return None
-        hint = ""
-        if same is not None:
-            hint = f"; did you mean {same}?"
-        elif extra and _has_option(parameter):
-            hint = f"; -P {shlex.quote(f'{parameter.name}={text}')} sends it as it is"
-        raise UsageError(f"{_called(parameter)} is one of {', '.join(choices)}, not {text!r}{hint}")
-    annotation = str(parameter.annotation) if parameter is not None else ""
-    default = parameter.default if parameter is not None else None
-    if "None" in annotation and (
-        text == "None" or (text.lower() == "none" and "str" not in annotation)
-    ):
-        return None
-    if parameter is not None and _takes_object(parameter, module):
-        try:
-            value = json.loads(text)
-        except ValueError:
-            value = None
-        if isinstance(value, dict):
-            return value
-        if str not in _kinds(parameter, module):
+    @property
+    def option(self) -> str:
+        """The option that gives it, if it has one."""
+        return f"--{_command(self.name)}"
+
+    @property
+    def has_option(self) -> bool:
+        """Whether it can be given by its name, and so as an option."""
+        return self.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+
+    @property
+    def has_place(self) -> bool:
+        """Whether it takes a word of the step that is not an option, or every one that is left."""
+        return self.kind not in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.VAR_KEYWORD)
+
+    @property
+    def called(self) -> str:
+        """What messages call it: its option, or its place in the usage line."""
+        return self.option if self.has_option else self.name.upper()
+
+    @property
+    def required(self) -> bool:
+        return self.default is inspect.Parameter.empty and self.kind not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        )
+
+    @property
+    def is_flag(self) -> bool:
+        """Whether its option stands for true by itself, and has a ``--no-`` form."""
+        return isinstance(self.default, bool) or self.only_bool
+
+    @property
+    def takes_rest(self) -> bool:
+        """Whether, as the last with a place, it takes every word up to the next step."""
+        return self.several or self.kind == inspect.Parameter.VAR_POSITIONAL
+
+    def convert(self, text: str, *, extra: bool = False) -> Any:
+        """Turn a command-line word into a type that it takes.
+
+        :param extra: Whether ``-P`` can give it a value that is not one of its choices.
+        """
+        if text in self.choices:
+            return self.choices[text]
+        lower = text.lower()
+        if self.fixed:
+            same = next((choice for choice in self.choices if choice.lower() == lower), None)
+            if same is None and lower == "none" and type(None) in self.types:
+                return None
+            hint = ""
+            if same is not None:
+                hint = f"; did you mean {same}?"
+            elif extra and self.has_option:
+                hint = f"; -P {shlex.quote(f'{self.name}={text}')} sends it as it is"
             raise UsageError(
-                f"{_called(parameter)} needs a JSON object, such as "
-                f'\'{{"name": "value"}}\', not {text!r}'
+                f"{self.called} is one of {', '.join(self.choices)}, not {text!r}{hint}"
             )
-        return text
-    if (isinstance(default, bool) or "bool" in annotation) and text.lower() in _TRUE + _FALSE:
-        return text.lower() in _TRUE
-    if parameter is not None and _only_bool(parameter):
-        raise UsageError(f"{_called(parameter)} is true or false, not {text!r}")
-    whole = bool(re.search(r"\bint\b", annotation)) or (
-        isinstance(default, int) and not isinstance(default, bool)
-    )
-    fraction = bool(re.search(r"\bfloat\b", annotation)) or isinstance(default, float)
-    if whole or fraction:
-        try:
-            whole_number = int(text)
-        except ValueError:
-            pass
-        else:
-            if parameter is not None and parameter.name == "limit" and whole_number < 0:
-                option = _called(parameter)
-                if parameter.default is None:
-                    raise _negative(option, text)
-                without = f"{option} none gets every item" if "None" in annotation else ""
-                raise _negative(option, text, without)
-            return whole_number
-        if fraction:
+        if type(None) in self.reads and (
+            text == "None" or (lower == "none" and str not in self.reads)
+        ):
+            return None
+        if self.takes_object:
             try:
-                number = float(text)
+                value = json.loads(text)
             except ValueError:
-                pass
-            else:
+                value = None
+            if isinstance(value, dict):
+                return value
+            if str not in self.types:
+                raise UsageError(
+                    f"{self.called} needs a JSON object, such as "
+                    f'\'{{"name": "value"}}\', not {text!r}'
+                )
+            return text
+        if (isinstance(self.default, bool) or bool in self.reads) and lower in _TRUE + _FALSE:
+            return lower in _TRUE
+        if self.only_bool:
+            raise UsageError(f"{self.called} is true or false, not {text!r}")
+        return self._number(text)
+
+    def _number(self, text: str) -> Any:
+        """A word as a number, if the parameter takes one."""
+        whole = int in self.reads or (
+            isinstance(self.default, int) and not isinstance(self.default, bool)
+        )
+        fraction = float in self.reads or isinstance(self.default, float)
+        if not (whole or fraction):
+            return text
+        with contextlib.suppress(ValueError):
+            number = int(text)
+            if self.name == "limit" and number < 0:
+                if self.default is None:
+                    raise _negative(self.called, text)
+                none = type(None) in self.reads
+                without = f"{self.called} none gets every item" if none else ""
+                raise _negative(self.called, text, without)
+            return number
+        if fraction:
+            with contextlib.suppress(ValueError):
+                number = float(text)
                 if math.isfinite(number):
                     return number
-        if parameter is not None and not re.search(r"\b(str|Any)\b", annotation):
+        if self.types <= {int, float, bool, type(None), _Unresolved, inspect.Parameter.empty}:
             kind = "a number" if fraction else "a whole number"
-            raise UsageError(f"{_called(parameter)} needs {kind}, not {text!r}")
-    return text
+            raise UsageError(f"{self.called} needs {kind}, not {text!r}")
+        return text
+
+
+def _parameters(function: Callable[..., Any]) -> list[_Parameter]:
+    """The parameters of a method, as the command line has them."""
+    module = _module(function)
+    return [_Parameter.of(p, module) for p in _signature_of(function).parameters.values()]
+
+
+def _by_option(parameters: Iterable[_Parameter]) -> dict[str, _Parameter]:
+    """The parameters that have an option, by its name without the dashes."""
+    return {_command(p.name): p for p in parameters if p.has_option}
 
 
 def _pair(word: str) -> tuple[str, str]:
@@ -826,16 +959,14 @@ def _call_step(
     called: a blank object of the query class it returns stands in for its
     result, which is all that help needs.
     """
-    signature = _signature_of(method)
-    parameters = list(signature.parameters.values())
-    positional = _positional(method)
+    parameters = {p.name: p for p in _parameters(method)}
+    positional = [p for p in parameters.values() if p.has_place]
     variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
-    takes_rest = _takes_rest(method) is not None
-    by_option = {_command(p.name): p for p in parameters if _has_option(p)}
-    takes_extra = any(p.kind == p.VAR_KEYWORD for p in parameters)
-    known = {"-P", "--param", *_option_names(by_option)}
+    takes_rest = bool(positional) and positional[-1].takes_rest
+    by_option = _by_option(parameters.values())
+    takes_extra = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    known = {"-P", "--param", *_option_names(parameters.values())}
     following = _next_steps(method)
-    module = _module(method)
     args: list[Any] = []
     kwargs: dict[str, Any] = {}
     # The words behind args. Each positional parameter got its first value from one.
@@ -851,18 +982,17 @@ def _call_step(
             key, value = _pair(words.value(word))
             if not takes_extra:
                 raise UsageError(f"{name} takes no extra parameters")
-            own = signature.parameters.get(key)
-            if own is not None and _has_option(own):
-                choices, fixed = _choices(own, module)
-                if value in choices or not fixed:
+            own = parameters.get(key)
+            if own is not None and own.has_option:
+                if value in own.choices or not own.fixed:
                     shown = "VALUE" if BY_NAME.named(key) else shlex.quote(_shown(value))
                     raise UsageError(
-                        f"{name} has an option for {key}: use --{_command(key)} {shown} "
+                        f"{name} has an option for {key}: use {own.option} {shown} "
                         f"instead of {word}"
                     )
                 # A value that the API may have learnt since, in place of the usual one.
-                if key in kwargs and _takes_one(own, module):
-                    raise UsageError(f"--{_command(key)} takes one value")
+                if key in kwargs and own.takes_one:
+                    raise UsageError(f"{own.option} takes one value")
                 if own in positional[: len(given)]:
                     earlier, label = given[positional.index(own)], key.upper()
                     raise UsageError(
@@ -883,7 +1013,7 @@ def _call_step(
             parameter = (
                 by_option.get(option[3:] if negated else option) if word.startswith("--") else None
             )
-            if parameter is None or (negated and not _is_flag(parameter)):
+            if parameter is None or (negated and not parameter.is_flag):
                 if words.take_global(known):
                     continue
                 if parameter is not None:
@@ -901,34 +1031,32 @@ def _call_step(
                     hint += "; put -- before a value that starts with -"
                 raise UsageError(f"{name} has no option {given_as}{hint}")
             words.take()
-            if parameter.name in kwargs and _takes_one(parameter, module):
-                raise UsageError(f"--{_command(parameter.name)} takes one value")
+            if parameter.name in kwargs and parameter.takes_one:
+                raise UsageError(f"{parameter.option} takes one value")
             if parameter in positional[: len(given)]:
                 word = given[positional.index(parameter)]
-                raise _given_twice(name, method, parameter, word, after=False)
+                raise _given_twice(name, positional, parameter, word, after=False)
             if negated:
                 if separator:
                     raise UsageError(f"--{option} takes no value")
                 _collect(kwargs, parameter.name, False)
             elif separator:
-                value = _convert(inline, parameter, module, extra=takes_extra)
+                value = parameter.convert(inline, extra=takes_extra)
                 _collect(kwargs, parameter.name, value)
-            elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
+            elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
                 _collect(kwargs, parameter.name, True)
             else:
                 if words.peek() in ("-h", "--help"):
                     raise _Help(method, name)
-                value = _convert(words.value(word, known), parameter, module, extra=takes_extra)
+                value = parameter.convert(words.value(word, known), extra=takes_extra)
                 _collect(kwargs, parameter.name, value)
             continue
         filled = len(args)
         required_left = any(
-            p.default is inspect.Parameter.empty and p.kind != p.VAR_POSITIONAL
-            for p in positional[filled:]
-            if p.name not in kwargs or not _has_option(p)
+            p.required for p in positional[filled:] if p.name not in kwargs or not p.has_option
         )
         if not forced and _command(word) in following and not required_left:
-            if not (dry or args or kwargs) and _takes_search_words(positional, module):
+            if not (dry or args or kwargs) and _takes_search_words(positional):
                 raise UsageError(
                     f"{name}: {word!r} is a step, and could also be the words to search for; "
                     f'write "{name} -- {word}" to search for it, or "{name} --query \'\' {word}" '
@@ -940,43 +1068,40 @@ def _call_step(
             choices += _did_you_mean(word, following)
             raise UsageError(f"{name} has no place for {_shown(word)!r}{choices}")
         parameter = positional[min(filled, len(positional) - 1)]
-        if parameter.name in kwargs and _has_option(parameter):
-            raise _given_twice(name, method, parameter, word, after=True)
-        value = _convert(words.take(), parameter, module, extra=takes_extra)
+        if parameter.name in kwargs and parameter.has_option:
+            raise _given_twice(name, positional, parameter, word, after=True)
+        value = parameter.convert(words.take(), extra=takes_extra)
         given.append(word)
         if filled < len(positional) or variadic:
             args.append(value)
         else:
             args[-1] = [*args[-1], value] if isinstance(args[-1], list) else [args[-1], value]
     for parameter in positional[len(args) :]:
-        if parameter.kind != parameter.POSITIONAL_ONLY:
+        if parameter.kind != inspect.Parameter.POSITIONAL_ONLY:
             continue
         if parameter.name in kwargs:
             label = parameter.name.upper()
             raise UsageError(f"{name}: {label} is given as a word, so -P cannot give it")
     missing = [
-        p.name.upper() if p in positional else _called(p)
-        for p in parameters
-        if p.default is p.empty
-        and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
-        and p not in positional[: len(args)]
-        and p.name not in kwargs
+        p.name.upper() if p in positional else p.called
+        for p in parameters.values()
+        if p.required and p not in positional[: len(args)] and p.name not in kwargs
     ]
     if missing:
         raise UsageError(f"{name} needs a value for {' and '.join(missing)}")
     try:
-        signature.bind(*args, **kwargs)
+        _signature_of(method).bind(*args, **kwargs)
     except TypeError as exc:
         raise UsageError(f"{name}: {exc}") from exc
     if dry:
         return object.__new__(_query_class(method) or Query)
-    with _warnings_worded(name, signature, stderr or sys.stderr):
+    with _warnings_worded(name, parameters, stderr or sys.stderr):
         return method(*args, **kwargs)
 
 
 @contextlib.contextmanager
 def _warnings_worded(
-    step: str, signature: inspect.Signature, stderr: IO[str]
+    step: str, parameters: Mapping[str, _Parameter], stderr: IO[str]
 ) -> Generator[None, None, None]:
     """Turn the warnings about a step's parameters into lines in the words of the command line.
 
@@ -991,7 +1116,7 @@ def _warnings_worded(
         said: set[str] = set()
         for one in caught:
             if isinstance(one.message, KeywordWarning):
-                said.add(_parameter_warning(step, signature, one.message))
+                said.add(_parameter_warning(step, parameters, one.message))
             else:
                 warnings.showwarning(
                     one.message, one.category, one.filename, one.lineno, one.file, one.line
@@ -1000,7 +1125,9 @@ def _warnings_worded(
             stderr.write(f"socialreaper: {line}\n")
 
 
-def _parameter_warning(step: str, signature: inspect.Signature, warning: KeywordWarning) -> str:
+def _parameter_warning(
+    step: str, parameters: Mapping[str, _Parameter], warning: KeywordWarning
+) -> str:
     """What to say of a ``-P`` that was probably meant as something else."""
     key, meant = warning.key, warning.meant
     if meant is None and key == "limit":
@@ -1010,33 +1137,31 @@ def _parameter_warning(step: str, signature: inspect.Signature, warning: Keyword
         )
     if meant is None:
         return f"{step} has no option for {key}, so it goes to the API as a parameter"
-    parameter = signature.parameters.get(meant)
+    parameter = parameters.get(meant)
     if parameter is None:
         instead = f"-P {meant}=VALUE"
-    elif _has_option(parameter):
-        instead = _called(parameter)
+    elif parameter.has_option:
+        instead = parameter.option
     else:
-        instead = f"{step} {_called(parameter)}"
+        instead = f"{step} {parameter.called}"
     return f"{step} sends {key} to the API as it is; did you mean {instead}?"
 
 
-def _takes_search_words(positional: Sequence[inspect.Parameter], module: object) -> bool:
+def _takes_search_words(positional: Sequence[_Parameter]) -> bool:
     """Whether a step's first word is free text to search for, which could be any word."""
-    return (
-        bool(positional) and positional[0].name == "query" and str in _kinds(positional[0], module)
-    )
+    return bool(positional) and positional[0].name == "query" and str in positional[0].types
 
 
 def _given_twice(
-    step: str, method: Callable[..., Any], parameter: inspect.Parameter, word: str, *, after: bool
+    step: str, positional: Sequence[_Parameter], parameter: _Parameter, word: str, *, after: bool
 ) -> UsageError:
     """The error for an argument given both as a word and as an option.
 
     :param after: Whether the word came after the option.
     """
-    label, option = parameter.name.upper(), f"--{_command(parameter.name)}"
+    label, option = parameter.name.upper(), parameter.option
     word = _shown(word)
-    several = parameter.name == _takes_rest(method)
+    several = parameter is positional[-1] and parameter.takes_rest
     if after:
         verb = "add to" if several else "be"
         text = f"{word!r} would {verb} the {label} that {option} already gives"
@@ -1047,10 +1172,11 @@ def _given_twice(
     return UsageError(f"{step}: {text}")
 
 
-def _option_names(parameters: Mapping[str, inspect.Parameter]) -> set[str]:
-    """How these options are written on the command line, ``--no-`` forms included."""
-    return {f"--{name}" for name in parameters} | {
-        f"--no-{name}" for name, parameter in parameters.items() if _is_flag(parameter)
+def _option_names(parameters: Iterable[_Parameter]) -> set[str]:
+    """The options of these parameters as they are on the command line, ``--no-`` forms included."""
+    options = _by_option(parameters)
+    return {f"--{name}" for name in options} | {
+        f"--no-{name}" for name, parameter in options.items() if parameter.is_flag
     }
 
 
@@ -1079,9 +1205,8 @@ def _did_you_mean(word: str, names: Collection[str]) -> str:
 def _steps_after(cls: type) -> Iterator[tuple[str, set[str]]]:
     """The steps of a client or query class, each with its options."""
     for name in _step_names(cls):
-        parameters = _signature_of(getattr(cls, name)).parameters.values()
-        options = {_command(p.name): p for p in parameters if _has_option(p)}
-        yield _command(name), _option_names(options)
+        _self, *parameters = _parameters(getattr(cls, name))
+        yield _command(name), _option_names(parameters)
 
 
 def _steps_ahead(cls: type | None, words: Iterable[str]) -> Iterator[tuple[str, set[str]]]:
@@ -1122,7 +1247,7 @@ def _option_hint(
                     name, f"an option of steps such as {step}, and goes after them"
                 )
     if cls is not None:
-        settings = _option_names({_command(p.name): p for p in _settings_of(cls)})
+        settings = _option_names(_settings_of(cls))
         elsewhere.update(dict.fromkeys(settings, f"a setting, and goes right after {cls.name}"))
     known = {names[-1] for names, _, _ in OPTIONS} | set(here)
     if option in elsewhere and option not in known:
@@ -1174,15 +1299,15 @@ def _table(
     return lines
 
 
-def _described(parameter: inspect.Parameter, docs: Mapping[str, str], module: object) -> str:
+def _described(parameter: _Parameter, docs: Mapping[str, str]) -> str:
     """What the docstring says about a parameter, with its choices if it does not name them all."""
     text = docs.get(parameter.name, "")
-    choices, fixed = _choices(parameter, module)
-    if not fixed or all(
-        re.search(rf"(?<![\w+-]){re.escape(choice)}(?![\w+-])", text) for choice in choices
+    if not parameter.fixed or all(
+        re.search(rf"(?<![\w+-]){re.escape(choice)}(?![\w+-])", text)
+        for choice in parameter.choices
     ):
         return text
-    return f"{text} One of {', '.join(choices)}.".strip()
+    return f"{text} One of {', '.join(parameter.choices)}.".strip()
 
 
 def _where_options_are(width: int) -> list[str]:
@@ -1246,13 +1371,13 @@ def _platform_help(cls: type[Client], width: int = WIDTH) -> list[str]:
         lines += _table(variables)
     settings = _settings_of(cls)
     if settings:
-        docs, module = _param_docs(cls), _module(cls.__init__)
+        docs = _param_docs(cls)
         lines += ["", "settings (after the platform name; they override the environment):"]
         lines += _table(
             [
                 (
-                    f"--{_command(p.name)}" + ("" if _is_flag(p) else f" {p.name.upper()}"),
-                    _described(p, docs, module),
+                    p.option + ("" if p.is_flag else f" {p.name.upper()}"),
+                    _described(p, docs),
                 )
                 for p in settings
             ],
@@ -1353,45 +1478,45 @@ def _refuse_unused(command: str, settings: _Settings) -> None:
         raise UsageError("fetch writes one response as JSON, so it cannot write CSV")
 
 
-def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
+def _settings_of(cls: type[Client]) -> list[_Parameter]:
     """The constructor's own parameters, which can be set after the platform name."""
-    parameters = list(_signature_of(cls.__init__).parameters.values())[1:]
-    return [p for p in parameters if p.kind not in (p.VAR_KEYWORD, p.VAR_POSITIONAL)]
+    hidden = (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
+    return [p for p in _parameters(cls.__init__)[1:] if p.kind not in hidden]
 
 
 def _method_help(name: str, method: Callable[..., Any], width: int = WIDTH) -> list[str]:
-    docs, module = _param_docs(method), _module(method)
+    docs, parameters = _param_docs(method), _parameters(method)
+    positional = [p for p in parameters if p.has_place]
+    rest = positional[-1] if positional and positional[-1].takes_rest else None
     usage = [name]
     arguments: list[tuple[str, str]] = []
     options: list[tuple[str, str]] = []
     flags: list[str] = []
-    rest = _takes_rest(method)
-    for parameter in _signature_of(method).parameters.values():
+    for parameter in parameters:
         label = parameter.name.upper()
-        words = f"{label} ..." if parameter.name == rest else label
-        described = _described(parameter, docs, module)
-        if _takes_object(parameter, module):
+        words = f"{label} ..." if parameter is rest else label
+        described = _described(parameter, docs)
+        if parameter.takes_object:
             described = f"{described} A JSON object.".strip()
-        if parameter.kind == parameter.VAR_KEYWORD:
+        if parameter.kind == inspect.Parameter.VAR_KEYWORD:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))
             continue
         option, default = _command(parameter.name), parameter.default
         flag = f"--{option} {label}"
-        if _is_flag(parameter):
+        if parameter.is_flag:
             flag = f"--{option}, --no-{option}" if default is None else f"--{option}"
-        required = default is parameter.empty and parameter.kind != parameter.VAR_POSITIONAL
-        if required and parameter.kind == parameter.KEYWORD_ONLY:
+        if parameter.required and not parameter.has_place:
             described = f"{described} Required.".strip()
         elif default is True:
             described = f"{described} On by default; --no-{option} turns it off.".strip()
-        elif default is not False and default not in (parameter.empty, None, ()):
+        elif default is not False and default not in (inspect.Parameter.empty, None, ()):
             described = f"{described} Default: {default}.".strip()
-        if parameter.kind == parameter.KEYWORD_ONLY:
+        if not parameter.has_place:
             options.append((flag, described))
             continue
-        usage.append(words if required else f"[{words}]")
+        usage.append(words if parameter.required else f"[{words}]")
         arguments.append((words, described))
-        if _has_option(parameter):
+        if parameter.has_option:
             flags.append(flag)
     text = inspect.getdoc(method) or ""
     fields = re.search(r"^\s*:(param|raises|returns?|rtype|type)\b", text, re.MULTILINE)
@@ -1402,16 +1527,15 @@ def _method_help(name: str, method: Callable[..., Any], width: int = WIDTH) -> l
         lines += ["", *about]
     if arguments:
         named = f" (or as options, such as {flags[0]})" if flags else ""
-        if flags and any(p.kind == p.POSITIONAL_ONLY for p in _positional(method)):
+        if flags and any(p.kind == inspect.Parameter.POSITIONAL_ONLY for p in positional):
             named = f" (also as {', '.join(flags)})"
         lines += ["", *_wrapped(f"arguments{named}:", width), *_table(arguments, width=width)]
-    cls, positional = _query_class(method), _positional(method)
+    cls = _query_class(method)
     following = _summaries(cls) if cls is not None else []
-    kinds = [_kinds(p, module) for p in positional if p.annotation is not p.empty]
     # An id that can be an int is a number, also where it is given as text.
-    if len(kinds) < len(positional) or any(str in kind and int not in kind for kind in kinds):
+    if any({str, inspect.Parameter.empty} & p.types and int not in p.types for p in positional):
         # A required word is never taken for a step.
-        more = rest or any(p.default is not p.empty for p in positional)
+        more = rest or not all(p.required for p in positional)
         step = " or names a step" if following and more else ""
         dashes = f"Put -- before a word that starts with -{step}: {name} -- WORD"
         lines += ["", *_wrapped(dashes, width)]
@@ -1693,9 +1817,8 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
 
 def _read_settings(cls: type[Client], words: _Words) -> dict[str, Any]:
     """Read the settings after the platform name, as arguments for the client class."""
-    settings = {_command(p.name): p for p in _settings_of(cls)}
-    known = _option_names(settings)
-    module = _module(cls.__init__)
+    settings = _by_option(_settings_of(cls))
+    known = _option_names(settings.values())
     arguments: dict[str, Any] = {}
     while words:
         word = words.peek() or ""
@@ -1708,7 +1831,7 @@ def _read_settings(cls: type[Client], words: _Words) -> dict[str, Any]:
         parameter = (
             settings.get(option[3:] if negated else option) if word.startswith("--") else None
         )
-        if parameter is None or (negated and not _is_flag(parameter)):
+        if parameter is None or (negated and not parameter.is_flag):
             if words.take_global(known):
                 continue
             given = word.partition("=")[0]
@@ -1720,13 +1843,13 @@ def _read_settings(cls: type[Client], words: _Words) -> dict[str, Any]:
                 raise UsageError(f"--{option} takes no value")
             arguments[parameter.name] = False
         elif separator:
-            arguments[parameter.name] = _convert(inline, parameter, module)
-        elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
+            arguments[parameter.name] = parameter.convert(inline)
+        elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
             arguments[parameter.name] = True
         else:
             if words.peek() in ("-h", "--help"):
                 raise _Help(cls)
-            arguments[parameter.name] = _convert(words.value(word, known), parameter, module)
+            arguments[parameter.name] = parameter.convert(words.value(word, known))
     if not words:
         raise _Help(cls)
     return arguments

@@ -687,6 +687,13 @@ since it could be either. An argument whose type is a `Literal`, such as
 `sort: Literal["new", "top"] = "new"`, takes only those values on the command
 line, and its help lists the ones that the docstring does not name.
 
+An argument that takes only `bool` is an option without a value, `--loud` and
+`--no-loud`, also when it has no default. One that can be `None` takes the word
+`none` for it, or only `None` if it takes text too. It makes no difference
+whether you write `int | None` or `Optional[int]`, use a type alias or
+`Annotated`, or import `annotations` from `__future__`. A type that only a type
+checker imports is unknown to the command, which then passes on the text.
+
 Help prints the first paragraph of the class docstring, and as an example the
 first indented line in it that starts with `socialreaper`:
 

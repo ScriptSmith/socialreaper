@@ -621,6 +621,12 @@ is final. The old names are gone without aliases.
 - The command finds a platform whose `name` has capitals, such as `DevTo`, in any
   case. It used to say that there was no such platform. Loading two platforms
   whose names differ only in case is an error.
+- The command reads the types of a platform's arguments as Python does, where it
+  went by their text. In a module without `from __future__ import annotations`,
+  `loud: bool` without a default was no yes-or-no option, and `n: Optional[int]`
+  refused `--n none`. `Union`, `Annotated` and type aliases such as
+  `Size = int | None` work too. `20260101` for an argument of type `When` is a
+  date there as well, and no longer a time in 1970.
 - The command says which methods of a platform of your own are not offered as
   steps because they have no return annotation: with `--help`, and when a line
   names one.

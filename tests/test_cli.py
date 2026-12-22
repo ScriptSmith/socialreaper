@@ -16,11 +16,12 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import warnings
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Unpack
+from typing import Annotated, Any, ClassVar, Literal, Optional, Union, Unpack
 
 import pytest
 
@@ -37,6 +38,7 @@ from socialreaper import (
     SchemaError,
     cli,
     tools,
+    util,
 )
 from socialreaper.cli import main
 from socialreaper.query import Limited, Paged
@@ -855,17 +857,17 @@ def test_help_lists_the_choices_that_the_description_does_not_name():
 def test_choices_are_read_from_the_annotation(annotation, choices):
     kind = inspect.Parameter.KEYWORD_ONLY
     parameter = inspect.Parameter("by", kind, annotation=annotation)
-    values, fixed = cli._choices(parameter, sys.modules[__name__])
-    assert (list(values), fixed) == ([] if choices is None else ["new", "top"], bool(choices))
-    if values:
-        assert cli._convert("top", parameter, sys.modules[__name__]) == "top"
+    record = cli._Parameter.of(parameter, sys.modules[__name__])
+    expected = ([] if choices is None else ["new", "top"], bool(choices))
+    assert (list(record.choices), record.fixed) == expected
+    assert record.convert("top") == "top"
 
 
 def test_none_leaves_out_a_choice_that_is_optional():
     kind = inspect.Parameter.KEYWORD_ONLY
     parameter = inspect.Parameter("by", kind, annotation="MaybeRanking")
-    for text in ("none", "None"):
-        assert cli._convert(text, parameter, sys.modules[__name__]) is None
+    record = cli._Parameter.of(parameter, sys.modules[__name__])
+    assert [record.convert(text) for text in ("none", "None")] == [None, None]
 
 
 @pytest.mark.parametrize(
@@ -893,13 +895,84 @@ def test_none_leaves_out_a_choice_that_is_optional():
     ],
 )
 def test_annotations_say_whether_a_step_takes_several_values(annotation, several):
-    def step(*args: Any) -> None:
-        """Stands in for a method with the annotation."""
-
     kind = inspect.Parameter.POSITIONAL_OR_KEYWORD
     parameter = inspect.Parameter("ids", kind, annotation=annotation)
-    step.__signature__ = inspect.Signature([parameter])  # ty: ignore[unresolved-attribute]
-    assert cli._takes_rest(step) == ("ids" if several else None)
+    assert cli._Parameter.of(parameter, sys.modules[__name__]).takes_rest == several
+
+
+Flag = bool
+MaybeNumber = Union[int, None]  # noqa: UP007 - as others write it
+#: One that names itself.
+Json = str | list["Json"] | dict[str, "Json"]
+
+REFUSED = "refused"
+FLAG, MAYBE_FLAG = [REFUSED, True, REFUSED, REFUSED], [REFUSED, True, REFUSED, None]
+NUMBER, MAYBE_NUMBER = [5, REFUSED, REFUSED, REFUSED], [5, REFUSED, REFUSED, None]
+TEXT, MAYBE_TEXT = ["5", "true", "a", "None"], ["5", "true", "a", None]
+
+
+@pytest.mark.parametrize(
+    ("annotation", "read"),
+    [
+        ("bool", FLAG),
+        ("Flag", FLAG),
+        ("Annotated[bool, 'a note']", FLAG),
+        ("bool | None", MAYBE_FLAG),
+        ("Optional[bool]", MAYBE_FLAG),
+        ("Flag | None", MAYBE_FLAG),
+        ("int", NUMBER),
+        ("'int'", NUMBER),
+        ("Annotated[int, 3]", NUMBER),
+        ("int | None", MAYBE_NUMBER),
+        ("Optional[int]", MAYBE_NUMBER),
+        ("Union[int, None]", MAYBE_NUMBER),
+        ("Annotated[Optional[int], 3]", MAYBE_NUMBER),
+        ("MaybeNumber", MAYBE_NUMBER),
+        ("MaybeNumber | None", MAYBE_NUMBER),
+        ("str", TEXT),
+        ("Json", TEXT),
+        ("Optional[str]", MAYBE_TEXT),
+        ("Union[int, str]", [5, "true", "a", "None"]),
+        # What only a type checker knows does not get in the way of the rest.
+        ("Region", TEXT),
+        ("Region | None", MAYBE_TEXT),
+        ("Optional[Region]", MAYBE_TEXT),
+        ("'Region' | None", MAYBE_TEXT),
+        ("Annotated[int, Region(3)]", NUMBER),
+        ("not a type", TEXT),
+    ],
+)
+@pytest.mark.parametrize("as_type", [False, True])
+def test_words_are_read_by_the_type_of_the_annotation(annotation, read, as_type):
+    names = {**vars(sys.modules[__name__]), "Annotated": Annotated, "Optional": Optional}
+    if as_type:
+        try:
+            annotation = eval(annotation, names)  # noqa: S307 - one from the table above
+        except (NameError, SyntaxError, TypeError):
+            return
+    parameter = cli._Parameter.of(
+        inspect.Parameter("x", inspect.Parameter.KEYWORD_ONLY, annotation=annotation),
+        types.SimpleNamespace(**names),
+    )
+
+    def converted(text: str) -> Any:
+        try:
+            return parameter.convert(text)
+        except cli.UsageError:
+            return REFUSED
+
+    assert [converted(text) for text in ("5", "true", "a", "None")] == read
+    assert parameter.is_flag == (read in (FLAG, MAYBE_FLAG))
+
+
+@pytest.mark.parametrize("annotation", ["util.When", "When | int", "util.When | None", util.When])
+def test_a_date_stays_as_it_is_typed(annotation):
+    # As a number, 20260101 is a time in 1970.
+    kind = inspect.Parameter.KEYWORD_ONLY
+    parameter = inspect.Parameter("since", kind, annotation=annotation)
+    record = cli._Parameter.of(parameter, sys.modules[__name__])
+    for text in ("20260101", "1700000000", "2026-01-01"):
+        assert record.convert(text) == text
 
 
 def test_a_positional_that_looks_like_a_step_is_an_argument_when_one_is_required():
@@ -2263,17 +2336,17 @@ def test_a_step_option_that_needs_a_number():
 
 
 def test_an_option_that_takes_a_fraction_refuses_what_is_not_finite():
-    wait = inspect.Parameter("wait", inspect.Parameter.KEYWORD_ONLY, default=1.0)
-    assert cli._convert("1.5", wait) == 1.5
-    assert cli._convert("2", wait) == 2
+    kind = inspect.Parameter.KEYWORD_ONLY
+    wait = cli._Parameter.of(inspect.Parameter("wait", kind, default=1.0))
+    assert wait.convert("1.5") == 1.5
+    assert wait.convert("2") == 2
     for text in ("nan", "inf", "-inf", "soon"):
         with pytest.raises(cli.UsageError, match=f"--wait needs a number, not '{text}'"):
-            cli._convert(text, wait)
-    since = inspect.Parameter(
-        "since", inspect.Parameter.KEYWORD_ONLY, default=None, annotation="str | int | None"
-    )
-    assert cli._convert("12", since) == 12
-    assert cli._convert("1.5", since) == "1.5"
+            wait.convert(text)
+    annotation = "str | int | None"
+    since = cli._Parameter.of(inspect.Parameter("since", kind, default=None, annotation=annotation))
+    assert since.convert("12") == 12
+    assert since.convert("1.5") == "1.5"
 
 
 class Asking(CliToy):
@@ -2327,10 +2400,11 @@ def test_a_mapping_can_be_given_once():
 
 def test_an_argument_that_takes_a_mapping_or_text_keeps_other_text():
     kind = inspect.Parameter.KEYWORD_ONLY
-    session = inspect.Parameter("session", kind, annotation="Mapping[str, Any] | str | None")
-    assert cli._convert('{"a": 1}', session) == {"a": 1}
-    assert cli._convert("a.b.c", session) == "a.b.c"
-    assert cli._convert("[1]", session) == "[1]"
+    annotation = "Mapping[str, Any] | str | None"
+    session = cli._Parameter.of(inspect.Parameter("session", kind, annotation=annotation))
+    assert session.convert('{"a": 1}') == {"a": 1}
+    assert session.convert("a.b.c") == "a.b.c"
+    assert session.convert("[1]") == "[1]"
 
 
 def test_with_parent():

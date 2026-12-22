@@ -1372,6 +1372,78 @@ def test_the_command_reads_a_client_whose_types_only_a_type_checker_knows(half_k
     assert "--loud, --no-loud" in command("posts 1 tagged --help")[1]
 
 
+_TYPED = """
+from typing import Annotated, Optional, Union
+
+from socialreaper import Client, Item, Query
+from socialreaper.query import Fixed
+from socialreaper.util import When
+
+Switch = bool
+Size = Union[int, None]
+
+
+class Typed(Client):
+    name = "typed"
+    base_url = "https://typed.test"
+
+    def __init__(self, *, sandbox: Optional[bool] = None) -> None:
+        super().__init__()
+        self.sandbox = sandbox
+
+    def posts(
+        self,
+        *,
+        loud: bool,
+        quiet: Annotated[Switch, "a note"],
+        n: Optional[int] = 3,
+        size: Size = 3,
+        since: When = None,
+    ) -> Query[Item]:
+        given = {"loud": loud, "quiet": quiet, "n": n, "size": size, "since": since}
+        return Query(self, Fixed([{"sandbox": self.sandbox, **given}]))
+"""
+
+
+@pytest.mark.parametrize("start", ["from __future__ import annotations", ""])
+def test_the_command_reads_types_with_and_without_the_future_import(start, monkeypatch):
+    module = types.ModuleType("typed")
+    monkeypatch.setitem(sys.modules, "typed", module)
+    exec(compile(start + _TYPED, "typed.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+
+    def command(line: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        status = main(line.split(), platforms={"typed": module.Typed}, stdout=out, stderr=err)
+        return status, out.getvalue(), err.getvalue()
+
+    status, out, err = command(
+        "typed --sandbox posts --loud --no-quiet --n none --size None --since 20260101"
+    )
+    assert status == 0, err
+    assert json.loads(out) == {
+        "sandbox": True,
+        "loud": True,
+        "quiet": False,
+        "n": None,
+        "size": None,
+        "since": "20260101",
+    }
+    for line, message in (
+        ("posts --quiet", "posts needs a value for --loud"),
+        ("posts --quiet --loud=maybe", "--loud is true or false, not 'maybe'"),
+        ("posts --quiet --loud --n x", "--n needs a whole number, not 'x'"),
+        ("posts --quiet --loud --n 1 --n 2", "--n takes one value"),
+        ("--sandbox=maybe posts", "--sandbox is true or false, not 'maybe'"),
+    ):
+        status, _, err = command(f"typed {line}")
+        assert status == 2
+        assert message in err
+    assert re.search(r"^  --sandbox$", command("typed --help")[1], re.MULTILINE)
+    out = command("typed posts --help")[1]
+    assert re.search(r"^  --loud +Required.$", out, re.MULTILINE)
+    assert re.search(r"^  --n N +Default: 3.$", out, re.MULTILINE)
+
+
 def test_flow_and_state_are_public_and_work_at_run_time():
     import socialreaper.query as query
 

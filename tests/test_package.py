@@ -208,9 +208,10 @@ def test_steps_that_take_several_values_take_them_as_words():
                 record.__signature__ = signature.replace(parameters=parameters)  # ty: ignore[unresolved-attribute]
                 words = [str(number) for number in range(len(positional) + 2)]
                 for place, parameter in enumerate(positional):
-                    if cli._takes_object(parameter, module):
+                    argument = cli._Parameter.of(parameter, module)
+                    if argument.takes_object:
                         words[place] = "{}"
-                    words[place] = next(iter(cli._choices(parameter, module)[0]), words[place])
+                    words[place] = next(iter(argument.choices), words[place])
                 line, last = cli._Words(words), positional[-1]
                 kinds = eval(last.annotation, vars(module))  # noqa: S307 - the platform's own code
                 if any(get_origin(kind) is Iterable for kind in get_args(kinds)):
@@ -331,8 +332,10 @@ def test_fixed_choices_are_types_and_the_docstring_names_them(name):
                 if values:
                     assert parameter.default in (*values, None), where
                     # The command line has the same values, also those that look like something else.
-                    assert cli._choices(parameter, module) == ({v: v for v in values}, True), where
-                    assert [cli._convert(v, parameter, module) for v in values] == list(values)
+                    argument = cli._Parameter.of(parameter, module)
+                    assert argument.fixed, where
+                    assert argument.choices == {v: v for v in values}, where
+                    assert [argument.convert(v) for v in values] == list(values)
                     named = re.split(r"[^\w+-]+", docs.get(parameter.name, " ".join(values)))
                     assert set(values) <= set(named), where
 
