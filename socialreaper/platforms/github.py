@@ -59,6 +59,7 @@ from ..util import (
     rfc3339,
     segment,
     segments,
+    split_url,
 )
 
 __all__ = ["GitHub"]
@@ -651,7 +652,7 @@ class GitHub(Client):
         api_version: str | None = "2026-03-10",
         **options: Unpack[ClientOptions],
     ) -> None:
-        host = urlsplit(options.get("base_url") or self.base_url).netloc.lower()
+        host = split_url(options.get("base_url") or self.base_url, "base_url").netloc.lower()
         auth: Auth = _HostAuth(token, host) if token else NoAuth()
         super().__init__(auth, **options)
         self.api_version = api_version

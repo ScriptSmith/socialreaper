@@ -55,7 +55,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, When, compact, filled, handle, listify
+from ..util import Order, When, compact, filled, handle, listify, split_url
 from ._graph import graph_time, without_tokens
 
 __all__ = ["Threads"]
@@ -460,7 +460,7 @@ class Threads(Client):
     ) -> None:
         if not access_token:
             raise _CredentialsError("Threads needs an access_token")
-        host = urlsplit(options.get("base_url") or self.base_url).netloc.lower()
+        host = split_url(options.get("base_url") or self.base_url, "base_url").netloc.lower()
         self._token = _TokenAuth(access_token, _HOSTS | {host})
         super().__init__(self._token, **options)
         self.api_version = api_version.strip("/")

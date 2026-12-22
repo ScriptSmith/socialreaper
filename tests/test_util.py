@@ -43,6 +43,7 @@ from socialreaper.util import (
     rfc3339,
     segment,
     segments,
+    split_url,
     unique,
 )
 
@@ -431,6 +432,41 @@ def test_a_handle_can_have_its_at_sign(typed, name):
 def test_a_handle_without_a_name_is_refused(typed):
     with pytest.raises(ConfigurationError, match="is empty; check that the variable"):
         handle(typed)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        lambda typed, **kw: Bluesky(**kw).profile(typed),
+        lambda typed, **kw: Bluesky(**kw).posts([typed]),
+        lambda typed, **kw: Bluesky(service=typed, **kw),
+        lambda typed, **kw: Mastodon(typed, **kw),
+        lambda typed, **kw: Mastodon("m.test", **kw).account(typed),
+        lambda typed, **kw: Mastodon("m.test", **kw).status(typed),
+        lambda typed, **kw: Tumblr("t", **kw).blog(typed),
+        lambda typed, **kw: Tumblr("t", **kw).post(typed, 1),
+        lambda typed, **kw: YouTube("k", **kw).channel(typed),
+        lambda typed, **kw: YouTube("k", **kw).videos([typed]),
+        lambda typed, **kw: YouTube("k", **kw).playlist(typed),
+        lambda typed, **kw: GitHub(base_url=typed, **kw),
+        lambda typed, **kw: GitHub("t", base_url=typed, **kw),
+        lambda typed, **kw: Threads("t", base_url=typed, **kw),
+    ],
+)
+def test_a_malformed_url_is_a_configuration_error(start):
+    transport = MockTransport([])
+    with pytest.raises(ConfigurationError, match="is not a valid URL"):
+        start("https://[half/x", transport=transport)
+    assert transport.requests == []
+
+
+def test_the_message_about_a_malformed_url_has_no_password():
+    with pytest.raises(ConfigurationError) as caught:
+        split_url("https://ann:hunter2@[half/x?token=abc")
+    assert str(caught.value) == "'https://REDACTED@[half/x' is not a valid URL"
+    with pytest.raises(ConfigurationError, match=r"^base_url is not a valid URL$"):
+        split_url("https://[half", "base_url")
+    assert split_url("https://ann.test/x").netloc == "ann.test"
 
 
 def test_listify_chunks_unique_compact():

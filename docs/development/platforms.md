@@ -149,6 +149,9 @@ twitch.top_games(limit=5).streams(limit=20).users()
   for one that can be left out. An unset variable in a shell gives empty text,
   which many APIs take for a filter that was not given. `handle(name)` does the
   same for the name of an account and drops the `@` in front of it.
+- Take a URL that somebody typed apart with `split_url(url)`, which raises
+  `ConfigurationError` for a malformed one. `urlsplit` alone is for the URLs of
+  requests, which the client has checked.
 - Edges are built with `self._each(child, QueryClass)`. Use
   `skip=(SomeError,)` for failures that are normal for that edge (comments
   turned off, an optional resource that is absent).

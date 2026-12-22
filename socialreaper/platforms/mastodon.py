@@ -54,7 +54,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import filled, filled_list, handle, link_header, refuse_empty, segment
+from ..util import filled, filled_list, handle, link_header, refuse_empty, segment, split_url
 
 __all__ = ["Mastodon"]
 
@@ -362,7 +362,7 @@ def _base_url(instance_url: str) -> str:
     text = str(instance_url or "").strip()
     if text and "://" not in text:
         text = f"https://{text}"
-    parts = urlsplit(text)
+    parts = split_url(text)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ConfigurationError(
             "Mastodon needs the address of an instance, such as https://mastodon.social"
@@ -564,7 +564,7 @@ class Mastodon(Client):
         """The ``acct`` to look up for a name, an address or a profile URL."""
         text = handle(account)
         if text.startswith(("http://", "https://")):
-            parts = urlsplit(text)
+            parts = split_url(text)
             segments = [segment for segment in parts.path.split("/") if segment]
             if segments and segments[0].startswith("@"):
                 name = segments[0][1:]
@@ -628,7 +628,7 @@ class Mastodon(Client):
         text = str(filled(status)).strip()
         status_id: str | None = text
         if text.startswith(("http://", "https://")):
-            parts = urlsplit(text)
+            parts = split_url(text)
             if parts.netloc.lower() != self._host:
                 if not self._signed_in:
                     raise _CredentialsError(

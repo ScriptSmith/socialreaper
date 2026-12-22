@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..auth import HeaderAuth
@@ -72,6 +72,7 @@ from ..util import (
     listify,
     refuse_empty,
     rfc3339,
+    split_url,
     unique,
 )
 
@@ -547,7 +548,7 @@ def _until_reset(now: float) -> float:
 
 def _url(text: str) -> tuple[str, list[str], dict[str, list[str]]]:
     """The host, path segments and query of something that may be a URL without its scheme."""
-    parts = urlsplit(text if "://" in text else f"https://{text}")
+    parts = split_url(text if "://" in text else f"https://{text}")
     segments = [segment for segment in parts.path.split("/") if segment]
     return parts.netloc.lower(), segments, parse_qs(parts.query)
 

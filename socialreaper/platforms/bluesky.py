@@ -71,6 +71,7 @@ from ..util import (
     listify,
     refuse_empty,
     rfc3339,
+    split_url,
     unique,
 )
 
@@ -310,7 +311,7 @@ def _actor(value: str) -> str:
     if text.startswith("at://"):
         return filled(text[5:].split("/", 1)[0])
     if "://" in text:
-        parts = urlsplit(text).path.strip("/").split("/")
+        parts = split_url(text).path.strip("/").split("/")
         if len(parts) < 2 or parts[0] != "profile":
             raise ConfigurationError(f"{value!r} is not a Bluesky profile URL")
         return unquote(parts[1])
@@ -324,7 +325,7 @@ def _record(value: str, collection: str) -> tuple[str, str]:
     if text.startswith("at://"):
         parts = text[5:].split("/")
     elif "://" in text:
-        path = [unquote(part) for part in urlsplit(text).path.strip("/").split("/")]
+        path = [unquote(part) for part in split_url(text).path.strip("/").split("/")]
         if len(path) == 4 and path[0] == "profile":
             parts = [path[1], _KINDS.get(path[2], ""), path[3]]
     if len(parts) != 3 or parts[1] != collection or not parts[0] or not parts[2]:
@@ -632,6 +633,7 @@ class Bluesky(Client):
                 "Bluesky needs an identifier and an app_password together, or neither"
             )
         self._service = service.rstrip("/")
+        split_url(self._service, "service")
         self._session: _Session | None = None
         if identifier or session:
             handle = identifier.removeprefix("@") if identifier else None

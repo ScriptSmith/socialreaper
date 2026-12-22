@@ -18,7 +18,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import parse_qsl, urlsplit
 
 from ..auth import QueryAuth
 from ..client import Client, ClientOptions
@@ -30,7 +29,7 @@ from ..exceptions import (
     QuotaExceededError,
     RateLimitError,
 )
-from ..http import Request, Response
+from ..http import Request, Response, split_query
 from ..query import (
     Fixed,
     Item,
@@ -53,6 +52,7 @@ from ..util import (
     handle,
     listify,
     segment,
+    split_url,
 )
 
 __all__ = ["Tumblr"]
@@ -347,7 +347,7 @@ def _blog_name(blog: str) -> str:
     """A blog identifier from a name, a hostname, a ``t:`` UUID or the blog's URL."""
     text = handle(blog)
     if "://" in text:
-        parts = urlsplit(text)
+        parts = split_url(text)
         host = parts.netloc.lower()
         if host in ("www.tumblr.com", "tumblr.com"):
             # https://www.tumblr.com/staff, /@staff, /blog/staff and /blog/view/staff
@@ -504,7 +504,7 @@ class Tumblr(Client):
             href = link.get("href")
             if not isinstance(href, str):
                 return None
-            params = dict(parse_qsl(urlsplit(href).query, keep_blank_values=True))
+            params = split_query(href)[1]
         # The link of a list of posts repeats every parameter of the request
         # and adds the cursor, but those in Tumblr's documentation name only
         # the cursor. What the request asked for, apart from where to start,

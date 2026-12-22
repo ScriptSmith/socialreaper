@@ -14,10 +14,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from types import FunctionType
 from typing import Any, Literal, TypeVar
-from urllib.parse import quote
+from urllib.parse import SplitResult, quote, urlsplit
 
 from .exceptions import ConfigurationError
-from .http import redact_params
+from .http import redact_params, split_query, without_userinfo
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
@@ -41,6 +41,7 @@ __all__ = [
     "rfc3339",
     "segment",
     "segments",
+    "split_url",
     "takes_dates",
     "unique",
 ]
@@ -213,6 +214,21 @@ def segments(value: Any) -> str:
     :raises ConfigurationError: As :func:`segment` does, for any of them.
     """
     return "/".join(segment(part) for part in str(filled(value)).strip("/").split("/"))
+
+
+def split_url(url: str, what: str | None = None) -> SplitResult:
+    """What ``urlsplit`` gives for a URL that somebody typed.
+
+    :param what: What the message calls the URL. Without it, the message shows
+        the URL without its query and any password.
+    :raises ConfigurationError: For one that cannot be taken apart, such as
+        ``https://[half/``.
+    """
+    try:
+        return urlsplit(url)
+    except ValueError:
+        shown = what or repr(without_userinfo(split_query(url)[0]))
+        raise ConfigurationError(f"{shown} is not a valid URL") from None
 
 
 def listify(value: Any) -> list[Any]:
