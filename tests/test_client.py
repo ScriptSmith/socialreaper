@@ -580,7 +580,7 @@ def test_a_throttle_that_ends_the_run_is_not_logged_as_a_wait(caplog):
     caplog.set_level(logging.INFO, logger="socialreaper")
     client, server, _ = toy(max_wait=30)
     server.failures.append((429, {"x-remaining": "0", "x-reset": str(client._time() + 60)}))
-    with pytest.raises(RateLimitError, match="longer than max_wait"):
+    with pytest.raises(RateLimitError, match="longer than the max wait of 30 seconds"):
         client.fetch("posts")
     assert caplog.messages == []
 

@@ -178,8 +178,9 @@ is final. The old names are gone without aliases.
 - Errors name the platform, step or option that a misspelt one is close to, and
   say where an option goes that is in the wrong place, such as a setting after a
   step. `--limt` used to be answered with a hint to send `limt` to the API.
-- Errors for a value that is missing, a missing token and the like are worded
-  for the command line, where some spoke of Python arguments.
+- Errors for a value that is missing, a missing token, a rate limit that lasts
+  too long and the like are worded for the command line, where some spoke of
+  Python arguments.
 - A parameter given with `-P` that looks like a misspelt option gives one line in
   the words of the command. It used to be Python's own warning, with a path and a
   line of code.

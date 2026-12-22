@@ -1747,6 +1747,18 @@ def test_errors_of_the_library_read_well_on_the_command_line(monkeypatch, line, 
     assert not re.search(r"\(\)|\w=", err.getvalue())
 
 
+def test_a_wait_that_is_too_long_reads_well_on_the_command_line(monkeypatch):
+    def empty_window(client: CliToy) -> None:
+        reset = str(client._time() + 60)
+        client.server.failures.append((429, {"x-remaining": "0", "x-reset": reset}))
+
+    monkeypatch.setattr(CliToy, "on_create", empty_window)
+    status, _, err = run("toy", "posts", "--max-wait", "30")
+    assert status == 3
+    assert "the wait is longer than the max wait of 30 seconds (retry after 60s)" in err
+    assert not re.search(r"\(\)|\w=|max_wait", err)
+
+
 SKIP = "--skip-errors to go past an item like this one"
 CONTINUE = "--checkpoint FILE to continue where a run stopped"
 

@@ -826,7 +826,8 @@ class Facebook(Client):
         if answered != self.api_version and answered not in self._other_versions:
             self._other_versions.add(answered)
             log.warning(
-                "%s: asked for Graph API %s and was answered by %s; set api_version= to a current one",
+                "%s: asked for Graph API %s and was answered by %s; set the API version to a "
+                "current one",
                 self.name,
                 self.api_version,
                 answered,

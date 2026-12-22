@@ -759,7 +759,8 @@ class Client:
             blocked = self._limiter.blocked(self._clock(), bucket)
             if self.max_wait is not None and blocked > self.max_wait:
                 raise RateLimitError(
-                    "rate limit reached and the wait is longer than max_wait",
+                    "rate limit reached, and the wait is longer than the max wait of "
+                    f"{self.max_wait:g} seconds",
                     platform=self.name or None,
                     request=request,
                     retry_after=blocked,

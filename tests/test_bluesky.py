@@ -1055,7 +1055,7 @@ def test_a_search_that_moved_to_the_session_is_held_back_there(collect):
         collect(client.search("cats"))
     assert len(transport.requests) == 4
     # The account's service is closed for a minute, and the host that the search left is not.
-    with pytest.raises(RateLimitError, match="longer than max_wait"):
+    with pytest.raises(RateLimitError, match="longer than the max wait"):
         collect(client.timeline())
     transport._queue.append(json_response({"posts": []}))
     assert client.fetch(SEARCH + "app.bsky.feed.searchPosts") == {"posts": []}

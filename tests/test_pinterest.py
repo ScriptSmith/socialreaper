@@ -566,7 +566,7 @@ def test_an_empty_daily_window_fails_before_sending():
     headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "43200"}
     client, transport = offline(json_response(EMPTY, headers=headers))
     client.pins().collect()
-    with pytest.raises(RateLimitError, match="max_wait"):
+    with pytest.raises(RateLimitError, match="longer than the max wait of 900 seconds"):
         client.pins().collect()
     assert len(transport.requests) == 1
 

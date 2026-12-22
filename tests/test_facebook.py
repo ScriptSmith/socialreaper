@@ -595,7 +595,7 @@ def test_a_retired_version_is_reported_once(caplog):
     warnings = [record.getMessage() for record in caplog.records]
     assert warnings == [
         "facebook: asked for Graph API v2.9 and was answered by v21.0; "
-        "set api_version= to a current one"
+        "set the API version to a current one"
     ]
 
 
