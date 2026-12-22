@@ -630,10 +630,10 @@ def test_the_error_says_which_steps_have_the_values():
 
     bluesky, github = make(Bluesky), make(GitHub)
     assert said(bluesky.profile("a.example")) == (
-        "not for Profiles: put likes() or posts() before it"
+        "not for Profiles: add a step such as likes() or posts()"
     )
     assert said(bluesky.list("https://bsky.app/profile/did:plc:a/lists/1")) == (
-        "not for Lists: put posts() before it"
+        "not for Lists: add a step such as posts()"
     )
     # Where no step of the class itself has them, those of the platform do.
     for query in (github.user("ann"), github.repo("o/r").commits(), github.paginate("events")):

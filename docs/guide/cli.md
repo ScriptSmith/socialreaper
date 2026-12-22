@@ -157,6 +157,7 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 | `--append` | Add to the file that `-o` names instead of replacing it. |
 | `--flatten` | Flatten nested items into one level, lists included: `user.name`, `tags.0`. For JSON and JSON Lines; CSV is the same with it or without. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
+| `--common` | Give posts, comments and the like the same six keys on every platform. |
 | `--select PATHS` | Keep only these values of each item: paths separated by commas, each `PATH` or `NAME=PATH`. Can be given more than once, which adds up. |
 | `--total N` | Stop after N items in total, whatever the steps' own limits. |
 | `--pretty WHEN` | Indent JSON: `auto` (on a terminal), `always` or `never`. |
@@ -211,6 +212,22 @@ run ends, with the keys that the last item did have:
 no item written had anything at titel; check the path. The last one had: id, title
 ```
 
+`--common` gives posts, comments and the like the same keys on every platform:
+`platform`, `id`, `url`, `author`, `created_at` and `text`, which are also the
+columns of a CSV, in that order. So the posts of two platforms fit into one file:
+
+```sh
+socialreaper bluesky search "solar eclipse" --limit 100 --common -o eclipse.csv
+socialreaper hackernews search "solar eclipse" --limit 100 --common -o eclipse.csv --append
+```
+
+It comes before `--select`, wherever the two are on the line, so
+`--common --select platform,text` keeps two of the six. The key of
+`--with-parent` is kept after them. A step whose items have no such values, such
+as one that gives users, is refused before the first request, and the message
+names the steps that have them. [](queries.md#the-same-values-on-every-platform)
+says what each value is on each platform.
+
 ## Long collections
 
 ```sh
@@ -257,6 +274,9 @@ usual.
   the file and can change between runs, and so can options such as `-o`,
   `--total` and `-v`. A setting that says where the data comes from, such as
   the instance of Mastodon, has to stay the same.
+- `--select` and `--common` can change between runs too, but what is written
+  already stays as it is. A JSON Lines file then has items of both shapes, and
+  a CSV has the columns of both, with blanks where a row lacks one.
 - The number given to a step's `--limit` can change between runs. A higher one
   continues from where the step stopped. It is refused for a later step, such
   as `comments` above, once the run has gone past a video that had more
@@ -403,8 +423,10 @@ stops at the smaller.
 
 `fetch` prints one response as JSON, or writes it to the file `-o` names. Of the
 other output options it takes `--pretty`, `--color` and `-f json` or `-f jsonl`,
-which come to the same. `paginate` and `call` follow pages and take all of them. `operations` takes none. Options that
-would change nothing are not refused: `--progress` and `--skip-errors` for
-`fetch`, and those two, `--pretty` and `--color` for `operations`. None of the
-four commands takes `--page-size`, since each API has a name of its own for it:
-write `per_page=20` for GitHub. See [](any-endpoint.md).
+which come to the same. `paginate` and `call` follow pages and take all of them but
+`--common`, since only a platform's own steps say what their items are.
+`operations` takes none. Options that would change nothing are not refused:
+`--progress` and `--skip-errors` for `fetch`, and those two, `--pretty` and
+`--color` for `operations`. None of the four commands takes `--page-size`, since
+each API has a name of its own for it: write `per_page=20` for GitHub. See
+[](any-endpoint.md).

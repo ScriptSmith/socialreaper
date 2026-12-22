@@ -29,7 +29,8 @@ is final. The old names are gone without aliases.
 - `common()` gives posts, comments and the like as dictionaries with the same keys
   on every platform: `platform`, `id`, `url`, `author`, `created_at` and `text`.
   A value that the item does not have is `None`. A platform of your own gives them
-  with `_common` on its query class.
+  with `_common` on its query class. On the command line it is `--common`, so that
+  the posts of two platforms fit into one CSV with `--append`.
 - `take_while()` stops a query at the first item that a function does not accept.
   On a list that is sorted newest first and has no date filter, such as an
   account's posts on Mastodon or Bluesky, it saves the requests for everything

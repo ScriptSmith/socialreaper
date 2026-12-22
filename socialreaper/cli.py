@@ -176,6 +176,12 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
         "Add the id of the item each result came from under KEY, such as repo_id.",
     ),
     (
+        ("--common",),
+        None,
+        "Give posts, comments and the like the same keys on every platform. They are platform, "
+        "id, url, author, created_at and text.",
+    ),
+    (
         ("--select",),
         "PATHS",
         "Keep only these values of each item, such as id,text=snippet.title: each is PATH "
@@ -267,6 +273,7 @@ class _Settings:
     skip_errors: bool = False
     flatten: bool = False
     with_parent: str | None = None
+    common: bool = False
     select: str | None = None
     pretty: str = "auto"
     color: str = "auto"
@@ -546,14 +553,15 @@ def _next_steps(method: Callable[..., Any]) -> list[str]:
     return [_command(step) for step in _step_names(cls)] if cls is not None else []
 
 
+def _on_the_line(match: re.Match[str]) -> str:
+    """What the line calls the method that ``match`` names: an option or a step."""
+    name = _command(match[match.lastindex or 0])
+    return f"--{name}" if any(f"--{name}" in names for names, _, _ in OPTIONS) else name
+
+
 def _plain(text: str) -> str:
     """Docstring markup as plain text for a terminal, with methods called what the line does."""
-
-    def method(match: re.Match[str]) -> str:
-        name = _command(match[1] or match[2])
-        return f"--{name}" if any(f"--{name}" in names for names, _, _ in OPTIONS) else name
-
-    text = re.sub(r":meth:`~?(?:[\w.]*\.)?(\w+)`|``\.(\w+)\(\)``", method, text)
+    text = re.sub(r":meth:`~?(?:[\w.]*\.)?(\w+)`|``\.(\w+)\(\)``", _on_the_line, text)
     text = re.sub(r":\w+:`~?(?:[\w.]*\.)?([^`]+)`", r"\1", text)
     return text.replace("``", "")
 
@@ -1481,13 +1489,15 @@ def _endpoint_help(cls: type[Client], command: str, width: int = WIDTH) -> list[
 
 
 def _refuse_unused(command: str, settings: _Settings) -> None:
-    """Refuse the run-wide options on the line that an endpoint command would drop in silence."""
+    """Refuse the run-wide options on the line that an endpoint command has no use for."""
     if settings.page_size is not None and command != "operations":
         raise UsageError(
             f"{command} sets no page size, so it has no --page-size; give the API's own "
             "parameter for it as name=value"
         )
     if command not in _RUN_ONCE:
+        if settings.common:
+            raise UsageError(f"{command} cannot tell what its items are, so it has no --common")
         return
     default = _Settings()
     for names, _, _ in OPTIONS:
@@ -2358,6 +2368,11 @@ def _run(
         return False
 
     query = query.skip_errors(skip if settings.skip_errors else note)
+    if settings.common:
+        try:
+            query = query.common()
+        except ConfigurationError as exc:
+            raise UsageError(re.sub(r"(\w+)\(\)", _on_the_line, str(exc))) from exc
     columns: list[str] | None = None
     looked: _Looked | None = None
     if settings.select:
@@ -3215,7 +3230,7 @@ def _read_up_to(words: _Unfinished, platforms: Mapping[str, type[Client]] | None
                 useful = (*_RUN_ONCE[command], *_ANY_COMMAND)
                 return _Here(run_wide=useful, is_open=command == "fetch")
             limit = [("--limit", "Stop after N items.")] if words.settings.limit is None else []
-            useful = {names[-1] for names, _, _ in OPTIONS} - {"--page-size"}
+            useful = {names[-1] for names, _, _ in OPTIONS} - {"--page-size", "--common"}
             return _Here(options=limit, run_wide=useful, is_open=True)
     return _Here(run_wide=())
 

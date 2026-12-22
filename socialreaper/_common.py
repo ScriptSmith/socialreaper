@@ -125,7 +125,7 @@ def refusal(query: Query[Any]) -> str:
     what = "common() is for posts, comments and the like"
     own = _having(type(query))
     if own:
-        return f"{what}, not for {type(query).__name__}: put {_listed(own, 'or')} before it"
+        return f"{what}, not for {type(query).__name__}: add a step such as {_listed(own, 'or')}"
     steps = _having(type(client))
     if not steps:
         return f"{what}, which {client.title or type(client).__name__} does not have"

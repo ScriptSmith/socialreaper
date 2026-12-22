@@ -41,7 +41,7 @@ from socialreaper import (
     util,
 )
 from socialreaper.cli import main
-from socialreaper.query import Limited, Paged
+from socialreaper.query import Common, Limited, Paged
 from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
@@ -1030,6 +1030,10 @@ def test_fetch_writes_to_a_file_and_follows_pretty(tmp_path):
         (("fetch", "posts", "--total", "2"), "fetch writes one response, so it has no --total"),
         (("--select", "id", "fetch", "posts"), "so it has no --select"),
         (("fetch", "posts", "-o", "r.jsonl", "--append"), "so it has no --append"),
+        (("fetch", "posts", "--common"), "fetch writes one response, so it has no --common"),
+        (("operations", "--common"), "operations lists operations, so it has no --common"),
+        (("paginate", "posts", "--common"), "paginate cannot tell what its items are, so it has no --common"),
+        (("--common", "call", "posts/list"), "call cannot tell what its items are, so it has no --common"),
         (("fetch", "posts", "--page-size=5"), "fetch sets no page size, so it has no --page-size; give"),
         (("paginate", "posts", "--page-size", "5"), "paginate sets no page size, so it has no --page-size"),
         (("--page-size=5", "call", "posts/list"), "give the API's own parameter for it as name=value"),
@@ -2630,6 +2634,159 @@ def test_flatten_keeps_a_csv_selection_to_one_column_for_each_value(tmp_path, mo
     # Other output is flattened as asked.
     status, out, _ = run(*argv[:-2], "--select", "id,details,tags")
     assert lines(out) == [{"id": "p0", "details.name": "Joe", "tags.0": "a", "tags.1": "b"}]
+
+
+class Told(Query[Item]):
+    _common = Common(
+        id="id",
+        url=lambda item: f"https://talk.test/{item['id']}",
+        author="by",
+        created_at="at",
+        title="title",
+        text=None,
+    )
+
+    def replies(self, *, limit: int | None = None) -> Told:
+        client = self._client
+        return self._each(
+            lambda post: Limited(
+                Paged(Request.get(f"posts/{post['id']}/comments"), client._page), limit
+            ),
+            Told,
+        )
+
+
+class People(Query[Item]):
+    def told_by(self) -> Told:
+        """What each of them wrote."""
+        client = self._client
+        return self._each(lambda person: Paged(Request.get("posts"), client._page), Told)
+
+
+class Talk(CliToy):
+    """A toy whose posts have the values that every platform has."""
+
+    name = "talk"
+
+    def told(self, *, limit: int | None = None) -> Told:
+        """What was posted."""
+        return Told(self, Limited(Paged(Request.get("posts"), self._page), limit))
+
+    def people(self) -> People:
+        """Who posts."""
+        return People(self, Paged(Request.get("people"), self._page))
+
+
+class Chat(Talk):
+    name = "chat"
+
+
+TALKS: dict[str, type[CliToy]] = {"talk": Talk, "chat": Chat}
+COMMON = ["platform", "id", "url", "author", "created_at", "text"]
+
+
+def told(platform: str, id: str, text: str | None = None) -> dict[str, Any]:
+    url = f"https://talk.test/{id}"
+    return dict(zip(COMMON, [platform, id, url, None, None, text], strict=True))
+
+
+def test_common():
+    expected = [told("talk", "p0", "Post 0"), told("talk", "p1", "Post 1")]
+    for argv in (
+        ["talk", "told", "--limit", "2", "--common"],
+        ["--common", "talk", "told", "--total=2", "--flatten"],
+        ["talk", "told", "--common=true", "--limit", "2", "--skip-errors"],
+    ):
+        status, out, err = run(*argv, platforms=TALKS)
+        assert (status, err) == (0, "")
+        assert lines(out) == expected
+        assert list(lines(out)[0]) == COMMON
+    _, out, _ = run("talk", "told", "--limit", "1", "--common=false", platforms=TALKS)
+    assert lines(out) == [{"id": "p0", "title": "Post 0"}]
+
+
+def test_select_picks_from_the_values_of_common(tmp_path):
+    for argv in (
+        ["--common", "--select", "text,of=platform"],
+        ["--select=text,of=platform", "--common"],
+    ):
+        status, out, err = run("talk", "told", "--limit", "1", *argv, platforms=TALKS)
+        assert (status, out, err) == (0, '{"text": "Post 0", "of": "talk"}\n', "")
+    status, _, err = run(
+        "talk", "told", "--common", "--select", "id,title", "-o", "p.csv", platforms=TALKS
+    )
+    assert status == 0
+    assert (
+        "no item written had anything at title; check the path. "
+        "The last one had: platform, id, url, author, created_at, text\n"
+    ) in err
+
+
+def test_common_keeps_the_key_that_with_parent_adds():
+    argv = ["talk", "told", "--limit", "1", "replies", "--limit", "1", "--common", "--with-parent"]
+    status, out, err = run(*argv, "post_id", platforms=TALKS)
+    assert (status, err) == (0, "")
+    assert lines(out) == [{**told("talk", "p0c0"), "post_id": "p0"}]
+    assert list(lines(out)[0]) == [*COMMON, "post_id"]
+    _, out, _ = run(*argv, "post_id", "--select", "id", platforms=TALKS)
+    assert lines(out) == [{"id": "p0c0", "post_id": "p0"}]
+    status, out, err = run(*argv, "author", platforms=TALKS)
+    assert (status, out, SERVERS[-1].paths) == (2, "", [])
+    assert err == (
+        "socialreaper: --common has a value of its own for 'author', which --with-parent was "
+        "given. Choose another key, such as 'parent_author'.\n"
+    )
+
+
+def test_common_puts_two_platforms_into_one_csv(tmp_path):
+    argv = ["told", "--limit", "1", "--common", "-o", "all.csv"]
+    assert run("talk", *argv, platforms=TALKS)[0] == 0
+    assert run("chat", *argv, "--append", platforms=TALKS)[0] == 0
+    assert (tmp_path / "all.csv").read_text() == (
+        "platform,id,url,author,created_at,text\n"
+        "talk,p0,https://talk.test/p0,,,Post 0\n"
+        "chat,p0,https://talk.test/p0,,,Post 0\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        ("talk people", ", not for People: add a step such as told-by"),
+        ("talk posts", ", which come from these steps: told, told-by and replies"),
+        ("toy posts comments", ", which Toy does not have"),
+    ],
+)
+def test_common_names_the_steps_that_have_the_values(tmp_path, words, message):
+    status, out, err = run(
+        *words.split(), "--common", "-o", "p.csv", platforms={"toy": CliToy, **TALKS}
+    )
+    assert (status, out) == (2, "")
+    assert err == f"socialreaper: --common is for posts, comments and the like{message}\n"
+    assert SERVERS[-1].paths == []
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("first", [True, False])
+def test_a_run_can_continue_with_common_or_without_it(tmp_path, monkeypatch, first):
+    for output in ("c.jsonl", "c.csv"):
+        argv = ["talk", "told", "-o", output, "--checkpoint", f"{output}.state"]
+        monkeypatch.setattr(CliToy, "on_create", fail_on_request(2))
+        assert run(*argv, *(["--common"] if first else []), platforms=TALKS)[0] == 3
+        saved = json.loads((tmp_path / f"{output}.state").read_text())
+        assert saved["command"] == ["talk", "told"]
+        monkeypatch.setattr(CliToy, "on_create", None)
+        status, _, err = run(*argv, *([] if first else ["--common"]), platforms=TALKS)
+        assert status == 0, err
+        assert "continuing from" in err
+    # As after another --select, each item has the shape that its own run asked for.
+    items = lines((tmp_path / "c.jsonl").read_text())
+    assert [item["id"] for item in items] == ["p0", "p1", "p2", "p3", "p4"]
+    assert ["platform" in item for item in items] == [first] * 2 + [not first] * 3
+    with (tmp_path / "c.csv").open(newline="") as file:
+        rows = list(csv.DictReader(file))
+    assert [row["id"] for row in rows] == ["p0", "p1", "p2", "p3", "p4"]
+    assert set(rows[0]) == {*COMMON, "title"}
 
 
 @pytest.mark.parametrize("text", ["", "id,", "=title", "name=", " , ", "id,id", "a=id,a=title"])
