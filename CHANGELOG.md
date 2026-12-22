@@ -195,6 +195,8 @@ is final. The old names are gone without aliases.
 
 ### Fixed: other
 
+- The help of a step describes its required arguments, such as the search
+  syntax for `socialreaper github search-issues`. It used to leave them out.
 - `--variables` of `socialreaper github graphql` takes a JSON object. Any value
   used to end in a traceback.
 - Ids and names with `/` or `..` in them are quoted in the paths of GitHub, X

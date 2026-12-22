@@ -432,6 +432,51 @@ def test_help_shows_which_steps_take_several_values():
     assert "can be followed by: comments" in out
 
 
+class Described(CliToy):
+    """Toy API client with every kind of argument."""
+
+    def ranked(
+        self, post: str, region: str = "US", *more: str, size: int, least: int = 0, tag: Many = ()
+    ) -> Posts:
+        """Posts by rank.
+
+        :param post: The post to start from,
+            by its address.
+        :param region: Where to look.
+        :param more: Other places.
+        :param size: How many.
+        :param least: Lowest rank.
+        :param tag: Only this tag.
+        """
+        return self.posts()
+
+
+def test_help_describes_every_argument_once():
+    described: dict[str, type[CliToy]] = {"toy": Described}
+    _, out, _ = run("toy", "ranked", "--help", platforms=described)
+    help_text = out.partition("\nglobal options")[0]
+    assert help_text == (
+        "usage: ... ranked POST [REGION] [MORE ...] [options]\n"
+        "\n"
+        "Posts by rank.\n"
+        "\n"
+        "arguments (or as options, such as --post POST):\n"
+        "  POST      The post to start from, by its address.\n"
+        "  REGION    Where to look. Default: US.\n"
+        "  MORE ...  Other places.\n"
+        "\n"
+        "options:\n"
+        "  --size SIZE    How many. Required.\n"
+        "  --least LEAST  Lowest rank. Default: 0.\n"
+        "  --tag TAG      Only this tag.\n"
+    )
+    # An argument without a description is there too, and a step without any has no table.
+    _, out, _ = run("toy", "tagged", "--help", platforms={"toy": Several})
+    assert "arguments (or as options, such as --sort SORT):\n  SORT\n  TAGS ...\n\nglobal" in out
+    _, out, _ = run("toy", "posts", "--help")
+    assert "arguments" not in out
+
+
 @pytest.mark.parametrize(
     ("annotation", "several"),
     [

@@ -30,7 +30,7 @@ dashes for underscores.
 ```sh
 socialreaper --help                          # options and the list of platforms
 socialreaper twitch --help                   # credentials and starting points
-socialreaper twitch user --help              # a step's options, and what can follow it
+socialreaper twitch user --help              # a step's arguments and options, and what can follow
 socialreaper twitch user twitchdev --help    # the same, part way along a chain
 ```
 

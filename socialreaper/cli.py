@@ -838,7 +838,9 @@ def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
 def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     docs = _param_docs(method)
     usage = [name]
+    arguments: list[tuple[str, str]] = []
     options: list[tuple[str, str]] = []
+    named = ""
     rest = _takes_rest(method)
     for parameter in inspect.signature(method).parameters.values():
         label = parameter.name.upper()
@@ -848,20 +850,21 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
             described = f"{described} A JSON object.".strip()
         if parameter.kind == parameter.VAR_KEYWORD:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))
-        elif parameter.kind == parameter.VAR_POSITIONAL:
-            usage.append(f"[{words}]")
-        elif parameter.kind != parameter.KEYWORD_ONLY and parameter.default is parameter.empty:
-            usage.append(words)
-        else:
-            if parameter.kind != parameter.KEYWORD_ONLY:
-                usage.append(f"[{words}]")
-            flag = f"--{_command(parameter.name)}" + ("" if _is_flag(parameter) else f" {label}")
-            default = parameter.default
-            if default is parameter.empty:
-                described = f"{described} Required.".strip()
-            elif default is not None and default is not False and default != ():
-                described = f"{described} Default: {default}.".strip()
+            continue
+        flag = f"--{_command(parameter.name)}" + ("" if _is_flag(parameter) else f" {label}")
+        default = parameter.default
+        required = default is parameter.empty and parameter.kind != parameter.VAR_POSITIONAL
+        if required and parameter.kind == parameter.KEYWORD_ONLY:
+            described = f"{described} Required.".strip()
+        elif default is not False and default not in (parameter.empty, None, ()):
+            described = f"{described} Default: {default}.".strip()
+        if parameter.kind == parameter.KEYWORD_ONLY:
             options.append((flag, described))
+            continue
+        usage.append(words if required else f"[{words}]")
+        arguments.append((words, described))
+        if parameter.kind == parameter.POSITIONAL_OR_KEYWORD:
+            named = named or f" (or as options, such as {flag})"
     text = inspect.getdoc(method) or ""
     fields = re.search(r"^\s*:(param|raises|returns?|rtype|type)\b", text, re.MULTILINE)
     prose = text[: fields.start()] if fields else text
@@ -869,6 +872,8 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     about = _prose(prose)
     if about:
         lines += ["", *about]
+    if arguments:
+        lines += ["", f"arguments{named}:", *_table(arguments)]
     if options:
         lines += ["", "options:", *_table(options)]
     lines += ["", "global options (anywhere on the line):", *_global_options()]
