@@ -136,6 +136,8 @@ _PAGES = frozenset(
     }
 )
 
+# The path of a list of commits, alone or in a whole URL.
+_COMMITS = re.compile(r"([^?#]*/)?(repos/[^/?#]+/[^/?#]+|repositories/\d+)/commits/?([?#]|$)")
 _STAR = {"Accept": "application/vnd.github.star+json"}
 # "Abuse detection" is what GitHub called secondary limits until 2021.
 _SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
@@ -491,17 +493,7 @@ class Repos(_Query):
                 "until": rfc3339(until),
             }
         )
-        client = self._client
-
-        def child(item: Item) -> Node[Item]:
-            where = self._path(item, "commits")
-            if not where:
-                return Fixed([])
-            # GitHub answers the commits of a repository that has none with HTTP 409.
-            commits = client._list(where, limit, {**options, **params})
-            return Ending(commits, lambda error: error.status == 409)
-
-        return self._each(child, Query)
+        return self._edge("commits", Query, limit, {**options, **params})
 
     def releases(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
         """Each repository's releases, newest first.
@@ -736,6 +728,13 @@ class GitHub(Client):
         missing = {name: value for name, value in defaults.items() if name.lower() not in given}
         return request.with_headers(**missing) if missing else request
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        node = super()._paged(request, limit)
+        if _COMMITS.match(request.url):
+            # GitHub answers the commits of a repository that has none with HTTP 409.
+            return Ending(node, lambda error: error.status == 409)
+        return node
+
     def _page(self, response: Response) -> Page[Item]:
         # A few lists answer 204 with no body when there is nothing in them.
         body = response.json() if response.content.strip() else []
@@ -947,7 +946,7 @@ class GitHub(Client):
     ) -> Node[Item]:
         """A node for a list endpoint, with the page size taken from ``limit``."""
         merged = {"per_page": self._page_size(limit, PAGE), **(params or {})}
-        return Limited(Paged(Request("GET", path, merged, headers or {}), self._page), limit)
+        return self._paged(Request("GET", path, merged, headers or {}), limit)
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object."""

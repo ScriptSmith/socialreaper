@@ -26,7 +26,6 @@ from socialreaper import (
     ServerError,
 )
 from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users
-from socialreaper.query import Ending
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
 
 DESCRIPTION = "github/rest-api-description"
@@ -1033,6 +1032,34 @@ def test_an_empty_repository_has_no_commits():
     assert transport.requests[2].url == f"{API}/repos/acme/empty/commits"
     client, transport = offline(json_response(empty, 409))
     assert client.repo("acme/empty").commits().raise_errors().collect() == []
+    for path in (
+        "repos/acme/empty/commits",
+        "/repositories/123/commits/",
+        f"{API}/repos/acme/empty/commits?per_page=10",
+    ):
+        client, _ = offline(json_response(empty, 409))
+        assert client.paginate(path).collect() == []
+    spec = {
+        "openapi": "3.0.3",
+        "paths": {
+            "/repos/{owner}/{repo}/commits": {
+                "get": {
+                    "operationId": "repos/list-commits",
+                    "parameters": [
+                        {"name": name, "in": "path", "required": True} for name in ("owner", "repo")
+                    ],
+                }
+            }
+        },
+    }
+    client, transport = offline(json_response(empty, 409), spec=spec)
+    assert client.call("repos/list-commits", owner="acme", repo="empty").collect() == []
+    assert transport.requests[0].url == f"{API}/repos/acme/empty/commits"
+    # HTTP 409 means something else anywhere else.
+    for path in ("repos/acme/empty/pulls/1/commits", "repos/acme/commits", "repos/acme/empty/git"):
+        client, _ = offline(json_response(empty, 409))
+        with pytest.raises(BadRequestError, match="Git Repository is empty"):
+            client.paginate(path).collect()
     # Other refusals still count.
     client, _ = offline(json_response(NOT_FOUND, 404))
     with pytest.raises(NotFoundError):
@@ -1055,9 +1082,7 @@ def test_commits_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_pa
     progress = tmp_path / "commits.json"
 
     def run(limit: int) -> list[str]:
-        node = Ending(
-            client._list("repos/o/r/commits", limit, {"per_page": 2}), lambda e: e.status == 409
-        )
+        node = client._list("repos/o/r/commits", limit, {"per_page": 2})
         return [commit["sha"] for commit in Query(client, node).resumable(progress)]
 
     assert run(2) == ["0", "1"]

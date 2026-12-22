@@ -438,6 +438,8 @@ is final. The old names are gone without aliases.
   refusal.
 - `insights(metric="views")` on Threads, by the API's own name, does not warn that
   `metrics` was meant.
+- `paginate()` and `call()` on the commits of an empty GitHub repository end
+  without items, as `commits()` does. They used to raise an error for HTTP 409.
 - With `--select`, `--flatten` no longer empties the columns of a CSV file.
 - `--pretty always` and `--color always` apply to files.
 - `main()` restores the level of the `socialreaper` logger.

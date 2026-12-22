@@ -195,7 +195,8 @@ such as the one for your Enterprise Server version.
 - A repository that is private looks the same as one that does not exist: both
   raise `NotFoundError`. A renamed repository is followed to its new name.
 - A repository with no commits yet has none to list. GitHub answers HTTP 409
-  for its commits, which `commits()` reads as an empty list.
+  for its commits, which `commits()`, `paginate()` and `call()` read as an empty
+  list.
 - A GraphQL page that comes back with errors and without the connection the
   query follows raises `ResponseError` with a checkpoint, instead of passing
   for the end of the list.
