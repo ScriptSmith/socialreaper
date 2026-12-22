@@ -195,6 +195,8 @@ is final. The old names are gone without aliases.
 
 ### Fixed: other
 
+- `--variables` of `socialreaper github graphql` takes a JSON object. Any value
+  used to end in a traceback.
 - Ids and names with `/` or `..` in them are quoted in the paths of GitHub, X
   and Stack Exchange edges. `github.user("../orgs/acme").repos()` used to read
   another endpoint.

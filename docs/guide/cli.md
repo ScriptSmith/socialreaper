@@ -202,6 +202,8 @@ output stopped early, as `head` does. That last stop is silent, and with
   `--ids 8863 --ids 121003`, but not both ways in one step. Words fill the
   arguments in order, those given as options included, so
   `bluesky search --query cats dogs` is refused.
+- An argument that is a dictionary in Python, such as the variables of GitHub's
+  `graphql`, is a JSON object: `--variables '{"owner": "cli", "name": "cli"}'`.
 - `-P name=value` passes any other parameter straight to the API:
   `-P first=50`. A name the step has an option for, such as `limit`, is
   refused: use the option.

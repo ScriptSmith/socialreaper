@@ -126,6 +126,9 @@ def test_steps_that_take_several_values_take_them_as_words():
                 record.__module__ = method.__module__
                 record.__signature__ = signature.replace(parameters=parameters)  # ty: ignore[unresolved-attribute]
                 words = [str(number) for number in range(len(positional) + 2)]
+                for place, parameter in enumerate(positional):
+                    if cli._takes_object(parameter, module):
+                        words[place] = "{}"
                 line, last = cli._Words(words), positional[-1]
                 kinds = eval(last.annotation, vars(module))  # noqa: S307 - the platform's own code
                 if any(get_origin(kind) is Iterable for kind in get_args(kinds)):

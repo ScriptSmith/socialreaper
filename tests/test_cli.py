@@ -14,7 +14,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, ClassVar, Unpack
@@ -1170,6 +1170,63 @@ def test_an_option_that_takes_a_fraction_refuses_what_is_not_finite():
     )
     assert cli._convert("12", since) == 12
     assert cli._convert("1.5", since) == "1.5"
+
+
+class Asking(CliToy):
+    """Toy API client with a step that takes a mapping."""
+
+    def ask(self, query: str, variables: Mapping[str, Any] | None = None) -> Posts:
+        """Whatever a query asks for.
+
+        :param variables: Its variables.
+        """
+        self.searched = {"query": query, "variables": variables}
+        return self.posts(limit=1)
+
+
+@pytest.mark.parametrize(
+    ("words", "variables"),
+    [
+        (["--variables", '{"n": "a", "of": [1, null]}'], {"n": "a", "of": [1, None]}),
+        (['--variables={"n": 1}'], {"n": 1}),
+        (['{"n": 1}'], {"n": 1}),
+        (["{}", "comments"], {}),
+        (["--variables", "None"], None),
+        ([], None),
+    ],
+)
+def test_a_mapping_is_given_as_a_json_object(monkeypatch, words, variables):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, _, err = run("toy", "ask", "q", *words, platforms={"toy": Asking})
+    assert status == 0, err
+    assert clients[-1].searched == {"query": "q", "variables": variables}
+
+
+@pytest.mark.parametrize("text", ["n=a", "[1]", '"n"', "1", "null", "true", "", '{"n": }'])
+def test_a_mapping_refuses_what_is_not_a_json_object(text):
+    for words in (["--variables", text], ["--", text]):
+        status, out, err = run("toy", "ask", "q", *words, platforms={"toy": Asking})
+        assert (status, out) == (2, ""), words
+        assert '--variables needs a JSON object, such as \'{"name": "value"}\', not ' in err
+        assert SERVERS[-1].paths == []
+
+
+def test_a_mapping_can_be_given_once():
+    argv = ["toy", "ask", "q", "--variables", "{}", "--variables", "{}"]
+    status, _, err = run(*argv, platforms={"toy": Asking})
+    assert status == 2
+    assert "--variables takes one value" in err
+    _, out, _ = run("toy", "ask", "--help", platforms={"toy": Asking})
+    assert "Its variables. A JSON object." in out
+
+
+def test_an_argument_that_takes_a_mapping_or_text_keeps_other_text():
+    kind = inspect.Parameter.KEYWORD_ONLY
+    session = inspect.Parameter("session", kind, annotation="Mapping[str, Any] | str | None")
+    assert cli._convert('{"a": 1}', session) == {"a": 1}
+    assert cli._convert("a.b.c", session) == "a.b.c"
+    assert cli._convert("[1]", session) == "[1]"
 
 
 def test_with_parent():

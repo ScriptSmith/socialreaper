@@ -399,6 +399,9 @@ _SEVERAL: dict[str, type] = {
     kind.__name__: kind for kind in (Iterable, Collection, Sequence, list, tuple, set, frozenset)
 }
 
+#: The types that a parameter that takes a JSON object can be annotated with.
+_OBJECTS: dict[str, type] = {kind.__name__: kind for kind in (Mapping, dict)}
+
 
 def _kinds(parameter: inspect.Parameter, module: object) -> list[object]:
     """The types a parameter can take, without what they hold: ``Iterable`` for ``Iterable[str]``.
@@ -415,7 +418,7 @@ def _kinds(parameter: inspect.Parameter, module: object) -> list[object]:
         found = [
             _SINGLE.get(name)
             or getattr(module, name, None)
-            or _SEVERAL.get(name.rpartition(".")[-1])
+            or {**_SEVERAL, **_OBJECTS}.get(name.rpartition(".")[-1])
             for name in names
         ]
     else:
@@ -431,7 +434,13 @@ def _takes_one(parameter: inspect.Parameter, module: object) -> bool:
 
     A parameter not known to take a single value may take several.
     """
-    return all(kind in _SINGLE.values() for kind in _kinds(parameter, module))
+    one = (*_SINGLE.values(), *_OBJECTS.values())
+    return all(kind in one for kind in _kinds(parameter, module))
+
+
+def _takes_object(parameter: inspect.Parameter, module: object) -> bool:
+    """Whether a parameter takes a mapping, which is a JSON object on the command line."""
+    return any(kind in _OBJECTS.values() for kind in _kinds(parameter, module))
 
 
 def _positional(method: Callable[..., Any]) -> list[inspect.Parameter]:
@@ -457,14 +466,30 @@ def _takes_rest(method: Callable[..., Any]) -> str | None:
     return last.name if several or last.kind == last.VAR_POSITIONAL else None
 
 
-def _convert(text: str, parameter: inspect.Parameter | None) -> Any:
-    """Turn a command-line word into the type a parameter expects."""
+def _convert(text: str, parameter: inspect.Parameter | None, module: object = None) -> Any:
+    """Turn a command-line word into the type a parameter expects.
+
+    :param module: Where the method with the parameter was written.
+    """
     annotation = str(parameter.annotation) if parameter is not None else ""
     default = parameter.default if parameter is not None else None
     if "None" in annotation and (
         text == "None" or (text.lower() == "none" and "str" not in annotation)
     ):
         return None
+    if parameter is not None and _takes_object(parameter, module):
+        try:
+            value = json.loads(text)
+        except ValueError:
+            value = None
+        if isinstance(value, dict):
+            return value
+        if str not in _kinds(parameter, module):
+            raise UsageError(
+                f"--{_command(parameter.name)} needs a JSON object, such as "
+                f'\'{{"name": "value"}}\', not {text!r}'
+            )
+        return text
     if (isinstance(default, bool) or "bool" in annotation) and text.lower() in _TRUE + _FALSE:
         return text.lower() in _TRUE
     if parameter is not None and _only_bool(parameter):
@@ -583,13 +608,15 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
                     raise UsageError(f"--{option} takes no value")
                 _collect(kwargs, parameter.name, False)
             elif separator:
-                _collect(kwargs, parameter.name, _convert(inline, parameter))
+                _collect(kwargs, parameter.name, _convert(inline, parameter, module))
             elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
                 _collect(kwargs, parameter.name, True)
             else:
                 if words.peek() in ("-h", "--help"):
                     raise _Help(method, name)
-                _collect(kwargs, parameter.name, _convert(words.value(word, known), parameter))
+                _collect(
+                    kwargs, parameter.name, _convert(words.value(word, known), parameter, module)
+                )
             continue
         filled = len(args)
         required_left = any(
@@ -611,7 +638,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
         parameter = positional[min(filled, len(positional) - 1)]
         if parameter.name in kwargs:
             raise _given_twice(name, method, parameter, word, after=True)
-        value = _convert(words.take(), parameter)
+        value = _convert(words.take(), parameter, module)
         given.append(word)
         if filled < len(positional) or variadic:
             args.append(value)
@@ -817,6 +844,8 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
         label = parameter.name.upper()
         words = f"{label} ..." if parameter.name == rest else label
         described = docs.get(parameter.name, "")
+        if _takes_object(parameter, _module(method)):
+            described = f"{described} A JSON object.".strip()
         if parameter.kind == parameter.VAR_KEYWORD:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))
         elif parameter.kind == parameter.VAR_POSITIONAL:
@@ -1019,6 +1048,7 @@ def _make_client(
     """
     settings = {_command(p.name): p for p in _settings_of(cls)}
     known = _option_names(settings)
+    module = _module(cls.__init__)
     arguments: dict[str, Any] = {}
     while words:
         word = words.peek() or ""
@@ -1041,13 +1071,13 @@ def _make_client(
                 raise UsageError(f"--{option} takes no value")
             arguments[parameter.name] = False
         elif separator:
-            arguments[parameter.name] = _convert(inline, parameter)
+            arguments[parameter.name] = _convert(inline, parameter, module)
         elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
             arguments[parameter.name] = True
         else:
             if words.peek() in ("-h", "--help"):
                 raise _Help(cls)
-            arguments[parameter.name] = _convert(words.value(word, known), parameter)
+            arguments[parameter.name] = _convert(words.value(word, known), parameter, module)
     if not words:
         raise _Help(cls)
     if dry:
