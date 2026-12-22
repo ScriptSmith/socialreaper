@@ -185,9 +185,13 @@ output stopped early, as `head` does. That last stop is silent, and with
 - A word that names a step that can follow starts that step, unless the step
   before it still needs a required value (one is enough for `IDS ...`). So
   `socialreaper stackexchange questions answers` gives the answers to every
-  question, and `socialreaper youtube search comments` gives the comments on
-  every video a search with no words finds. To search for "comments", put
-  `--` before it: `socialreaper youtube search -- comments`.
+  question.
+- A search whose words are optional refuses such a word when nothing comes
+  before it, as in `socialreaper hackernews search comments`, since it could
+  mean either. `search -- comments` searches for "comments", and
+  `search --query '' comments` gives the comments on everything. After an
+  option of the search the word is the step:
+  `search --author pg comments`.
 - Its options are `--name value` or `--name=value`. A value that would
   read as another option, such as `--limit`, needs the second form. Yes-or-no
   options are `--name` and `--no-name`.

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -355,6 +356,11 @@ class Several(CliToy):
     def tagged(self, sort: str, tags: Iterable[str | int] | str | None = None) -> Posts:
         """Posts with a tag."""
         self.searched = {"sort": sort, "tags": tags}
+        return self.posts()
+
+    def listed(self, ids: Many = None) -> Posts:
+        """Posts by id, or every post."""
+        self.searched = {"ids": ids}
         return self.posts()
 
     def item(self, post_id) -> Posts:
@@ -1702,15 +1708,42 @@ class Searching(CliToy):
         return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
+@pytest.mark.parametrize("before", [(), ("--total", "5")])
+def test_a_first_word_that_could_be_a_search_or_a_step_is_refused(monkeypatch, before):
+    clients: list[CliToy] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    searching: dict[str, type[CliToy]] = {"toy": Searching}
+    argv = ["toy", "search", *before, "comments", "--limit", "1"]
+    status, out, err = run(*argv, platforms=searching)
+    assert (status, out) == (2, "")
+    assert clients[-1].server.paths == []
+    assert "search: 'comments' is a step, and could also be the words to search for" in err
+    # Both ways to write it that the message gives work.
+    for words, searched, first in (
+        (["search", "--", "comments"], "comments", "p0"),
+        (["search", "--query", "", "comments"], "", "p0c0"),
+    ):
+        assert shlex.join(words).removeprefix("search ") in err
+        status, out, err_again = run("toy", *words, "--limit", "1", platforms=searching)
+        assert status == 0, err_again
+        assert clients[-1].searched["query"] == searched
+        assert lines(out)[0]["id"] == first
+    status, out, _ = run(*argv, "--help", platforms=searching)
+    assert status == 0
+    assert out.startswith("usage: ... comments [options]")
+
+
+def test_only_the_words_of_a_search_can_be_taken_for_a_step():
+    several: dict[str, type[CliToy]] = {"toy": Several}
+    status, out, err = run("toy", "listed", "comments", "--limit", "1", platforms=several)
+    assert status == 0, err
+    assert lines(out)[0]["id"] == "p0c0"
+
+
 def test_a_word_that_names_a_step_is_the_step_unless_it_follows_a_double_dash(monkeypatch):
     clients: list[CliToy] = []
     monkeypatch.setattr(CliToy, "on_create", clients.append)
     searching: dict[str, type[CliToy]] = {"toy": Searching}
-    argv = ["toy", "search", "comments", "--limit", "1", "--total", "2"]
-    status, out, err = run(*argv, platforms=searching)
-    assert status == 0, err
-    assert clients[-1].searched == {"query": None, "sort": "new"}
-    assert [item["id"] for item in lines(out)] == ["p0c0", "p1c0"]
     status, out, err = run("toy", "search", "--", "comments", "--limit", "1", platforms=searching)
     assert status == 0, err
     assert clients[-1].searched == {"query": "comments", "sort": "new"}

@@ -598,6 +598,12 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             if p.name not in kwargs
         )
         if not forced and _command(word) in following and not required_left:
+            if not (dry or args or kwargs) and _takes_search_words(positional, module):
+                raise UsageError(
+                    f"{name}: {word!r} is a step, and could also be the words to search for; "
+                    f'write "{name} -- {word}" to search for it, or "{name} --query \'\' {word}" '
+                    "for that step on everything"
+                )
             break
         if filled >= len(positional) and not takes_rest:
             choices = f"; a step would be one of: {', '.join(following)}" if following else ""
@@ -618,6 +624,13 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     if dry:
         return object.__new__(_query_class(method) or Query)
     return method(*args, **kwargs)
+
+
+def _takes_search_words(positional: Sequence[inspect.Parameter], module: object) -> bool:
+    """Whether a step's first word is free text to search for, which could be any word."""
+    return (
+        bool(positional) and positional[0].name == "query" and str in _kinds(positional[0], module)
+    )
 
 
 def _given_twice(

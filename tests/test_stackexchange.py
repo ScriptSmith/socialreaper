@@ -381,6 +381,15 @@ def test_the_key_goes_in_the_query_string():
     assert request.headers["User-Agent"].startswith("socialreaper/")
 
 
+def test_an_empty_search_is_a_search_without_words():
+    client, transport = offline(page(), page())
+    for query in ("", None):
+        client.search(query).collect()
+    empty, none = transport.requests
+    assert "q" not in empty.params
+    assert empty == none
+
+
 def test_no_key_is_needed():
     client, transport = offline(page(), key=None)
     assert client.questions().collect() == []

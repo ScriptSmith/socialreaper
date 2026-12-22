@@ -975,7 +975,7 @@ class StackExchange(Client):
         if sort is None:
             sort = "relevance" if query else "activity"
         options = {
-            "q": query,
+            "q": query or None,
             "tagged": _vector(tagged),
             "nottagged": _vector(nottagged),
             "title": title,

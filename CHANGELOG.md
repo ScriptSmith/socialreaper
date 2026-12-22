@@ -88,6 +88,10 @@ is final. The old names are gone without aliases.
   as it was, and says so.
 - `--api-version` replaces `--version` as a setting of Facebook and Threads.
   `--version` prints the program's version wherever it is on the line.
+- `socialreaper hackernews search comments` is refused, since `comments` could
+  be the word to search for or the next step. It used to be the step, on every
+  item of the site. Write `search -- comments` or `search --query '' comments`.
+  The same goes for the searches of Stack Exchange and YouTube.
 - An option that takes one value is refused when it is given twice.
 - An argument given both as a word and as an option is refused with a message
   that names the two. It used to be Python's own error.
