@@ -89,7 +89,7 @@ def test_rfc3339():
 )
 def test_a_time_can_be_given_in_many_ways(value, seconds):
     assert epoch(value) == seconds
-    text = datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    text = (datetime(1970, 1, 1) + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
     assert rfc3339(value) == text
 
 

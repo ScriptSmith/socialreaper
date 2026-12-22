@@ -1423,6 +1423,9 @@ class _CheckpointFile:
 #: and, if it has any, a list of those that can only be given by position.
 _Step: TypeAlias = tuple[str, dict[str, Any]] | tuple[str, dict[str, Any], list[Any]]
 
+#: Where an object is in memory, as its ``repr`` says. Windows writes it in capitals.
+_ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
+
 
 def _fingerprint(query: Query[Any]) -> str:
     """Tells queries apart across runs.
@@ -1450,7 +1453,7 @@ def _fingerprint(query: Query[Any]) -> str:
         text = json.dumps([*where, query._steps], sort_keys=True, default=str)
     else:
         node = query._node.rewrite(_without_shaping)
-        text = source + re.sub(r" at 0x[0-9a-f]+", "", repr(node))
+        text = source + _ADDRESS.sub("", repr(node))
         text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -1575,7 +1578,7 @@ def _plain(value: Any) -> Any:
         return [_plain(item) for item in value]
     if isinstance(value, (date, datetime)):
         return value.isoformat()
-    return re.sub(r" at 0x[0-9a-f]+", "", repr(value))
+    return _ADDRESS.sub("", repr(value))
 
 
 class _Cursor(Generic[T]):

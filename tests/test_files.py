@@ -17,7 +17,7 @@ from socialreaper.query import _CheckpointFile
 from socialreaper.testing import Cassette
 from socialreaper.tools import write_csv, write_json, write_jsonl
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions and links")
+posix = pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions")
 
 #: Everything that writes a file and replaces the one that was there. A download is in
 #: test_tools.py, with the server that it needs.
@@ -43,12 +43,14 @@ def mode(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
+@posix
 @every_writer
 def test_a_new_file_follows_the_umask(tmp_path, write):
     write(tmp_path / "new" / "file")
     assert mode(tmp_path / "new" / "file") == 0o640
 
 
+@posix
 @every_writer
 @pytest.mark.parametrize("before", [0o600, 0o664])
 def test_a_file_keeps_its_permissions(tmp_path, write, before):
@@ -61,6 +63,7 @@ def test_a_file_keeps_its_permissions(tmp_path, write, before):
     assert list(tmp_path.iterdir()) == [path]
 
 
+@posix
 def test_a_csv_that_gains_a_column_keeps_its_permissions(tmp_path):
     path = tmp_path / "file.csv"
     write_csv([{"id": 1}], path)
@@ -86,6 +89,7 @@ def test_a_link_stays_and_its_file_is_written(tmp_path, write):
     assert list(file.parent.iterdir()) == [file]
 
 
+@posix
 def test_nobody_else_can_read_the_new_file_before_the_old_one_is_replaced(tmp_path):
     path = tmp_path / "file"
     path.write_text("old")
@@ -99,6 +103,7 @@ def test_nobody_else_can_read_the_new_file_before_the_old_one_is_replaced(tmp_pa
     assert path.read_text() == "new"
 
 
+@posix
 def test_another_group_does_not_get_what_the_old_one_could_do(tmp_path, monkeypatch):
     path = tmp_path / "file"
     path.write_text("old")
@@ -150,6 +155,7 @@ def test_two_runs_that_write_one_file_at_once_do_not_mix(tmp_path):
     assert list(tmp_path.iterdir()) == [path]
 
 
+@posix
 def test_a_file_in_a_directory_that_takes_no_new_ones_is_written_over(tmp_path):
     folder = tmp_path / "folder"
     folder.mkdir()
@@ -170,6 +176,7 @@ def test_a_file_in_a_directory_that_takes_no_new_ones_is_written_over(tmp_path):
     assert list(folder.iterdir()) == [path]
 
 
+@posix
 def test_a_file_that_is_mounted_by_itself_is_written_over(tmp_path, monkeypatch):
     path = tmp_path / "file"
     path.write_text("old and longer")

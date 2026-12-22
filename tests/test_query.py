@@ -1715,6 +1715,22 @@ print(_fingerprint(client.call("posts/list", tags={"b", "a", "c"}, since=since, 
 """
 
 
+@pytest.mark.parametrize("address", ["0x7f0b5c1d2e30", "0x000001F2A3B4C5D0"])
+def test_the_address_of_an_object_is_no_part_of_a_fingerprint(address):
+    class Named:
+        def __init__(self, address: str) -> None:
+            self.address = address
+
+        def __repr__(self) -> str:
+            return f"<function parse at {self.address}>"
+
+    def fingerprint(address: str) -> str:
+        parse: Any = Named(address)
+        return _fingerprint(Query(toy()[0], Paged(Request.get("posts"), parse)))
+
+    assert fingerprint(address) == fingerprint("0x1")
+
+
 def test_fingerprints_are_the_same_in_every_process(tmp_path):
     root = Path(__file__).parent.parent
     prints = set()

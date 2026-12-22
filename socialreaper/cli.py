@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import errno
 import importlib
 import importlib.util
 import inspect
+import io
 import json
 import logging
 import math
@@ -1557,13 +1559,16 @@ class _CsvText:
 
     Text that its encoding cannot hold is escaped, as it is in a CSV file. On
     a terminal so are the control characters in other people's text, which
-    could move the cursor or worse.
+    could move the cursor or worse. Windows would turn each newline into two
+    characters, also those inside a cell, so that is turned off.
     """
 
     def __init__(self, stream: IO[str]) -> None:
         self._stream = stream
         self._encoding = getattr(stream, "encoding", None) or "utf-8"
         self._terminal = _is_terminal(stream)
+        if isinstance(stream, io.TextIOWrapper) and not self._terminal:
+            stream.reconfigure(newline="\n")
 
     def write(self, text: str) -> None:
         if self._terminal:
@@ -1639,6 +1644,9 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
     except BrokenPipeError:
         raise
     except OSError as exc:
+        if path is None and sys.platform == "win32" and exc.errno == errno.EINVAL:
+            # What Windows says when nobody reads the pipe any more.
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE)) from exc
         name = "standard output" if path is None else str(path) or "''"
         # The rows of a CSV wait in the temporary directory, which can be full as well.
         if exc.filename is not None and exc.filename == tempfile.tempdir:

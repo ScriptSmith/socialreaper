@@ -1040,7 +1040,7 @@ def stop_on_request(number: int, how: str) -> Callable[[CliToy], None]:
         def handle(request: Request):
             if len(server.paths) == number - 1:
                 if how == "terminate":
-                    os.kill(os.getpid(), signal.SIGTERM)
+                    signal.raise_signal(signal.SIGTERM)
                     time.sleep(5)
                 raise KeyboardInterrupt
             return server(request)
@@ -3119,6 +3119,7 @@ SIGNALS = [
 ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot send a signal to a process")
 @pytest.mark.parametrize("number", SIGNALS)
 def test_a_second_signal_does_not_stop_the_output_from_being_written(tmp_path, number):
     argv = ["toy", "posts", "-o", "p.csv", "--checkpoint", "state.json"]
@@ -3188,7 +3189,7 @@ def test_a_signal_during_the_last_write_of_a_finished_run_is_ignored(tmp_path, m
 
     def stopped(self: Any, spool: Any) -> None:
         for number in SIGNALS:
-            os.kill(os.getpid(), number)
+            signal.raise_signal(number)
         finish(self, spool)
 
     monkeypatch.setattr(cli.CsvWriter, "_finish", stopped)
@@ -3373,6 +3374,8 @@ def test_a_file_that_cannot_be_written_stops_the_run_before_any_request(
         folder.chmod(0o500)
     if reason == "Permission denied" and os.access(path if path.exists() else folder, os.W_OK):
         pytest.skip("this user can write anywhere")
+    if sys.platform == "win32" and make == "in a file":
+        reason = "No such file or directory"
     before = sorted(folder.rglob("*"))
     expected = (2, "", f"socialreaper: cannot write {path}: {reason}\n")
     assert run("toy", "posts", "-o", str(path)) == expected
@@ -3544,6 +3547,8 @@ def test_a_checkpoint_that_cannot_be_read_or_written_is_one_line(tmp_path, monke
     assert (status, out) == (2, "")
     assert err.endswith("socialreaper: cannot write state.json: Permission denied\n")
     path.chmod(0)
+    if os.access(path, os.R_OK):
+        pytest.skip("a file that nobody can read needs POSIX permissions")
     message = "socialreaper: cannot read state.json: Permission denied\n"
     assert run(*argv) == (2, "", message)
     assert SERVERS[-1].paths == SERVERS[-2].paths == []

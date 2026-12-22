@@ -103,12 +103,11 @@ class LateFile:
         self._encoding = encoding
         self._newline = newline
         self._file: IO[str] | None = None
+        check_writable(path)
         if is_special(path):
             # A pipe or a device holds nothing to keep, and whatever reads a
             # pipe would take a file closed after a check for its end.
             self._open()
-        else:
-            check_writable(path)
 
     def _open(self) -> IO[str]:
         if self._file is None:
@@ -367,11 +366,11 @@ class CsvWriter:
 
     def _open_special(self) -> IO[str] | None:
         """Open a pipe or a device now, as it has nothing to keep, and check that a file can be written."""
+        check_writable(self.path)
         if is_special(self.path):
             return self.path.open(
                 "w", encoding=self._encoding, errors="backslashreplace", newline=""
             )
-        check_writable(self.path)
         return None
 
     def _has_rows(self) -> bool:

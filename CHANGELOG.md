@@ -488,6 +488,12 @@ is final. The old names are gone without aliases.
   `ConfigurationError` as `base_url` or `service` and where a method takes the
   address of an account, a post or a video. It used to end in a bare
   `ValueError`, without a checkpoint to go on from.
+- On Windows, `resumable()` continues a query built from nodes of your own. It
+  took each run for a different query, since Windows writes the address of a
+  function in capitals.
+- On Windows, `-f csv` on standard output keeps the line breaks inside a cell as
+  they are, and the command ends quietly when what reads its output stops early,
+  as with `| more`. It used to report an invalid argument.
 - `error.response.json()` works after an error has been pickled, as between two
   processes. It used to return a bare `object`.
 

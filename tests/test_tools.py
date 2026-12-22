@@ -264,7 +264,7 @@ def test_a_field_that_no_item_has_is_logged(tmp_path, caplog):
 def test_write_csv_without_flattening_or_headers(tmp_path):
     path = tmp_path / "data.csv"
     write_csv([{"a": {"b": 1}, "c": [1, "é"]}], path, flat=False, headers=False)
-    assert path.read_text() == '"{""b"": 1}","[1, ""é""]"\n'
+    assert path.read_text(encoding="utf-8") == '"{""b"": 1}","[1, ""é""]"\n'
 
 
 def test_append_without_headers_keeps_every_row_in_order(tmp_path):
@@ -555,7 +555,8 @@ def test_a_download_keeps_the_permissions_and_the_link_of_the_earlier_one(tmp_pa
     download(f"{file_server}/image.png", link)
     assert link.is_symlink()
     assert path.read_bytes() == b"\x89PNG fake image bytes"
-    assert path.stat().st_mode & 0o777 == 0o600
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_a_download_with_no_answer_is_a_network_error(tmp_path):
