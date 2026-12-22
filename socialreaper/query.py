@@ -119,6 +119,9 @@ SkipRule = type[ApiError] | Callable[[ApiError], bool]
 #: Errors that say nothing about one parent in particular.
 _NEVER_SKIPPED = (AuthenticationError, RateLimitError, NetworkError, BlockedError, SchemaError)
 
+#: Errors that the next request would most likely get as well.
+_NO_USE_ASKING = (AuthenticationError, RateLimitError, NetworkError, BlockedError)
+
 
 def _skips(rules: tuple[SkipRule, ...], error: ApiError) -> bool:
     if isinstance(error, _NEVER_SKIPPED):
@@ -551,7 +554,11 @@ class Nested(Node[U], Generic[T, U]):
     """For each item of ``parent``, the items of the node that ``child`` makes for it.
 
     With ``batch``, parent items are taken that many at a time and ``child``
-    receives a list, for APIs that look up several ids in one request.
+    receives a list, for APIs that look up several ids in one request. If
+    the parents fail part way through a batch, the items of those taken so
+    far come first and the error is raised after them. After an error that
+    another request would most likely get as well, such as a quota that is
+    used up, it is raised at once, and a later run comes back to them.
 
     Errors that ``skip`` matches end that parent's children and move on to
     the next parent instead of stopping the whole query. Each entry of
@@ -611,8 +618,16 @@ class Nested(Node[U], Generic[T, U]):
             place: State | None = None
             after: State = DONE
             size = self.batch or 1
+            problem: ApiError | None = None
             while len(values) < size:
-                step = early or (yield from _next(parents))
+                try:
+                    step = early or (yield from _next(parents))
+                except ApiError as exc:
+                    # A batch that was stopped in is not cut short: its place is for all of it.
+                    if not values or place is not None or isinstance(exc, _NO_USE_ASKING):
+                        raise
+                    problem = exc
+                    break
                 early = None
                 if isinstance(step, _End):
                     end = step
@@ -674,6 +689,8 @@ class Nested(Node[U], Generic[T, U]):
             start = after
             if last is None:
                 yield Place(self._after(after, waiting, cut))
+            if problem is not None:
+                raise problem
         if last is not None:
             return last
         if end is not None and end.state is not None:
@@ -741,7 +758,9 @@ class Lookup(Node[U], Generic[T, U]):
 
     A checkpoint holds the ids that are still to be given and the place after
     the parents they came from, so it does not depend on those parents being
-    there again. ``skip`` is as in :class:`Nested`, for one request.
+    there again. ``skip`` is as in :class:`Nested`, for one request. If the
+    parents fail before there are ``size`` of them, the objects of those taken
+    so far come first, as with a batch there.
     """
 
     parent: Node[T]
@@ -767,8 +786,15 @@ class Lookup(Node[U], Generic[T, U]):
         end: _End | None = None
         while end is None:
             asked = None if asked is None else list(asked)
+            problem: ApiError | None = None
             while asked is not None and len(asked) < self.size:
-                step = yield from _next(parents)
+                try:
+                    step = yield from _next(parents)
+                except ApiError as exc:
+                    if not left or isinstance(exc, _NO_USE_ASKING):
+                        raise
+                    problem = exc
+                    break
                 if isinstance(step, _End):
                     end = step
                     break
@@ -798,6 +824,8 @@ class Lookup(Node[U], Generic[T, U]):
                     log.warning("skipping after error: %s", exc)
                 left = []
                 yield Place(self._place(place, left, asked))
+            if problem is not None:
+                raise problem
             if end is None:
                 asked = []
         return None if end.state is None else self._place(end.state, [], asked)

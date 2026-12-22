@@ -23,6 +23,7 @@ from socialreaper import (
     Query,
     Request,
     Response,
+    Retry,
     Tumblr,
     Twitch,
     X,
@@ -528,6 +529,133 @@ def test_a_query_goes_on_once_the_way_to_the_next_page_is_back():
             next(iterator)
     client.lost = lambda request: False
     assert names(iterator) == ["p5", "p4", "p3", "p2", "p1"]
+
+
+class Failing(Library):
+    """Answers some requests with an error."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        #: The status to answer a request with, or 0 to answer it as usual.
+        self.status: Callable[[Request], int] = lambda request: 0
+
+    def __call__(self, request: Request) -> Response:
+        status = self.status(request)
+        return (
+            json_response({"message": "it broke"}, status) if status else super().__call__(request)
+        )
+
+
+def failing() -> tuple[Reader, Failing]:
+    library = Failing()
+    client = Reader(
+        transport=MockTransport(library), page_size=2, max_wait=0, retry=Retry(attempts=0)
+    )
+    instant(client)
+    return client, library
+
+
+def until_error(query: Query[Item]) -> tuple[list[str], Any, ApiError]:
+    """The items before a query fails, with the checkpoint of the error and the error itself."""
+    got: list[str] = []
+    try:
+        for item in query:
+            got += names([item])
+    except ApiError as error:
+        return got, json.loads(json.dumps(error.checkpoint)), error
+    pytest.fail("it ended without the error")
+
+
+@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize("given", [2, 4, 6])
+@pytest.mark.parametrize("status", [404, 500, None])
+def test_what_came_before_a_page_that_always_fails_is_given_in_full(chain, given, status):
+    # A cursor is the position of the last post before the page.
+    if status is None:
+        client: Reader = lossy(
+            lambda request: (
+                request.url == "posts" and int(request.params.get("cursor", 8)) == 10 - given
+            )
+        )
+    else:
+        client, library = failing()
+        library.status = lambda request: (
+            status
+            if request.url.endswith("/posts") and request.params.get("cursor") == str(8 - given)
+            else 0
+        )
+    shorter = Library()
+    shorter.posts = shorter.posts[:given]
+    want = names(CHAINS[chain](reader(shorter), None))
+
+    got, checkpoint, error = until_error(CHAINS[chain](client, None))
+    assert got == want
+    again, _, same = until_error(CHAINS[chain](client, None).resume(checkpoint))
+    assert (again, str(same)) == ([], str(error))
+    for taken in range(len(want) + 1):
+        first, checkpoint = stopped(CHAINS[chain](client, None), taken)
+        rest, _, _ = until_error(CHAINS[chain](client, None).resume(checkpoint))
+        assert first + rest == want, taken
+        # A limit that is reached first keeps the error away.
+        assert names(CHAINS[chain](client, None).limit(taken)) == want[:taken]
+
+
+def test_skip_errors_does_not_pass_over_the_list_that_a_group_comes_from():
+    client, library = failing()
+    # The third page of posts, and every request for users, which has the one id left by then.
+    library.status = lambda request: (
+        404 if request.url.endswith("/users") or request.params.get("cursor") == "4" else 0
+    )
+    got, checkpoint, error = until_error(client.posts().authors().skip_errors())
+    assert got == []
+    assert error.request is not None
+    assert error.request.url == "posts"
+    library.status = lambda request: 0
+    # The requests that were skipped are not sent again.
+    assert names(client.posts().authors().resume(checkpoint)) == ["u3", "u2"]
+
+
+@pytest.mark.parametrize("chain", ["lookup", "batch"])
+@pytest.mark.parametrize("status", [401, 429])
+def test_a_group_waits_after_an_error_that_the_next_request_would_get_too(chain, status):
+    client, library = failing()
+    sent: list[int] = []
+
+    def refuse(request: Request) -> int:
+        if request.params.get("cursor") != "4":
+            return 0
+        sent.append(len(library.requests))
+        return status
+
+    library.status = refuse
+    got, checkpoint, _ = until_error(CHAINS[chain](client, None))
+    assert sent[-1] == len(library.requests)
+    query = CHAINS[chain](failing()[0], None)
+    assert got + names(query.resume(checkpoint)) == names(query)
+
+
+@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize("status", [500, 401])
+def test_a_request_that_fails_once_loses_and_repeats_nothing(chain, status):
+    client, library = failing()
+    query = CHAINS[chain](client, None)
+    want = names(query)
+    for taken in range(len(want)):
+        first, checkpoint = stopped(query, taken)
+        library.requests.clear()
+        names(query.resume(checkpoint))
+        for position in range(len(library.requests)):
+            numbers = itertools.count()
+            library.status = lambda _, at=position, numbers=numbers: (
+                status if next(numbers) == at else 0
+            )
+            got, place, _ = until_error(query.resume(checkpoint))
+            library.status = lambda _: 0
+            got = [*first, *got, *names(query.resume(place))]
+            if chain in GROUPED:
+                assert sorted(got) == sorted(want), (taken, position)
+            else:
+                assert got == want, (taken, position)
 
 
 def rare(library: Library) -> None:

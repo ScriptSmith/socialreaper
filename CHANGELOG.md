@@ -263,6 +263,11 @@ is final. The old names are gone without aliases.
 - `paginate()` leaves out repeats on Tumblr tags and Hacker News searches by
   date, and ends at the depth limit of long Facebook lists. It used to raise
   there and lose what it had collected.
+- When a list fails part way through, items that are looked up from it several to
+  a request, such as the authors of posts, are given for all of the list that
+  arrived, and then the error is raised. Those from the last few entries used to
+  wait for the rest of their group, and never came if the list failed in every
+  run.
 - Appending to a headerless CSV file no longer drops its first row.
 - A GraphQL connection starts after the `cursor` given in the variables.
 - Bluesky pages with an empty list next to their items no longer come back
