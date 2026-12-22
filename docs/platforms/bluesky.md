@@ -161,6 +161,12 @@ An account is named by its handle (`bsky.app` or `@bsky.app`), its DID
 its bsky.app URL or its `at://` URI. Handles change and DIDs do not, so the
 client turns a handle inside a URL or URI into the DID once and uses that.
 
+Other apps for Bluesky, such as deer.social, have the same accounts and posts at
+the same paths, so a URL on any site with those paths works. The client reads
+only the path and sends nothing to that site. Where an account is expected, as in
+`profile()` and in `search(author=...)`, the URL or URI of a post, a feed or a
+list raises `ConfigurationError`.
+
 `profile(...)`, `post(...)`, `feed(...)` and `list(...)` skip their own lookup
 when only their edges are used. For that reason `with_parent()` on an edge of
 `profile(...)` adds the account as it was given, which may be a handle; give

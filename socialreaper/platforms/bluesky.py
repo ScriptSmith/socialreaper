@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, TypeVar, Unpack, cast
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
 from ..auth import Auth, _retire_secret, clean_credential
 from ..client import Client, ClientOptions
@@ -63,6 +63,7 @@ from ..ratelimit import RateLimit
 from ..transport import TransportError
 from ..util import (
     When,
+    address,
     chunks,
     compact,
     filled,
@@ -304,17 +305,45 @@ class _Located(Node[Item]):
         yield Emit({"uri": f"at://{did}/{self.collection}/{self.rkey}"}, DONE)
 
 
+def _path(value: str) -> tuple[str, ...] | None:
+    """The path of a web address, or ``None`` for a handle, a DID or a record key."""
+    # The site is ignored on purpose. Bluesky is an open network, and people use other apps for
+    # it, such as deer.social, that have the same accounts and posts at the same paths. Nothing
+    # is ever sent to the site, only a name and a key are read from the path.
+    found = address(value)
+    return None if found is None else found.parts
+
+
 def _actor(value: str) -> str:
-    """A handle or DID, from either, ``@handle``, a bsky.app profile URL or an ``at://`` URI."""
+    """A handle or DID, from either, ``@handle``, the address of a profile or an ``at://`` URI."""
     text = handle(value)
+    collection = ""
     if text.startswith("at://"):
-        return filled(text[5:].split("/", 1)[0])
-    if "://" in text:
-        parts = split_url(text).path.strip("/").split("/")
-        if len(parts) < 2 or parts[0] != "profile":
-            raise ConfigurationError(f"{value!r} is not a Bluesky profile URL")
-        return unquote(parts[1])
-    return text
+        form = "URI"
+        who, *record = filled(text[5:]).split("/")
+        collection = record[0] if record else ""
+        # A profile is a record of its own.
+        if collection in ("", "app.bsky.actor.profile"):
+            return filled(who)
+    else:
+        form = "address"
+        path = _path(text)
+        if path is None:
+            return text
+        if path[:1] == ("profile",):
+            # Up to one of its tabs, such as /followers. A post, a feed or a list has more to it.
+            if len(path) in (2, 3):
+                return path[1]
+            collection = _KINDS.get("".join(path[2:3]), "")
+    noun = _NOUNS.get(collection)
+    if noun:
+        wrong = f"is the {form} of a {noun}, which {noun}() takes: for an account, give"
+    else:
+        wrong = "is not the address of an account on Bluesky: give"
+    raise ConfigurationError(
+        f"{value!r} {wrong} its handle or its DID, or an address like "
+        "https://bsky.app/profile/bsky.app"
+    )
 
 
 def _record(value: str, collection: str) -> tuple[str, str]:
@@ -323,8 +352,8 @@ def _record(value: str, collection: str) -> tuple[str, str]:
     parts: list[str] = []
     if text.startswith("at://"):
         parts = text[5:].split("/")
-    elif "://" in text:
-        path = [unquote(part) for part in split_url(text).path.strip("/").split("/")]
+    else:
+        path = _path(text) or ()
         if len(path) == 4 and path[0] == "profile":
             parts = [path[1], _KINDS.get(path[2], ""), path[3]]
     if len(parts) != 3 or parts[1] != collection or not parts[0] or not parts[2]:
@@ -831,7 +860,8 @@ class Bluesky(Client):
         read from ``actor``, not one looked up.
 
         :param actor: A handle (``bsky.app`` or ``@bsky.app``), a DID
-            (``did:plc:...``) or a bsky.app profile URL.
+            (``did:plc:...``) or the address of a profile, on bsky.app or in another
+            app that has it at the same path.
         :raises NotFoundError: When iterated, if there is no such account.
         """
         who = _actor(actor)
@@ -842,8 +872,7 @@ class Bluesky(Client):
     def profiles(self, actors: Many, /, **params: Any) -> Profiles:
         """Several accounts, by handle, DID or profile URL. Unknown ones are left out.
 
-        :param actors: Handles (``bsky.app`` or ``@bsky.app``), DIDs
-            (``did:plc:...``) or bsky.app profile URLs.
+        :param actors: What :meth:`profile` takes, as a list or as text with commas.
         """
         wanted = unique(_actor(actor) for actor in split_list(actors))
         nodes = [
@@ -927,8 +956,8 @@ class Bluesky(Client):
         :param sort: ``latest`` or ``top``.
         :param since: Only posts from this time on.
         :param until: Only posts before this time.
-        :param author: Only posts by this account, as a handle or DID.
-        :param mentions: Only posts that mention this account.
+        :param author: Only posts by this account, given as in :meth:`profile`.
+        :param mentions: Only posts that mention this account, given the same way.
         :param language: Only posts in this language, as a code such as ``en``.
         :param domain: Only posts that link to this domain.
         :param url: Only posts that link to this URL.

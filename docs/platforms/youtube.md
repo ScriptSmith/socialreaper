@@ -116,7 +116,13 @@ except QuotaExceededError as error:
 
 A channel can be given as its id (`UC...`), its handle with or without the
 `@`, or a `youtube.com` URL of the form `/channel/<id>`, `/@handle` or
-`/user/<name>`. A video or playlist can be given as its id or its URL.
+`/user/<name>`. A video or playlist can be given as its id or its URL, and a
+comment thread as its id or the URL that YouTube gives for its first comment
+(`watch?v=<id>&lc=<id>`). URLs count on YouTube's own sites only, so that a wrong
+link is noticed: `youtube.com` and its subdomains such as `m.` and `music.`,
+`youtu.be`, `youtube-nocookie.com`, `youtubekids.com` and `youtubeeducation.com`.
+One on another site raises `ConfigurationError`.
+
 `channel()` with an id, `video()`, `videos()`, `playlist()` and
 `comment_thread()` skip the lookup request when only their edges are used
 (a channel's `videos()` and `uploads()` still ask for the one part that holds

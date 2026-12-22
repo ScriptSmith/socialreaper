@@ -27,10 +27,10 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import parse_qs
+from urllib.parse import urljoin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..auth import HeaderAuth
@@ -65,7 +65,9 @@ from ..query import (
 )
 from ..util import (
     ISO_TIME,
+    Address,
     When,
+    address,
     compact,
     filled,
     handle,
@@ -74,7 +76,6 @@ from ..util import (
     refuse_empty,
     rfc3339,
     split_list,
-    split_url,
     unique,
 )
 
@@ -101,6 +102,9 @@ except ZoneInfoNotFoundError:  # pragma: no cover - no time zone database, as on
     _PACIFIC = timezone(timedelta(hours=-8))
 
 _CHANNEL_ID = re.compile(r"UC[\w-]{22}")
+#: YouTube's own sites: the main one, those for embedded videos, for children and for schools,
+#: and the one for short links.
+_SITE = re.compile(r"([\w-]+\.)*(youtube(-nocookie|kids|education)?\.com|youtu\.be)")
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -552,58 +556,88 @@ def _until_reset(now: float) -> float:
     return max(0.0, midnight.timestamp() - now)
 
 
-def _url(text: str) -> tuple[str, list[str], dict[str, list[str]]]:
-    """The host, path segments and query of something that may be a URL without its scheme."""
-    parts = split_url(text if "://" in text else f"https://{text}")
-    segments = [segment for segment in parts.path.split("/") if segment]
-    return parts.netloc.lower(), segments, parse_qs(parts.query)
+def _address(value: Any) -> Address | None:
+    """``value`` taken apart if it is an address, and ``None`` for an id or a name.
+
+    One that is not on a site of YouTube's own has no ``parts`` and no ``query``.
+    """
+    text = str(filled(value)).strip()
+    found = address(urljoin("https://www.youtube.com", text) if text.startswith("/") else text)
+    if found is None:
+        return Address("", (), {}, "") if "/" in text else None
+    return found if _SITE.fullmatch(found.host) else replace(found, parts=(), query={})
 
 
 def _channel_selector(channel: str) -> dict[str, str]:
-    """The ``channels.list`` filter for a channel given as an id, a handle or a URL."""
-    text = filled(channel).strip()
-    if "/" in text:
-        _, segments, _ = _url(text)
-        if len(segments) >= 2 and segments[0] == "channel":
-            return {"id": segments[1]}
-        if len(segments) >= 2 and segments[0] == "user":
-            return {"forUsername": segments[1]}
-        if segments and segments[0].startswith("@"):
-            return {"forHandle": segments[0]}
-        # Custom URLs (youtube.com/c/name) have no lookup in the API.
+    """The ``channels.list`` filter for a channel given as an id, a handle or an address."""
+    found = _address(channel)
+    if found is None:
+        text = str(channel).strip()
+        if _CHANNEL_ID.fullmatch(text):
+            return {"id": text}
+        return {"forHandle": f"@{handle(text)}"}
+    kind, name = (*found.parts, "", "")[:2]
+    if kind == "channel" and name:
+        return {"id": name}
+    if kind == "user" and name:
+        return {"forUsername": name}
+    if kind.startswith("@"):
+        return {"forHandle": kind}
+    if kind == "c":
+        # Custom addresses have no lookup in the API.
         raise ConfigurationError(
             f"cannot tell which channel {channel!r} is: give its id, its @handle, "
             "or a /channel/, /@handle or /user/ URL"
         )
-    if _CHANNEL_ID.fullmatch(text):
-        return {"id": text}
-    return {"forHandle": f"@{handle(text)}"}
+    raise ConfigurationError(
+        f"{channel!r} is not the address of a channel on YouTube: "
+        "give its id, its @handle, or an address like https://www.youtube.com/@handle"
+    )
 
 
 def _video_id(video: str) -> str:
     """A video id, from the id itself or from a watch, short, live, embed or youtu.be URL."""
-    text = filled(video).strip()
-    if "/" not in text:
-        return text
-    host, segments, query = _url(text)
-    if query.get("v"):
-        return query["v"][0]
-    if host.endswith("youtu.be") and segments:
-        return segments[0]
-    if len(segments) >= 2 and segments[0] in ("shorts", "live", "embed", "v"):
-        return segments[1]
-    raise ConfigurationError(f"cannot find a video id in {video!r}")
+    found = _address(video)
+    if found is None:
+        return str(video).strip()
+    if found.query.get("v"):
+        return found.query["v"]
+    if found.host == "youtu.be" and found.parts:
+        return found.parts[0]
+    if len(found.parts) >= 2 and found.parts[0] in ("shorts", "live", "embed", "v"):
+        return found.parts[1]
+    raise ConfigurationError(
+        f"{video!r} is not the address of a video on YouTube: "
+        "give its id, or an address like https://www.youtube.com/watch?v=id"
+    )
 
 
 def _playlist_id(playlist: str) -> str:
     """A playlist id, from the id itself or from a URL with ``list=``."""
-    text = filled(playlist).strip()
-    if "/" not in text:
-        return text
-    _, _, query = _url(text)
-    if query.get("list"):
-        return query["list"][0]
-    raise ConfigurationError(f"cannot find a playlist id in {playlist!r}")
+    found = _address(playlist)
+    if found is None:
+        return str(playlist).strip()
+    if found.query.get("list"):
+        return found.query["list"]
+    raise ConfigurationError(
+        f"{playlist!r} is not the address of a playlist on YouTube: "
+        "give its id, or an address like https://www.youtube.com/playlist?list=id"
+    )
+
+
+def _thread_id(thread: str) -> str:
+    """The id of a comment thread, from the id itself or from the address of its first comment."""
+    found = _address(thread)
+    if found is None:
+        return str(thread).strip()
+    id = found.query.get("lc", "")
+    # The id of a reply is that of its thread, a dot and more.
+    if id and "." not in id:
+        return id
+    raise ConfigurationError(
+        f"{thread!r} is not the address of a comment thread on YouTube: "
+        "give its id, or an address like https://www.youtube.com/watch?v=id&lc=id"
+    )
 
 
 class YouTube(Client):
@@ -837,14 +871,16 @@ class YouTube(Client):
 
         ``.replies()`` skips the lookup and goes straight to its own request.
 
-        :param thread: The thread's id.
+        :param thread: The thread's id, or the address that YouTube gives for its
+            first comment, ``https://www.youtube.com/watch?v=<id>&lc=<id>``.
         :param text_format: ``html`` (the API's default) or ``plainText``, for
             each comment's ``textDisplay``.
         :raises NotFoundError: When iterated, if there is no such thread.
         """
-        options = compact({"part": THREAD_PARTS, "id": filled(thread), "textFormat": text_format})
+        found = _thread_id(thread)
+        options = compact({"part": THREAD_PARTS, "id": found, "textFormat": text_format})
         node = self._one("commentThreads", "comment thread", {**options, **params})
-        query = CommentThreads(self, node, known=Fixed([{"id": thread}]))
+        query = CommentThreads(self, node, known=Fixed([{"id": found}]))
         query._text_format = params.get("textFormat", text_format)
         return query
 

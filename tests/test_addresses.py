@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from socialreaper import (
+    Bluesky,
     ConfigurationError,
     GitHub,
     HackerNews,
@@ -17,6 +18,7 @@ from socialreaper import (
     Threads,
     Twitch,
     X,
+    YouTube,
 )
 from socialreaper.http import Request
 from socialreaper.testing import MockTransport, json_response
@@ -630,3 +632,190 @@ def test_a_category_on_twitch_is_found_by_its_exact_name():
         assert "does not have the exact name of the category" in refused(Twitch, start, "i", "s")
     # Names are free text, and some look a little like an address.
     assert sent(Twitch, lambda tw: tw.game("Vs.Mode/2"), "i", "s").params["name"] == "Vs.Mode/2"
+
+
+# YouTube
+
+CHANNEL = "UC16niRr50-MSBwiO3YDb3RA"
+YOUTUBE: dict[str, Callable[[Any, str], Any]] = {
+    "channel": lambda youtube, typed: youtube.channel(typed),
+    "video": lambda youtube, typed: youtube.video(typed),
+    "videos": lambda youtube, typed: youtube.videos([typed]),
+    "playlist": lambda youtube, typed: youtube.playlist(typed),
+    "comment thread": lambda youtube, typed: youtube.comment_thread(typed),
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "typed", "name", "value"),
+    [
+        ("channel", f"https://www.youtube.com/channel/{CHANNEL}/videos", "id", CHANNEL),
+        ("channel", f"https://studio.youtube.com/channel/{CHANNEL}", "id", CHANNEL),
+        ("channel", "https://m.youtube.com/@BBCNews?si=a", "forHandle", "@BBCNews"),
+        ("channel", "https://www.youtube.com/%40BBCNews", "forHandle", "@BBCNews"),
+        ("channel", "youtube.com/user/bbcnews", "forUsername", "bbcnews"),
+        ("channel", "/@BBCNews", "forHandle", "@BBCNews"),
+        ("video", "https://www.youtube.com/watch?v=v-1&t=10s", "id", "v-1"),
+        ("video", "HTTPS://YouTube.com/watch?app=desktop&v=v-1", "id", "v-1"),
+        ("video", "youtube.com/watch?v=v-1", "id", "v-1"),
+        ("video", "https://music.youtube.com/watch?v=v-1&list=PL1", "id", "v-1"),
+        ("video", "https://www.youtubekids.com/watch?v=v-1", "id", "v-1"),
+        ("video", "https://www.youtube-nocookie.com/embed/v-1?rel=0", "id", "v-1"),
+        ("video", "https://www.youtubeeducation.com/embed/v-1", "id", "v-1"),
+        ("video", "https://youtu.be/v-1?si=abc", "id", "v-1"),
+        ("video", "youtu.be/v-1", "id", "v-1"),
+        ("video", "/watch?v=v-1", "id", "v-1"),
+        ("videos", "https://m.youtube.com/shorts/v-1", "id", "v-1"),
+        ("playlist", "https://www.youtube.com/playlist?list=PL1", "id", "PL1"),
+        ("playlist", "https://music.youtube.com/playlist?list=PL1", "id", "PL1"),
+        ("playlist", "https://youtu.be/v-1?list=PL1", "id", "PL1"),
+        ("comment thread", "Ugz_1", "id", "Ugz_1"),
+        ("comment thread", "https://www.youtube.com/watch?v=v-1&lc=Ugz_1", "id", "Ugz_1"),
+    ],
+)
+def test_youtube(kind, typed, name, value):
+    assert sent(YouTube, lambda youtube: YOUTUBE[kind](youtube, typed), "k").params[name] == value
+
+
+def test_a_comment_thread_on_youtube_known_by_its_address_is_not_looked_up():
+    typed = "https://www.youtube.com/watch?v=v-1&lc=Ugz_1"
+    request = sent(YouTube, lambda youtube: youtube.comment_thread(typed).replies(), "k")
+    assert request.params["parentId"] == "Ugz_1"
+
+
+@pytest.mark.parametrize(
+    ("kind", "path", "example"),
+    [
+        ("channel", f"channel/{CHANNEL}", "https://www.youtube.com/@handle"),
+        ("channel", "@BBCNews", "https://www.youtube.com/@handle"),
+        ("channel", "user/bbcnews", "https://www.youtube.com/@handle"),
+        ("video", "watch?v=v-1", "https://www.youtube.com/watch?v=id"),
+        ("videos", "embed/v-1", "https://www.youtube.com/watch?v=id"),
+        ("playlist", "playlist?list=PL1", "https://www.youtube.com/playlist?list=id"),
+        ("comment thread", "watch?v=v-1&lc=Ugz_1", "https://www.youtube.com/watch?v=id&lc=id"),
+    ],
+)
+@pytest.mark.parametrize(
+    "site",
+    [
+        "https://evil.example/",
+        "evil.example/",
+        "//evil.example/",
+        "https://notyoutube.com/",
+        "https://youtube.com.evil.example/",
+        "https://youtube.com@evil.example/",
+        "https://evil.example/youtube.com/",
+    ],
+)
+def test_an_address_on_another_site_is_refused_on_youtube(kind, path, example, site):
+    said = refused(YouTube, lambda youtube: YOUTUBE[kind](youtube, site + path), "k")
+    noun = kind.removesuffix("s")
+    assert said.startswith(f"{site + path!r} is not the address of a {noun} on YouTube: give ")
+    assert said.endswith(f"an address like {example}")
+
+
+@pytest.mark.parametrize(
+    ("kind", "typed"),
+    [
+        ("channel", "https://www.youtube.com/watch?v=v-1"),
+        ("channel", "https://youtu.be/v-1"),
+        ("channel", "BBC/News"),
+        ("video", "https://www.youtube.com/@BBCNews"),
+        ("video", "https://youtu.be"),
+        ("video", "a/b"),
+        ("playlist", "https://www.youtube.com/watch?v=v-1"),
+        ("comment thread", "https://www.youtube.com/watch?v=v-1"),
+        # A reply has the id of its thread in front of its own.
+        ("comment thread", "https://www.youtube.com/watch?v=v-1&lc=Ugz_1.9a"),
+    ],
+)
+def test_what_is_something_else_on_youtube_is_refused(kind, typed):
+    said = refused(YouTube, lambda youtube: YOUTUBE[kind](youtube, typed), "k")
+    assert said.startswith(f"{typed!r} is not the address of a {kind} on YouTube: give ")
+
+
+# Bluesky
+
+#: Each argument for an account, with the parameter it goes into.
+BLUESKY_ACCOUNTS: dict[str, tuple[Callable[[Any, str], Any], str]] = {
+    "profile": (lambda bluesky, typed: bluesky.profile(typed), "actor"),
+    "profiles": (lambda bluesky, typed: bluesky.profiles([typed]), "actors"),
+    "author": (lambda bluesky, typed: bluesky.search("x", author=typed), "author"),
+    "mentions": (lambda bluesky, typed: bluesky.search("x", mentions=typed), "mentions"),
+}
+#: What an account makes: its path after that of the account, its collection and a step from it.
+BLUESKY_RECORDS = {
+    "post": ("post/3k", "app.bsky.feed.post", "likes"),
+    "feed": ("feed/hot", "app.bsky.feed.generator", "posts"),
+    "list": ("lists/3k", "app.bsky.graph.list", "members"),
+}
+
+
+@pytest.mark.parametrize("argument", BLUESKY_ACCOUNTS)
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "a.example",
+        "@a.example",
+        "https://bsky.app/profile/a.example",
+        "https://bsky.app/profile/a.example/followers",
+        "bsky.app/profile/a.example",
+        # Other apps for Bluesky, on their own sites.
+        "https://deer.social/profile/a.example",
+        "https://app.test:8080/profile/a.example/",
+        "at://a.example",
+        "at://a.example/app.bsky.actor.profile/self",
+    ],
+)
+def test_bluesky_accounts(argument, typed):
+    start, name = BLUESKY_ACCOUNTS[argument]
+    assert sent(Bluesky, lambda bluesky: start(bluesky, typed)).params[name] in (
+        "a.example",
+        ["a.example"],
+    )
+
+
+@pytest.mark.parametrize("kind", BLUESKY_RECORDS)
+@pytest.mark.parametrize("site", ["https://bsky.app", "https://deer.social", "app.test"])
+def test_bluesky_records_on_any_site(kind, site):
+    path, collection, step = BLUESKY_RECORDS[kind]
+    typed = f"{site}/profile/did:plc:a/{path}"
+    request = sent(Bluesky, lambda bluesky: getattr(getattr(bluesky, kind)(typed), step)())
+    assert f"at://did:plc:a/{collection}/{path.partition('/')[2]}" in request.params.values()
+
+
+@pytest.mark.parametrize("argument", BLUESKY_ACCOUNTS)
+@pytest.mark.parametrize("kind", BLUESKY_RECORDS)
+def test_what_an_account_made_is_no_account_on_bluesky(argument, kind):
+    start, _ = BLUESKY_ACCOUNTS[argument]
+    path, collection, _ = BLUESKY_RECORDS[kind]
+    for typed, form in (
+        (f"https://bsky.app/profile/a.example/{path}", "address"),
+        (f"https://deer.social/profile/a.example/{path}/liked-by", "address"),
+        (f"at://did:plc:a/{collection}/3k", "URI"),
+    ):
+        said = refused(Bluesky, lambda bluesky, typed=typed: start(bluesky, typed))
+        assert said == (
+            f"{typed!r} is the {form} of a {kind}, which {kind}() takes: for an account, give its "
+            "handle or its DID, or an address like https://bsky.app/profile/bsky.app"
+        )
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "https://bsky.app",
+        "https://bsky.app/search?q=a",
+        "https://bsky.app/profile",
+        "https://bsky.app/profile/a.example/labeler/liked-by",
+        "https://x.com/NASA",
+        "at://did:plc:a/app.bsky.feed.like/3k",
+    ],
+)
+def test_what_is_no_account_on_bluesky_is_refused(typed):
+    for start, _ in BLUESKY_ACCOUNTS.values():
+        said = refused(Bluesky, lambda bluesky, start=start: start(bluesky, typed))
+        assert said == (
+            f"{typed!r} is not the address of an account on Bluesky: give its handle or its DID, "
+            "or an address like https://bsky.app/profile/bsky.app"
+        )

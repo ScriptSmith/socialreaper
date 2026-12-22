@@ -68,6 +68,13 @@ is final. The old names are gone without aliases.
   so it only gives a warning, and so does another platform's name, such as
   `order="asc"` in a Bluesky search.
   so it only gives a warning.
+- YouTube takes addresses on its own sites only, as other platforms do.
+  `youtube.video("https://example.com/watch?v=...")` raises `ConfigurationError`,
+  where the id was read from an address on any site. `comment_thread()` takes the
+  address of a comment as well as an id.
+- `profile()`, `profiles()` and `search(author=..., mentions=...)` on Bluesky raise
+  `ConfigurationError` for the address or `at://` URI of a post, a feed or a list.
+  They used to take the account that made it.
 - What a query keeps to continue from is called a checkpoint everywhere, and
   progress is only what is shown while it runs. `save_progress()` on an iterator
   is `save_checkpoint()`, `CsvWriter` takes the iterator as `iterator` and not as

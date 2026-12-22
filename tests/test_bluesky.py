@@ -1180,7 +1180,7 @@ def test_addresses_are_taken_in_any_form():
         client.feed(POST_URL)
     with pytest.raises(ConfigurationError, match="not a Bluesky list"):
         client.list(FEED_URL)
-    with pytest.raises(ConfigurationError, match="not a Bluesky profile URL"):
+    with pytest.raises(ConfigurationError, match="not the address of an account on Bluesky"):
         client.profile("https://bsky.app/search?q=a")
 
 
