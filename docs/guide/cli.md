@@ -5,8 +5,8 @@ from a shell, with no Python to write. Install it with the `cli` extra to get
 a progress display:
 
 ```sh
-pip install "socialreaper[cli]"
-uvx "socialreaper[cli]" --help    # or run it without installing
+pip install "socialreaper[cli]>=2.0.0b1"
+uvx "socialreaper[cli]>=2.0.0b1" --help    # or run it without installing
 ```
 
 ```sh

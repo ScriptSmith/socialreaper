@@ -1,5 +1,191 @@
 # Changelog
 
+## 2.0.0b2 (unreleased)
+
+Fixes and stricter checks since 2.0.0b1, and some names that change before 2.0
+is final. The old names are gone without aliases.
+
+### Before you upgrade
+
+- Progress files of `.resumable()` and `--checkpoint` files from 2.0.0b1 are
+  refused, also those of finished queries. Finish a collection on 2.0.0b1, or
+  delete the file to start it again. Most checkpoints that you saved yourself
+  for `.resume()` are refused too, and those that are not continue correctly.
+- Code and commands that name a date range, read a list from CSV columns such
+  as `tags.0`, or set `version` on Facebook or Threads have to change. See the
+  next two sections.
+
+### Changed: library
+
+- The ends of a date range are `since` and `until` on every platform. They
+  replace `fromdate` and `todate` on Stack Exchange, `start_time` and
+  `end_time` on X, `started_at` and `ended_at` on Twitch, `published_after` and
+  `published_before` on YouTube, and `after` and `before` on Tumblr. Which of
+  them are inclusive has not changed, and the documentation now says so for
+  each platform. A date argument under a name that the method does not have
+  gives a warning.
+- `version` is `api_version` on `Facebook` and `Threads`, as on `GitHub`.
+- A list goes into one CSV cell as JSON. It used to get a column for each
+  position, so the columns depended on the items. `fields=["tags.0"]` or
+  `--select tags.0` still reads one position. `tools.flatten` takes
+  `lists=False` to leave lists whole.
+- The writers replace a file at the first item, or when the query ends without
+  any. A run that fails before that leaves the earlier file as it was.
+- `Query.continuing` is false until an earlier run has given an item or
+  finished. It used to be true as soon as there was a progress file.
+- Appending to a CSV file written with `headers=False` needs `fields`.
+- `tools.download` raises `NetworkError` when the file does not arrive whole,
+  where it raised httpx's own exceptions.
+- `clips(until=...)` on Twitch raises `ConfigurationError` without `since`,
+  since Twitch ignores an end that has no start.
+- A GraphQL query that does not select both `hasNextPage` and `endCursor`
+  raises `ConfigurationError`, and a page that promises another without a
+  cursor raises `SchemaError`. Both used to end the collection quietly.
+- An OpenAPI description that cannot be read raises `ConfigurationError` or
+  `ResponseError`, and a web page sent in its place is no longer cached.
+- `client.stats.retries` counts requests sent again after a throttle.
+
+### Changed: command line
+
+- A step that takes several ids or names takes them as words, as in
+  `socialreaper hackernews items 1 2 comments`.
+- A run that fails or is stopped before its first item leaves the output file
+  as it was, and says so.
+- `--api-version` replaces `--version` as a setting of Facebook and Threads.
+  `--version` prints the program's version wherever it is on the line.
+- An option that takes one value is refused when it is given twice.
+- An option that is missing its value is refused. It used to take the next
+  option as its value.
+- Whole-number options refuse fractions, `nan` and `inf`. `--limit 1.5` used to
+  collect two items.
+- `--no-NAME` works only for yes-or-no options. `--no-limit` used to collect
+  nothing and exit with status 0.
+- `--append`, `--skip-errors` and `--flatten` take `=true` or `=false`.
+- `fetch` writes to the file that `-o` names, and its JSON is compact in a pipe
+  or a file unless `--pretty always` is given. It used to ignore `-o` and
+  always indent.
+- `fetch` and `operations` refuse the output options they have no use for.
+- `--limit` on `paginate` and `call` works next to `--total`, and the run stops
+  at the smaller. It can be raised when a run continues from a checkpoint.
+- `--checkpoint` refuses the file that `-o` names.
+- `--load` says so when it is given a path or an empty name.
+- Help lists the options that go anywhere after every subcommand, and is no
+  longer wrapped or read as markup.
+
+### Fixed: resuming
+
+- Items are no longer lost or repeated when a list gains or loses some between
+  two runs. A checkpoint now names the items given from a page, where it used
+  to count them. Lists with numbered pages or offsets, such as most of GitHub's
+  and all of Stack Exchange's, can still shift. The
+  [guide](https://socialreaper.readthedocs.io/en/latest/guide/resuming.html)
+  says which.
+- Lookups of several ids in one request, such as YouTube's `videos()` and
+  Twitch's `team().users()`, continue with the ids still to come when the list,
+  a limit or the page size has changed. Some lost items and others started
+  their batch again.
+- A query that stopped part way through one item's children continues there
+  when newer items come first.
+- Progress is saved while no items come, so a query with a rare `where()` or a
+  mostly empty edge finishes under a daily quota.
+- A step of your own can no longer forget how many items it gave in earlier
+  runs, because only `Limited` counts them.
+- Changing the arguments of a step inherited from a mixin makes a different
+  query, which refuses the progress file of the old one.
+- Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
+  when a later run has a higher limit.
+- Closing an old iterator no longer overwrites newer progress.
+
+### Fixed: missing and repeated items
+
+- Mastodon status search no longer repeats statuses after a page with some left
+  out.
+- `paginate()` leaves out repeats on Tumblr tags and Hacker News searches by
+  date, and ends at the depth limit of long Facebook lists. It used to raise
+  there and lose what it had collected.
+- Appending to a headerless CSV file no longer drops its first row.
+- A GraphQL connection starts after the `cursor` given in the variables.
+- Bluesky pages with an empty list next to their items no longer come back
+  empty.
+
+### Fixed: credentials
+
+- `Authorization`, `Cookie` and API key headers passed to `fetch`, `paginate`
+  or `send` are dropped when a redirect leaves the platform's own hosts.
+- With a base URL that names a port, credentials go only to that port.
+- Passwords in URLs and the value of any `QueryAuth` parameter are hidden in
+  logs and error messages.
+- `refresh_token`, `password`, `app_password`, `id_token` and `secret` are
+  hidden in checkpoints and cassettes, and so are credentials given as step
+  options. Delete older checkpoint files that may hold one.
+- Threads responses that are a bare list no longer keep the access token in
+  their paging links.
+- A Twitch or Kick token, or a cookie session, is kept when the request that
+  was refused did not carry it.
+
+### Fixed: waiting and retries
+
+- No retry is sent before the time in `Retry-After`, whatever the retry policy
+  returns.
+- After a throttle that is not retried, later requests on the same client wait
+  for it too.
+- Queries that share a client no longer send requests they had queued into a
+  window that closed while they waited, and `max_wait` applies to them.
+- Repeated throttles that name a wait of one second back off.
+- GitHub GraphQL rate limits of every kind raise `RateLimitError` with the wait
+  GitHub asks for.
+- Full URLs to X's full-archive search are held to one request a second when
+  the client has a base URL with a path.
+
+### Fixed: other
+
+- Ids and names with `/` or `..` in them are quoted in the paths of GitHub, X
+  and Stack Exchange edges. `github.user("../orgs/acme").repos()` used to read
+  another endpoint.
+- X takes `exclude="reposts,replies"` as one string.
+- Stack Exchange takes floats, such as `time.time()`, for `min` and `max` when
+  sorting by date.
+- Facebook lists paged by time keep the client's base URL and the headers
+  given.
+- YouTube `replies(text_format="html")` uses the replies it already has.
+- Concurrent signed-out Bluesky searches all move to the session after a
+  refusal.
+- With `--select`, `--flatten` no longer empties the columns of a CSV file.
+- `--pretty always` and `--color always` apply to files.
+- `main()` restores the level of the `socialreaper` logger.
+- A download that fails leaves the earlier file as it was.
+- Cassettes with half of an emoji in them are saved.
+
+### For platforms of your own
+
+- Only `Limited` takes a limit. `Paged(request, parse, limit)` and
+  `Custom(run, limit)` are now `Limited(Paged(request, parse), limit)` and
+  `Limited(Custom(run), limit)`.
+- New steps: `Lookup` gets objects by id, several to a request, with
+  `Query._look_up` for edges, and `Ending` ends a list at an error that means it
+  is over. `Page.carry` hands data from one page to the next. A step can yield
+  a `Place` to record that it got further without an item.
+- `Query._key` raises `SchemaError` for an item without an `id`, before a
+  request is sent. Query classes whose items keep their id elsewhere have to
+  override it.
+- Steps inherited from a plain mixin count as part of a query, as those in the
+  class's own body do.
+- `util.takes_dates` marks a method that has no argument for its endpoint's date
+  filter.
+- The names of the options that go anywhere on the command line, such as
+  `version` and `format`, are read as those options wherever they are. Call a
+  setting or a step's argument something else.
+- New hook `Client._paged(request, limit)` returns the node that `paginate()`
+  and `call()` follow a list with.
+- `Response.credentials_sent` says whether the client added its credentials to
+  the request.
+- `Auth.invalidate()` is called only when the refused request carried
+  credentials.
+- `Client._credential_hosts()` includes the base URL's port by default when it
+  is not the usual one.
+- `socialreaper.transport.hide_param(name)` hides a query parameter in httpx's
+  log. `QueryAuth` calls it.
+
 ## 2.0.0b1 (2026-12-19)
 
 A rewrite for the APIs as they are today. See the

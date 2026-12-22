@@ -70,7 +70,9 @@ drifting apart. [](platforms.md) explains how to add a platform.
 ## Releasing
 
 1. Update the version in `pyproject.toml` (`uv version 2.0.1`) and add a
-   section to `CHANGELOG.md`.
+   section to `CHANGELOG.md`. For 2.0.0 itself, also take the
+   `>=2.0.0b1` out of the install commands in the README, the quickstart and
+   the command line guide, and change the classifier from Beta.
 2. Commit, then publish a GitHub release whose tag is the version, such as
    `v2.0.1`.
 3. The release workflow runs the tests and builds the package in one job.

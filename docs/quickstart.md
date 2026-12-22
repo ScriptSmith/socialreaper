@@ -2,20 +2,21 @@
 
 ## Install
 
-socialreaper needs Python 3.11 or later.
+socialreaper needs Python 3.11 or later. Version 2.0 is in beta, so name the
+version. Without one you get 1.0.3 until 2.0 is final.
 
 ```sh
-pip install socialreaper
+pip install "socialreaper>=2.0.0b1"
 ```
 
 or, in a project managed with [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv add socialreaper
+uv add "socialreaper>=2.0.0b1"
 ```
 
-For the [command line](guide/cli.md), install `socialreaper[cli]` instead,
-which adds a progress display.
+For the [command line](guide/cli.md), install `socialreaper[cli]>=2.0.0b1`
+instead, which adds a progress display.
 
 ## Get credentials
 
