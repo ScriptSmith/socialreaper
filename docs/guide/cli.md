@@ -39,6 +39,14 @@ the terminal, or to 79 columns when it goes to a file or a pipe. The options
 that go anywhere on the line, such as `-o` and `--total`, are only in the
 first of these.
 
+`help` is a word too, at the start or right after the platform:
+`socialreaper help`, `socialreaper help twitch user` and
+`socialreaper twitch help`. Further along the line it would be a value, so use
+`--help` there. `socialreaper platforms` prints the list of platforms alone.
+
+`python -m socialreaper` is the same command, for when the program is not on
+your `PATH`. Its help shows the commands in that form.
+
 `--load MODULE` adds the platforms a module of your own defines, and the
 `SOCIALREAPER_PLATFORMS` environment variable names modules to load on every
 run. [](own-platforms.md) describes both.
@@ -110,7 +118,7 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 | --- | --- |
 | `-o FILE`, `--output FILE` | Write to a file. `-` is standard output. |
 | `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, else `jsonl`. |
-| `--append` | Add to the file instead of replacing it. |
+| `--append` | Add to the file that `-o` names instead of replacing it. |
 | `--flatten` | Flatten nested items into one level, lists included: `user.name`, `tags.0`. For JSON and JSON Lines; CSV is the same with it or without. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
 | `--select PATHS` | Keep only these values of each item: paths separated by commas, each `PATH` or `NAME=PATH`. Can be given more than once, which adds up. |
@@ -227,12 +235,27 @@ usual.
 | `--max-wait SECONDS` | Longest rate-limit wait to sit out. `0` never waits, `-1` waits as long as it takes. The default is 15 minutes. |
 | `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. Not for `paginate` and `call`. |
 | `-v`, `-vv` | Log waits and retries, or every request, to standard error. |
+| `-q`, `--quiet` | Say nothing on standard error when all is well. |
 
 When `--skip-errors` has skipped something, the last line on standard error
 says how many errors it skipped. If neither this run nor an earlier one with the
 same checkpoint wrote any items, the run has failed. It leaves the output file
 as it was, and its checkpoint does not move on, so the same command tries what
 was skipped again.
+
+`-q` is for cron, which sends a mail for whatever a job prints:
+
+```sh
+0 6 * * * socialreaper twitch top-games --limit 100 -o ~/games.csv -q
+```
+
+It turns off the lines that ask nothing of you: how many items were written,
+that a run goes on from a checkpoint or had finished before, waits for a rate
+limit, and requests that were sent again. On a terminal it turns off the
+progress line. A run that fails still says why, how many items it wrote and how
+to go on. Skipped errors, paths of `--select` that no item had and parameters of
+`-P` that look misspelt are still named. What you ask for by name shows as well:
+the log with `-v`, and the progress line with `--progress always`.
 
 ## Exit status
 
@@ -300,6 +323,9 @@ done
 - An option with fixed values refuses any other: `--state opne` on GitHub's
   `issues` is an error that lists them, and so does the step's help. Upper and
   lower case count.
+- `--limit` and `--total` take 0 or more. Without them you get every item. A step
+  that has to be given a limit, as those of X have because X charges for each
+  item, takes `--limit none` for that.
 - `-P name=value` passes any other parameter straight to the API:
   `-P first=50`. A name the step has an option for, such as `limit`, is
   refused: use the option. If the option has fixed values, `-P` gives it one

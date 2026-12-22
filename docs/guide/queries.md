@@ -54,7 +54,7 @@ youtube.channel("@BBCNews").videos().limit(50).comments(limit=100)
 ```
 
 A limit stops the requests as well as the results: no page is fetched that
-the limit does not need.
+the limit does not need. A negative limit raises `ConfigurationError`.
 
 Without a limit a step yields everything the API has, which can be a great
 many requests. Platforms that charge per item make `limit` mandatory.

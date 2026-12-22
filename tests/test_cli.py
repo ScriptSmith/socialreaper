@@ -1504,6 +1504,88 @@ def test_only_the_general_help_has_the_options_that_go_anywhere(words):
     assert "--checkpoint FILE" in run("--help")[1]
 
 
+@pytest.mark.parametrize(
+    ("words", "same"),
+    [
+        ("help", "--help"),
+        ("--total 3 help", "--help"),
+        ("help help", "--help"),
+        ("help toy", "toy --help"),
+        ("toy help", "toy --help"),
+        ("toy --region eu -v help", "toy --help"),
+        ("help toy posts", "toy posts --help"),
+        ("toy help posts", "toy posts --help"),
+        ("help toy posts comments", "toy posts comments --help"),
+        ("help toy fetch", "toy fetch --help"),
+        ("help locked", "locked --help"),
+        ("locked help", "locked --help"),
+        ("help platforms", "platforms"),
+    ],
+)
+def test_help_is_a_word_too(words, same):
+    # Nothing here sets the token that the second one needs.
+    platforms: dict[str, type[CliToy]] = {"toy": CliToy, "locked": Locked}
+    shown = run(*words.split(), platforms=platforms)
+    assert shown == run(*same.split(), platforms=platforms)
+    assert (shown[0], shown[2]) == (0, "")
+    assert SERVERS == []
+
+
+def test_help_as_a_word_reports_mistakes():
+    for line, message in (
+        ("help nowhere", "no platform called 'nowhere'; choose from: toy"),
+        ("toy help pots", "'pots' is not a starting point"),
+        ("toy posts help", "posts has no place for 'help'"),
+    ):
+        status, out, err = run(*line.split())
+        assert (status, out) == (2, "")
+        assert message in err
+
+
+def test_a_step_or_a_platform_called_help_comes_first():
+    class Helping(CliToy):
+        """Toy API client with a step called help."""
+
+        def help(self, *, limit: int | None = 1) -> Posts:
+            """Posts that ask for help."""
+            return self.posts(limit=limit)
+
+    status, out, _ = run("toy", "help", platforms={"toy": Helping})
+    assert (status, [post["id"] for post in lines(out)]) == (0, ["p0"])
+    assert "Posts that ask for help." in run("help", "toy", "help", platforms={"toy": Helping})[1]
+    status, out, _ = run("help", "posts", "--limit", "1", platforms={"help": CliToy})
+    assert (status, [post["id"] for post in lines(out)]) == (0, ["p0"])
+
+
+def test_the_general_help_names_the_list_of_platforms():
+    text = " ".join(run("--help")[1].split())
+    assert "'socialreaper platforms' prints the list of platforms alone." in text
+    assert "'socialreaper help PLATFORM'" in text
+
+
+def module(*argv: str) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    words = [sys.executable, "-m", *argv]
+    return subprocess.run(words, capture_output=True, text=True, env=env, check=False)  # noqa: S603
+
+
+def test_the_package_runs_as_a_module():
+    program = f"{Path(sys.executable).name} -m socialreaper"
+    shown = module("socialreaper", "--help")
+    assert (shown.returncode, shown.stderr) == (0, "")
+    assert shown.stdout.startswith(f"usage: {program} [options] PLATFORM STEP")
+    for page in (shown.stdout, module("socialreaper", "twitch", "--help").stdout):
+        text = " ".join(page.split())
+        assert text.count(program) >= 3
+        # No command is shown in the other form.
+        assert "socialreaper " not in text.replace(program, "")
+    failed = module("socialreaper", "nowhere", "posts")
+    assert (failed.returncode, failed.stdout) == (2, "")
+    assert failed.stderr.startswith("socialreaper: no platform called 'nowhere'")
+    shown = module("socialreaper.cli", "twitch", "--help")
+    assert shown.stdout.startswith(f"usage: {program}.cli [options] twitch ")
+
+
 def test_help_says_when_a_word_needs_a_double_dash():
     class Numbered(Several):
         def numbered(self, id: int | str, /) -> Posts:
@@ -1655,7 +1737,10 @@ def test_usage_errors_exit_with_2():
         (("toy", "posts", "--page-size", "many"), "--page-size needs a number"),
         (("toy", "posts", "--page-size=0"), "--page-size needs a number of 1 or more, not '0'"),
         (("toy", "posts", "-f", "xml"), "--format is one of jsonl, json, csv"),
-        (("toy", "posts", "-f", "csv", "--append"), "--append needs -o FILE for CSV"),
+        (("toy", "posts", "-f", "csv", "--append"), "--append needs -o FILE, the file to add to"),
+        (("toy", "posts", "--append"), "--append needs -o FILE, the file to add to"),
+        (("toy", "posts", "-f", "json", "--append"), "--append needs -o FILE"),
+        (("toy", "paginate", "posts", "--append", "-o", "-"), "--append needs -o FILE"),
         (("toy", "--colour", "red", "posts"), "toy has no setting --colour"),
         (("toy", "fetch"), "fetch needs a path"),
         (("toy", "call", "posts/list", "oops"), "expected name=value, got 'oops'"),
@@ -1664,6 +1749,56 @@ def test_usage_errors_exit_with_2():
         status, out, err = run(*argv)
         assert (status, out) == (2, ""), argv
         assert message in err, (argv, err)
+
+
+class Priced(CliToy):
+    """Toy API client with steps that have to be given a limit, as X's have."""
+
+    def bought(self, *, limit: int | None) -> Posts:
+        """Posts that cost something."""
+        return self.posts(limit=limit)
+
+    def few(self, *, limit: int = 2) -> Posts:
+        """A few posts."""
+        return self.posts(limit=limit)
+
+
+@pytest.mark.parametrize(
+    ("line", "message"),
+    [
+        ("toy posts --limit -1", "--limit needs a number of 0 or more, not '-1'; leave it out to get every item"),
+        ("toy posts comments --limit=-5", "--limit needs a number of 0 or more, not '-5'; leave it out to get every item"),
+        ("toy bought --limit -1", "--limit needs a number of 0 or more, not '-1'; --limit none gets every item"),
+        ("toy few --limit -1", "--limit needs a number of 0 or more, not '-1'"),
+        ("toy posts --total -1", "--total needs a number of 0 or more, not '-1'; leave it out to get every item"),
+        ("--total=-1 toy fetch posts", "--total needs a number of 0 or more, not '-1'; leave it out to get every item"),
+        ("toy paginate posts --limit -1", "--limit needs a number of 0 or more, not '-1'; leave it out to get every item"),
+        ("toy call posts/list --limit=-1", "--limit needs a number of 0 or more, not '-1'; leave it out to get every item"),
+    ],
+)  # fmt: skip
+def test_a_negative_limit_is_refused(line, message):
+    assert run(*line.split(), platforms={"toy": Priced}) == (2, "", f"socialreaper: {message}\n")
+    assert all(server.paths == [] for server in SERVERS)
+
+
+def test_what_a_refused_limit_suggests_gets_every_item():
+    for line in ("posts", "bought --limit none", "bought --limit=None", "paginate posts"):
+        status, out, err = run("toy", *line.split(), platforms={"toy": Priced})
+        assert (status, len(lines(out)), err) == (0, 5, ""), line
+    for line in ("posts --limit 0", "bought --limit 0", "posts --total 0"):
+        assert run("toy", *line.split(), platforms={"toy": Priced}) == (0, "", ""), line
+
+
+@pytest.mark.parametrize("words", ["user NASA posts", "search cats"])
+def test_the_steps_of_x_take_no_limit_as_a_word(monkeypatch, words):
+    monkeypatch.setenv("SOCIALREAPER_X_BEARER_TOKEN", "t")
+    out, err = io.StringIO(), io.StringIO()
+    assert main(["x", *words.split(), "--limit", "-1"], stdout=out, stderr=err) == 2
+    assert "; --limit none gets every item\n" in err.getvalue()
+    # --total 0 sends no request.
+    argv = ["x", *words.split(), "--limit", "none", "--total", "0"]
+    err = io.StringIO()
+    assert (main(argv, stdout=out, stderr=err), err.getvalue()) == (0, "")
 
 
 PLATFORM = "It is a setting, and goes right after toy."
@@ -1897,6 +2032,75 @@ def test_verbose_leaves_the_logger_as_it_was():
         assert log.handlers == handlers
     finally:
         log.setLevel(level)
+
+
+@pytest.mark.parametrize("option", ["-q", "--quiet"])
+def test_quiet_says_nothing_when_all_is_well(tmp_path, monkeypatch, caplog, option):
+    # A long wait and a request that is sent again, before the first item.
+    answers = ((429, {"Retry-After": "760"}), 500)
+    monkeypatch.setattr(CliToy, "on_create", wait_first(*answers))
+    for fmt in ("jsonl", "csv"):
+        assert run("toy", "posts", "-o", f"p.{fmt}", option) == (0, "", "")
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+    status, _, err = run(option, "toy", "fetch", "posts")
+    assert (status, err) == (0, "")
+    # Python prints warnings of the log to standard error too.
+    assert caplog.messages == []
+    # Without it there is something to say, also after a quiet run.
+    _, _, err = run("toy", "posts", "-o", "p.jsonl", "--quiet=false")
+    assert err == ANNOUNCED.format("12m 40s") + "wrote 5 items to p.jsonl\n"
+    assert caplog.messages == ["toy: failed with 500; retrying in 1.0s"]
+
+
+def test_quiet_says_nothing_of_a_checkpoint_that_goes_well(tmp_path):
+    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    for more, count in ((["--total", "2"], 2), (["--total", "2"], 2), ([], 5), ([], 5)):
+        assert run(*argv, *more, "-q") == (0, "", "")
+        assert len(file_ids(tmp_path / "p.jsonl")) == count
+
+
+def test_quiet_still_says_what_is_odd_about_the_result(monkeypatch):
+    argv = ("toy", "posts", "comments", "-q", "-o", "c.jsonl")
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.broken.add("p1"))
+    _, _, err = run(*argv, "--skip-errors")
+    assert err == "wrote 12 items to c.jsonl; skipped 1 error\n"
+    # A run that fails says all that it says without -q.
+    failed = run(*argv)
+    assert failed[0] == 1
+    assert failed[2].endswith("wrote 3 items to c.jsonl\n")
+    assert failed == run(*(word for word in argv if word != "-q"))
+    monkeypatch.setattr(CliToy, "on_create", None)
+    _, _, err = run("toy", "posts", "-q", "-o", "p.jsonl", "--select", "id,titel")
+    assert err == (
+        "no item written had anything at titel; check the path. The last one had: id, title\n"
+    )
+    _, _, err = run("toy", "dated", "-q", "-P", "since=2030", platforms={"toy": Misread})
+    assert "did you mean -P start_time=VALUE?" in err
+
+
+def test_quiet_leaves_what_is_asked_for_by_name(monkeypatch):
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setattr(CliToy, "on_create", wait_first(500, (429, {"Retry-After": "760"})))
+    _, _, err = run("toy", "posts", "-q", "-v", "-o", "p.jsonl")
+    assert "retrying in" in err
+    assert "toy: throttled; waiting 760s" in err
+    assert "wrote" not in err
+    monkeypatch.setattr(CliToy, "on_create", None)
+    argv = ["toy", "posts", "-q", "-o", "p.jsonl"]
+    for more, shows in (([], False), (["--progress", "always"], True)):
+        err = Terminal()
+        words = [*argv, *more]
+        assert main(words, platforms={"toy": CliToy}, stdout=Terminal(), stderr=err) == 0
+        assert ("5 items" in plain(err.getvalue())) == shows
+        assert "wrote" not in err.getvalue()
+
+
+def test_quiet_does_without_the_note_that_progress_needs_rich(monkeypatch):
+    monkeypatch.setattr(cli, "_rich_installed", lambda: False)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    argv, err = ["toy", "posts", "-q", "-o", "p.jsonl"], Terminal()
+    assert main(argv, platforms={"toy": CliToy}, stdout=Terminal(), stderr=err) == 0
+    assert err.getvalue() == ""
 
 
 def test_page_size_reaches_the_client_before_any_step_is_called(monkeypatch):

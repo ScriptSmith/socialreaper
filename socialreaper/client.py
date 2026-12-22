@@ -652,7 +652,7 @@ class Client:
         The endpoint's ``maximum``, cut to :attr:`page_size` if that is set,
         then to ``limit`` if there is one, and never below ``minimum``.
 
-        :raises ConfigurationError: If ``limit`` is not a whole number.
+        :raises ConfigurationError: If ``limit`` is negative or not a whole number.
         """
         _check_limit(limit)
         size = maximum if self.page_size is None else min(maximum, self.page_size)

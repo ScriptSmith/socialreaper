@@ -100,7 +100,7 @@ _PARAM = re.compile(r"^\s*:param (\w+):\s*(.*)$")
 _TRUE = ("true", "yes", "1")
 _FALSE = ("false", "no", "0")
 
-USAGE = "socialreaper [options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
+USAGE = "[options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
 
 DOCUMENTATION = "https://socialreaper.readthedocs.io/en/latest"
 
@@ -197,6 +197,12 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
         None,
         "Log waits and retries to standard error; twice for every request.",
     ),
+    (
+        ("-q", "--quiet"),
+        None,
+        "Say nothing when all is well: no count of items, waits, retries or progress line. "
+        "Errors, skipped items and paths of --select that no item had still show.",
+    ),
     (("--version",), None, "Print the version and exit."),
     (("-h", "--help"), None, "Show help for wherever it appears on the line."),
 )
@@ -247,6 +253,7 @@ class _Settings:
     page_size: int | None = None
     load: tuple[str, ...] = ()
     verbose: int = 0
+    quiet: bool = False
     version: bool = False
 
 
@@ -271,6 +278,10 @@ class _Words:
 
     def remaining(self) -> list[str]:
         return list(self._words)
+
+    def turn_into_help(self) -> None:
+        """Read ``help WORDS``, which comes next, as ``WORDS --help``."""
+        self._words = [*self._words[1:], "--help"]
 
     def value(self, option: str, options: Collection[str] | None = None) -> str:
         """Consume the value that follows ``option``.
@@ -351,6 +362,8 @@ class _Words:
                 value = float(text)
         except ValueError:
             raise UsageError(f"{name} needs a number, not {text!r}") from None
+        if field == "total" and value < 0:
+            raise _negative(name, text)
         if field == "page_size" and value < 1:
             raise UsageError(f"{name} needs a number of 1 or more, not {text!r}")
         setattr(self.settings, field, value)
@@ -366,6 +379,22 @@ class _Words:
 
 
 # -- reading the Python API ---------------------------------------------------------
+
+
+def _program() -> str:
+    """How the command was called, which is what help tells people to type."""
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    if spec is not None and spec.name in (f"{__package__}.__main__", f"{__package__}.cli"):
+        return f"{Path(sys.executable).name} -m {spec.name.removesuffix('.__main__')}"
+    return "socialreaper"
+
+
+def _negative(
+    option: str, text: str, instead: str = "leave it out to get every item"
+) -> UsageError:
+    """The error for a negative limit. ``instead`` says how to have none, if that is possible."""
+    hint = f"; {instead}" if instead else ""
+    return UsageError(f"{option} needs a number of 0 or more, not {text!r}{hint}")
 
 
 def _command(name: str) -> str:
@@ -736,9 +765,17 @@ def _convert(
     fraction = bool(re.search(r"\bfloat\b", annotation)) or isinstance(default, float)
     if whole or fraction:
         try:
-            return int(text)
+            whole_number = int(text)
         except ValueError:
             pass
+        else:
+            if parameter is not None and parameter.name == "limit" and whole_number < 0:
+                option = _called(parameter)
+                if parameter.default is None:
+                    raise _negative(option, text)
+                without = f"{option} none gets every item" if "None" in annotation else ""
+                raise _negative(option, text, without)
+            return whole_number
         if fraction:
             try:
                 number = float(text)
@@ -1149,11 +1186,12 @@ def _described(parameter: inspect.Parameter, docs: Mapping[str, str], module: ob
 def _where_options_are(width: int) -> list[str]:
     """The end of every page but the general one, which has the run-wide options."""
     return _wrapped(
-        "socialreaper --help lists the options that go anywhere, such as -o and --total.", width
+        f"{_program()} --help lists the options that go anywhere, such as -o and --total.", width
     )
 
 
 def _general_help(platforms: Mapping[str, type[Client]], width: int = WIDTH) -> list[str]:
+    program = _program()
     options = [
         (", ".join(names) + (f" {placeholder}" if placeholder else ""), text)
         for names, placeholder, text in OPTIONS
@@ -1162,18 +1200,19 @@ def _general_help(platforms: Mapping[str, type[Client]], width: int = WIDTH) -> 
         "exit status: 0 success, 1 failed, 2 wrong command line, 3 stopped but the same command "
         "can continue later, 4 credentials missing or refused, 130 interrupted.",
         "A value that starts with - goes after --, as in: youtube video -- -kJQP7kiw5Fk",
-        "Run 'socialreaper PLATFORM --help' for a platform's steps and credentials, and add "
-        "--help after any step for its options and what can follow it.",
+        f"Run '{program} PLATFORM --help' or '{program} help PLATFORM' for a platform's steps "
+        "and credentials, and add --help after any step for its options and what can follow it. "
+        f"'{program} platforms' prints the list of platforms alone.",
     )
     return [
-        *_usage(USAGE, width),
+        *_usage(f"{program} {USAGE}", width),
         "",
         *_wrapped(
             "Collect public data from social media platforms. Steps chain like the Python API:",
             width,
         ),
         "",
-        "  socialreaper twitch user twitchdev videos --limit 20 -o videos.csv",
+        f"  {program} twitch user twitchdev videos --limit 20 -o videos.csv",
         "",
         "platforms:",
         *_table([(name, cls.title) for name, cls in platforms.items()], width=width),
@@ -1189,12 +1228,12 @@ def _general_help(platforms: Mapping[str, type[Client]], width: int = WIDTH) -> 
 
 def _example(cls: type[Client]) -> str | None:
     """The command in the docstring of a client class: an indented line that starts with it."""
-    found = re.search(r"^ +(socialreaper .+)$", inspect.getdoc(cls) or "", re.MULTILINE)
-    return found.group(1) if found else None
+    found = re.search(r"^ +socialreaper( .+)$", inspect.getdoc(cls) or "", re.MULTILINE)
+    return f"{_program()}{found.group(1)}" if found else None
 
 
 def _platform_help(cls: type[Client], width: int = WIDTH) -> list[str]:
-    usage = f"socialreaper [options] {cls.name} [settings] STEP [arguments] [STEP ...]"
+    usage = f"{_program()} [options] {cls.name} [settings] STEP [arguments] [STEP ...]"
     lines = [*_usage(usage, width), "", *_wrapped(_summary(cls) or cls.title, width)]
     example = _example(cls)
     if example:
@@ -1268,7 +1307,9 @@ _RUN_ONCE = {
     "fetch": ("--output", "--format", "--pretty", "--color"),
     "operations": (),
 }
-_ANY_COMMAND = ("--env-file", "--load", "--max-wait", "--verbose", "--version", "--help")
+_ANY_COMMAND = (
+    "--env-file", "--load", "--max-wait", "--verbose", "--quiet", "--version", "--help",
+)  # fmt: skip
 #: The ones they have no use for and take all the same. A script that adds them
 #: to every command loses nothing by it.
 _HARMLESS = {
@@ -1280,7 +1321,7 @@ _HARMLESS = {
 def _endpoint_help(cls: type[Client], command: str, width: int = WIDTH) -> list[str]:
     usage, text = _ENDPOINT_HELP[command]
     return [
-        *_usage(f"socialreaper [options] {cls.name} {usage}", width),
+        *_usage(f"{_program()} [options] {cls.name} {usage}", width),
         "",
         *_wrapped(text, min(width, WIDTH)),
         "",
@@ -1568,10 +1609,8 @@ def _writer(
 ) -> Any:
     output, fmt = settings.output, _format(settings)
     if output is None:
-        if fmt == "csv" and settings.append:
-            raise UsageError(
-                "--append needs -o FILE for CSV: on standard output it always has a header row"
-            )
+        if settings.append:
+            raise UsageError("--append needs -o FILE, the file to add to")
         if fmt == "csv":
             return _CsvStream(stdout, fields=fields)
         indent, color = _style(settings, stdout)
@@ -1606,14 +1645,8 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
 # -- running ------------------------------------------------------------------------
 
 
-def _make_client(
-    cls: type[Client], words: _Words, *, env_file: str | None = None, dry: bool = False
-) -> Client:
-    """Build the client from the environment and any settings after the platform name.
-
-    With ``dry``, the settings are read and checked, and a blank client
-    stands in for the real one, which needs no credentials.
-    """
+def _read_settings(cls: type[Client], words: _Words) -> dict[str, Any]:
+    """Read the settings after the platform name, as arguments for the client class."""
     settings = {_command(p.name): p for p in _settings_of(cls)}
     known = _option_names(settings)
     module = _module(cls.__init__)
@@ -1650,9 +1683,7 @@ def _make_client(
             arguments[parameter.name] = _convert(words.value(word, known), parameter, module)
     if not words:
         raise _Help(cls)
-    if dry:
-        return object.__new__(cls)
-    return cls.from_env(env_file=env_file or words.settings.env_file, **arguments)
+    return arguments
 
 
 def _endpoint_words(
@@ -1687,6 +1718,8 @@ def _endpoint_words(
                 words.settings.limit = int(text)
             except ValueError:
                 raise UsageError(f"--limit needs a number, not {text!r}") from None
+            if words.settings.limit < 0:
+                raise _negative("--limit", text)
             continue
         if target is None:
             target = word
@@ -1907,7 +1940,7 @@ def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | N
             "continue it; delete it to start again, or use another --checkpoint file"
         )
     if saved["query"] != about["query"]:
-        other = f"another command ({shlex.join(['socialreaper', *saved['command']])})"
+        other = f"another command ({_program()} {shlex.join(saved['command'])})"
         if saved["command"] == about["command"] and saved["source"] != about["source"]:
             other = f"this command against {saved['source']}, not {about['source']}"
         raise UsageError(
@@ -2135,6 +2168,12 @@ def _run(
     :param words: The words of the command that say what to collect, for a
         checkpoint to show.
     """
+
+    def tell(line: str) -> None:
+        """Say something that asks for nothing to be done."""
+        if not settings.quiet:
+            stderr.write(f"{line}\n")
+
     about = _about(query, words, client._source())
     limits = [limit for _, limit in query._limits]
     if settings.with_parent:
@@ -2198,19 +2237,19 @@ def _run(
                 f"{checkpoint_path} to start again."
             )
         if _is_done(resumed) or saved.get("finished") == limits:
-            stderr.write(
+            tell(
                 f"{checkpoint_path} records a finished run of this command; "
-                "delete it to run the command again\n"
+                "delete it to run the command again"
             )
             return 0
         if _reaches(resumed, total):
-            stderr.write(
+            tell(
                 f"{checkpoint_path} records {_plural(resumed['count'], 'item', 'items')}, which "
-                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more\n"
+                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more"
             )
             return 0
         query = query.resume(resumed)
-        stderr.write(f"continuing from {checkpoint_path}\n")
+        tell(f"continuing from {checkpoint_path}")
     if checkpoint_path:
         with _naming(checkpoint_path):
             check_writable(checkpoint_path)
@@ -2238,7 +2277,7 @@ def _run(
     display = (
         _ProgressLine(stderr, client, label, total, before, log_handler) if show_progress else None
     )
-    if display is None and not settings.verbose:
+    if display is None and not settings.verbose and not settings.quiet:
         _announce_waits(client, stderr)
     status = 0
     message = ""
@@ -2281,7 +2320,7 @@ def _run(
         finally:
             if isinstance(writer, CsvWriter) and writer.count >= MANY_ROWS:
                 where = settings.output or "standard output"
-                stderr.write(f"writing {writer.count:,} rows to {where}\n")
+                tell(f"writing {writer.count:,} rows to {where}")
             with _naming(settings.output):
                 if finished or writer.count:
                     writer.close()
@@ -2331,8 +2370,10 @@ def _run(
             last += f", {before + writer.count:,} in all" if before else ""
     if skipped:
         last += f"; skipped {_plural(skipped, 'error', 'errors')}"
-    if settings.output or skipped:
+    if skipped or (settings.output and status):
         stderr.write(f"{last}\n")
+    elif settings.output:
+        tell(last)
     return status
 
 
@@ -2345,7 +2386,7 @@ def _rich_installed() -> bool:
 
 def _wants_progress(settings: _Settings, stdout: IO[str], stderr: IO[str]) -> bool:
     """Whether to show a progress line: by default when it would not get in the way."""
-    if settings.progress == "never":
+    if settings.progress == "never" or (settings.quiet and settings.progress == "auto"):
         return False
     if settings.progress == "always":
         if not _rich_installed():
@@ -2385,6 +2426,11 @@ def _announce_waits(client: Client, stderr: IO[str]) -> None:
         sleep(seconds)
 
     client._sleep = announced
+
+
+def _is_no_retry(record: logging.LogRecord) -> bool:
+    """Whether a line of the log is about something other than a request that is sent again."""
+    return "retrying in" not in str(record.msg)
 
 
 def _duration(seconds: float) -> str:
@@ -2736,7 +2782,7 @@ def _before_platform(
     place, name = next(((place, name) for place, name in found if name), (len(words), None))
     cls = platforms[name] if name else None
     hint = _option_hint(option, (), cls, cls, words[place + 1 :])
-    listed = "; socialreaper --help lists the options that can"
+    listed = f"; {_program()} --help lists the options that can"
     return UsageError(f"{option} cannot come before the platform{hint or listed}")
 
 
@@ -2774,6 +2820,10 @@ def _main(
             }
             platforms = {**kept, **loaded}
         words.skip_globals()
+        while words.peek() == "help" and not _find_platform("help", platforms):
+            words.turn_into_help()
+            words.skip_globals()
+            wants_help = True
         if not words or words.peek() in ("-h", "--help"):
             raise _Help()
         name = words.take()
@@ -2791,10 +2841,16 @@ def _main(
                 f"no platform called {_shown(name)!r}; choose from: {', '.join(platforms)}{meant}"
             )
         cls = platforms[platform]
+        arguments = _read_settings(cls, words)
+        if words.peek() == "help" and "help" not in _step_names(cls):
+            words.turn_into_help()
+            wants_help = True
+            # Shows the help of the platform if the line has no step.
+            _read_settings(cls, words)
         if wants_help:
             # Help reads the line without calling anything, so it needs no credentials.
-            _build(_make_client(cls, words, dry=True), words, out, dry=True)
-        client = _make_client(cls, words, env_file=early.env_file)
+            _build(object.__new__(cls), words, out, dry=True)
+        client = cls.from_env(env_file=early.env_file, **arguments)
         # What a checkpoint shows of the command: the platform and the steps, without
         # the settings, which may hold credentials, or the run-wide options.
         query_words = [platform, *_without_credentials(_query_words(words.remaining()))]
@@ -2811,10 +2867,12 @@ def _main(
             handler.setFormatter(logging.Formatter("%(message)s"))
             log.addHandler(handler)
             log.setLevel(logging.DEBUG if settings.verbose > 1 else logging.INFO)
+        elif settings.quiet:
+            log.addFilter(_is_no_retry)
         if settings.max_wait is not None:
             client.max_wait = None if settings.max_wait < 0 else settings.max_wait
         if not isinstance(query, Query):
-            if not settings.verbose:
+            if not settings.verbose and not settings.quiet:
                 _announce_waits(client, err)
             query()
             return 0
@@ -2856,6 +2914,7 @@ def _main(
         if handler is not None:
             log.removeHandler(handler)
             log.setLevel(level)
+        log.removeFilter(_is_no_retry)
         if client is not None:
             client.close()
 

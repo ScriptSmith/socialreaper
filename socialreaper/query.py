@@ -29,6 +29,7 @@ import inspect
 import itertools
 import json
 import logging
+import operator
 import re
 import time
 from collections import Counter
@@ -1444,13 +1445,16 @@ def _test(method: str, keep: Callable[[T], bool]) -> Callable[[T], bool]:
 
 
 def _check_limit(limit: Any) -> None:
-    """Refuse a limit that is neither a whole number nor ``None``.
+    """Refuse a limit that is neither ``None`` nor a whole number of 0 or more.
 
-    :raises ConfigurationError: If it is something else, such as a string or a fraction.
+    :raises ConfigurationError: If it is something else, such as a string, a
+        fraction or a negative number.
     """
-    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, SupportsIndex)):
+    if limit is None:
+        return
+    if isinstance(limit, bool) or not isinstance(limit, SupportsIndex) or operator.index(limit) < 0:
         raise ConfigurationError(
-            f"limit must be a whole number, or None for no limit, not {limit!r}"
+            f"limit must be a whole number of 0 or more, or None for no limit, not {limit!r}"
         )
 
 
@@ -1753,7 +1757,7 @@ class Query(Generic[T]):
         :func:`~socialreaper.util.check_extra_keywords`.
 
         :raises ConfigurationError: If the method was given a limit that is
-            not a whole number.
+            negative or not a whole number.
         """
         method = getattr(type(owner), name, None)
         # A method without a limit sends a keyword of that name to the API as it is.
@@ -1861,7 +1865,7 @@ class Query(Generic[T]):
     def limit(self, count: int) -> Self:
         """At most ``count`` items in total, however many steps the query has.
 
-        :raises ConfigurationError: If ``count`` is not a whole number.
+        :raises ConfigurationError: If ``count`` is negative or not a whole number.
         """
         _check_limit(count)
         query = self._copy(Limited(self._node, count))

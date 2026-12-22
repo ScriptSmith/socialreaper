@@ -708,6 +708,23 @@ def test_a_limit_that_is_not_a_whole_number_is_refused_before_any_request(limit)
     assert client._transport.requests == []
 
 
+def test_a_negative_limit_is_refused_and_zero_is_not(collect):
+    client = searchable()
+    for ask in (
+        lambda limit: client.posts().limit(limit),
+        lambda limit: client.posts().comments(limit=limit),
+        lambda limit: client.posts(limit=limit),
+        lambda limit: client.search("cats", limit=limit),
+        lambda limit: client.paginate("posts", limit=limit),
+        lambda limit: client.call("posts/list", limit=limit),
+    ):
+        with pytest.raises(ConfigurationError, match=r"number of 0 or more, or None .* not -1$"):
+            ask(-1)
+    assert client._transport.requests == []
+    assert collect(client.posts(limit=0)) == []
+    assert collect(client.posts().limit(0)) == []
+
+
 def test_a_limit_can_be_none_or_a_whole_number_of_another_kind(collect):
     @functools.total_ordering
     class Int64:

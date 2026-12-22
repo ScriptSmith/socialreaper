@@ -29,6 +29,12 @@ is final. The old names are gone without aliases.
   On a list that is sorted newest first and has no date filter, such as an
   account's posts on Mastodon or Bluesky, it saves the requests for everything
   older, which `where()` reads.
+- `-q` or `--quiet` turns off what the command says when all is well, such as
+  "wrote 5 items", so that a cron job sends no mail. Errors, skipped items and
+  paths of `--select` that no item had still show.
+- `python -m socialreaper` runs the command.
+- `socialreaper help`, `help twitch` and `twitch help` do what `--help` does, and
+  the general help names `socialreaper platforms`.
 
 ### Changed: library
 
@@ -117,7 +123,8 @@ is final. The old names are gone without aliases.
 - `skip_errors()` and every `limit` check what they are given at once and raise
   `ConfigurationError`. `skip_errors(404)` used to fail when the first error came,
   and `skip_errors(ValueError)` never skipped anything. `limit="3"` failed after
-  the first request, and `limit=2.5` gave three items. `skip_errors()` takes
+  the first request, and `limit=2.5` gave three items. A negative limit gave
+  nothing and is refused too: `limit=None` is no limit. `skip_errors()` takes
   classes of `ApiError`, so `skip_errors(Exception)` is refused too.
 - An OpenAPI description that cannot be read raises `ConfigurationError` or
   `ResponseError`, and a web page sent in its place is no longer cached.
@@ -195,6 +202,9 @@ is final. The old names are gone without aliases.
   option as its value.
 - Whole-number options refuse fractions, `nan` and `inf`. `--limit 1.5` used to
   collect two items.
+- `--limit -1` and `--total -1` are refused. They used to collect nothing and exit
+  with status 0. `--max-wait -1` still waits as long as it takes.
+- `--append` without `-o` is refused, where it did nothing.
 - `--no-NAME` works only for yes-or-no options. `--no-limit` used to collect
   nothing and exit with status 0.
 - `--append`, `--skip-errors` and `--flatten` take `=true` or `=false`.
