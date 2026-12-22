@@ -35,7 +35,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
-from typing import IO, Any, Union, get_args, get_origin
+from typing import IO, Any, Literal, Union, get_args, get_origin
 from urllib.parse import parse_qsl, urlencode
 
 from . import credentials
@@ -457,7 +457,7 @@ def _kinds(parameter: inspect.Parameter, module: object) -> list[object]:
         found = [
             _SINGLE.get(name)
             or getattr(module, name, None)
-            or {**_SEVERAL, **_OBJECTS}.get(name.rpartition(".")[-1])
+            or {**_SEVERAL, **_OBJECTS, "Literal": Literal}.get(name.rpartition(".")[-1])
             for name in names
         ]
     else:
@@ -473,13 +473,42 @@ def _takes_one(parameter: inspect.Parameter, module: object) -> bool:
 
     A parameter not known to take a single value may take several.
     """
-    one = (*_SINGLE.values(), *_OBJECTS.values())
+    one = (*_SINGLE.values(), *_OBJECTS.values(), Literal)
     return all(kind in one for kind in _kinds(parameter, module))
 
 
 def _takes_object(parameter: inspect.Parameter, module: object) -> bool:
     """Whether a parameter takes a mapping, which is a JSON object on the command line."""
     return any(kind in _OBJECTS.values() for kind in _kinds(parameter, module))
+
+
+def _choices(parameter: inspect.Parameter, module: object) -> tuple[dict[str, Any], bool]:
+    """The values that a parameter's type lists, by how each is written.
+
+    They are in a ``Literal``, which can be behind a type alias or be what
+    the parameter takes several of. The second result says whether they are
+    all it takes, apart from ``None``.
+    """
+    kind = parameter.annotation
+    if isinstance(kind, str):
+        try:
+            kind = eval(kind, {"Literal": Literal, **vars(module)})  # noqa: S307 - the module's own code
+        except Exception:
+            # A name that is only imported for a type checker, for one.
+            return {}, False
+    choices: dict[str, Any] = {}
+    others = False
+    waiting = [kind]
+    while waiting:
+        kind = waiting.pop(0)
+        origin = get_origin(kind)
+        if origin is Literal:
+            choices.update((str(value), value) for value in get_args(kind))
+        elif origin in (Union, types.UnionType, *_SEVERAL.values()):
+            waiting += get_args(kind)
+        elif kind not in (None, type(None), ...):
+            others = True
+    return choices, bool(choices) and not others
 
 
 def _has_option(parameter: inspect.Parameter) -> bool:
@@ -516,11 +545,28 @@ def _takes_rest(method: Callable[..., Any]) -> str | None:
     return last.name if several or last.kind == last.VAR_POSITIONAL else None
 
 
-def _convert(text: str, parameter: inspect.Parameter | None, module: object = None) -> Any:
+def _convert(
+    text: str, parameter: inspect.Parameter | None, module: object = None, *, extra: bool = False
+) -> Any:
     """Turn a command-line word into the type a parameter expects.
 
     :param module: Where the method with the parameter was written.
+    :param extra: Whether ``-P`` can give the parameter a value that is not
+        one of its choices.
     """
+    choices, fixed = _choices(parameter, module) if parameter is not None else ({}, False)
+    if text in choices:
+        return choices[text]
+    if parameter is not None and fixed:
+        same = next((choice for choice in choices if choice.lower() == text.lower()), None)
+        if same is None and text.lower() == "none" and type(None) in _kinds(parameter, module):
+            return None
+        hint = ""
+        if same is not None:
+            hint = f"; did you mean {same}?"
+        elif extra and _has_option(parameter):
+            hint = f"; -P {shlex.quote(f'{parameter.name}={text}')} sends it as it is"
+        raise UsageError(f"{_called(parameter)} is one of {', '.join(choices)}, not {text!r}{hint}")
     annotation = str(parameter.annotation) if parameter is not None else ""
     default = parameter.default if parameter is not None else None
     if "None" in annotation and (
@@ -617,10 +663,20 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
                 raise UsageError(f"{name} takes no extra parameters")
             own = signature.parameters.get(key)
             if own is not None and _has_option(own):
-                raise UsageError(
-                    f"{name} has an option for {key}: use --{_command(key)} {shlex.quote(value)} "
-                    f"instead of {word}"
-                )
+                choices, fixed = _choices(own, module)
+                if value in choices or not fixed:
+                    raise UsageError(
+                        f"{name} has an option for {key}: use --{_command(key)} "
+                        f"{shlex.quote(value)} instead of {word}"
+                    )
+                # A value that the API may have learnt since, in place of the usual one.
+                if key in kwargs and _takes_one(own, module):
+                    raise UsageError(f"--{_command(key)} takes one value")
+                if own in positional[: len(given)]:
+                    earlier, label = given[positional.index(own)], key.upper()
+                    raise UsageError(
+                        f"{name}: {earlier!r} already gives the {label}, so {word} cannot"
+                    )
             _collect(kwargs, key, value)
             continue
         if word == "--":
@@ -661,15 +717,15 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
                     raise UsageError(f"--{option} takes no value")
                 _collect(kwargs, parameter.name, False)
             elif separator:
-                _collect(kwargs, parameter.name, _convert(inline, parameter, module))
+                value = _convert(inline, parameter, module, extra=takes_extra)
+                _collect(kwargs, parameter.name, value)
             elif _is_flag(parameter) and (words.peek() or "").lower() not in _TRUE + _FALSE:
                 _collect(kwargs, parameter.name, True)
             else:
                 if words.peek() in ("-h", "--help"):
                     raise _Help(method, name)
-                _collect(
-                    kwargs, parameter.name, _convert(words.value(word, known), parameter, module)
-                )
+                value = _convert(words.value(word, known), parameter, module, extra=takes_extra)
+                _collect(kwargs, parameter.name, value)
             continue
         filled = len(args)
         required_left = any(
@@ -691,7 +747,7 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
         parameter = positional[min(filled, len(positional) - 1)]
         if parameter.name in kwargs and _has_option(parameter):
             raise _given_twice(name, method, parameter, word, after=True)
-        value = _convert(words.take(), parameter, module)
+        value = _convert(words.take(), parameter, module, extra=takes_extra)
         given.append(word)
         if filled < len(positional) or variadic:
             args.append(value)
@@ -759,6 +815,17 @@ def _table(rows: Sequence[tuple[str, str]], indent: str = "  ") -> list[str]:
     return [f"{indent}{left.ljust(width)}  {right}".rstrip() for left, right in rows]
 
 
+def _described(parameter: inspect.Parameter, docs: Mapping[str, str], module: object) -> str:
+    """What the docstring says about a parameter, with its choices if it does not name them all."""
+    text = docs.get(parameter.name, "")
+    choices, fixed = _choices(parameter, module)
+    if not fixed or all(
+        re.search(rf"(?<![\w+-]){re.escape(choice)}(?![\w+-])", text) for choice in choices
+    ):
+        return text
+    return f"{text} One of {', '.join(choices)}.".strip()
+
+
 def _global_options(only: Collection[str] | None = None) -> list[str]:
     """The table of run-wide options, or of those whose long names are in ``only``."""
     return _table(
@@ -801,13 +868,13 @@ def _platform_help(cls: type[Client]) -> list[str]:
         lines += _table(variables)
     settings = _settings_of(cls)
     if settings:
-        docs = _param_docs(cls)
+        docs, module = _param_docs(cls), _module(cls.__init__)
         lines += ["", "settings (after the platform name; they override the environment):"]
         lines += _table(
             [
                 (
                     f"--{_command(p.name)}" + ("" if _is_flag(p) else f" {p.name.upper()}"),
-                    docs.get(p.name, ""),
+                    _described(p, docs, module),
                 )
                 for p in settings
             ]
@@ -900,7 +967,7 @@ def _settings_of(cls: type[Client]) -> list[inspect.Parameter]:
 
 
 def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
-    docs = _param_docs(method)
+    docs, module = _param_docs(method), _module(method)
     usage = [name]
     arguments: list[tuple[str, str]] = []
     options: list[tuple[str, str]] = []
@@ -909,8 +976,8 @@ def _method_help(name: str, method: Callable[..., Any]) -> list[str]:
     for parameter in inspect.signature(method).parameters.values():
         label = parameter.name.upper()
         words = f"{label} ..." if parameter.name == rest else label
-        described = docs.get(parameter.name, "")
-        if _takes_object(parameter, _module(method)):
+        described = _described(parameter, docs, module)
+        if _takes_object(parameter, module):
             described = f"{described} A JSON object.".strip()
         if parameter.kind == parameter.VAR_KEYWORD:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))

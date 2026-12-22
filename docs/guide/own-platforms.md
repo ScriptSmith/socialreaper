@@ -404,7 +404,9 @@ last positional argument takes every word up to the next step if it is
 `*args` or its annotation has a type for several values, such as
 `str | Iterable[str]`, and one word if not. Call the words to search for
 `query`: when they are optional, a step name right after a search is refused,
-since it could be either.
+since it could be either. An argument whose type is a `Literal`, such as
+`sort: Literal["new", "top"] = "new"`, takes only those values on the command
+line, and its help lists the ones that the docstring does not name.
 
 The names of the options that go anywhere on the line, such as `--format`,
 `--load`, `--select` and `--version`, are taken. On the command line, a

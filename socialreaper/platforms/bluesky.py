@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable, Generator, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any, ClassVar, TypeVar, Unpack, cast
+from typing import Any, ClassVar, Literal, TypeVar, Unpack, cast
 from urllib.parse import unquote, urlsplit
 
 from ..auth import Auth, _retire_secret, clean_credential
@@ -385,7 +385,14 @@ class Profiles(_Query):
         self,
         *,
         limit: int | None = None,
-        filter: str = "posts_with_replies",
+        filter: Literal[
+            "posts_with_replies",
+            "posts_no_replies",
+            "posts_and_replies_only",
+            "posts_with_media",
+            "posts_with_video",
+            "posts_and_author_threads",
+        ] = "posts_with_replies",
         include_pins: bool = False,
         **params: Any,
     ) -> Posts:
@@ -901,7 +908,7 @@ class Bluesky(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str = "latest",
+        sort: Literal["latest", "top"] = "latest",
         since: When = None,
         until: When = None,
         author: str | None = None,

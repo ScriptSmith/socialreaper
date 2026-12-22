@@ -11,13 +11,14 @@ import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime
 from types import FunctionType
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from .http import redact_params
 
 __all__ = [
     "ISO_TIME",
     "UNIX_TIME",
+    "Order",
     "check_extra_keywords",
     "chunks",
     "compact",
@@ -31,6 +32,9 @@ __all__ = [
 
 T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., Any])
+
+#: The direction of a sorted list, on every platform.
+Order = Literal["asc", "desc"]
 
 #: Patterns for ``Client._date_params``: seconds since 1970, and what :func:`rfc3339` gives.
 UNIX_TIME = r"-?\d+"

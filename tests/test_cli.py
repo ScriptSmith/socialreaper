@@ -18,7 +18,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 
 import pytest
 
@@ -26,6 +26,7 @@ from socialreaper import (
     BlockedError,
     ClientOptions,
     ConfigurationError,
+    GitHub,
     Item,
     Query,
     QuotaExceededError,
@@ -572,10 +573,160 @@ def test_help_offers_no_option_for_an_argument_without_a_name():
     assert "\narguments (also as --region REGION):\n  PLACE\n  REGION  Default: US.\n" in out
 
 
+Ranking = Literal["new", "top"]
+MaybeRanking = Literal["new", "top"] | None
+
+
+class Choosy(CliToy):
+    """Toy API client with arguments that take fixed values.
+
+    :param mode: How it runs.
+    """
+
+    env = ("token",)
+
+    def __init__(self, token: str = "good-token", mode: Ranking = "new", **options: Any) -> None:
+        super().__init__(token, **options)
+        self.mode = mode
+
+    def ranked(
+        self,
+        by: Ranking = "new",
+        *,
+        shown: Literal["none", "true", "5", "all"] | None = None,
+        kinds: Ranking | Iterable[Ranking] = "new",
+        **params: Any,
+    ) -> Posts:
+        """Posts by rank.
+
+        :param by: ``new`` (latest first) or ``top``.
+        :param shown: What to show.
+        """
+        self.searched = {"by": by, "shown": shown, "kinds": kinds, **params}
+        return self.posts()
+
+    def plain(self, *, by: Ranking = "new") -> Posts:
+        """Posts by rank, for an API without other parameters."""
+        return self.posts()
+
+
+@pytest.mark.parametrize(
+    ("words", "searched"),
+    [
+        (["top"], {"by": "top"}),
+        (["--by", "top"], {"by": "top"}),
+        # What reads as another type elsewhere stays text.
+        (["--shown", "none"], {"shown": "none"}),
+        (["--shown", "true"], {"shown": "true"}),
+        (["--shown=5"], {"shown": "5"}),
+        (["--kinds", "top", "--kinds", "new"], {"kinds": ["top", "new"]}),
+        # A value of the API that the library does not know takes the place of the default.
+        (["-P", "by=hot"], {"by": "hot"}),
+        (["-P", "shown=TRUE", "-P", "other=1"], {"shown": "TRUE", "other": "1"}),
+    ],
+)
+def test_an_option_takes_its_choices_as_they_are(monkeypatch, words, searched):
+    clients: list[Any] = []
+    monkeypatch.setattr(CliToy, "on_create", clients.append)
+    status, _, err = run("toy", "ranked", *words, platforms={"toy": Choosy})
+    assert status == 0, err
+    assert clients[-1].searched == {"by": "new", "shown": None, "kinds": "new", **searched}
+
+
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        (
+            ["ranked", "--by", "hot"],
+            "--by is one of new, top, not 'hot'; -P by=hot sends it as it is\n",
+        ),
+        (["ranked", "old one"], "--by is one of new, top, not 'old one'; -P 'by=old one' sends"),
+        (["ranked", "--by=TOP"], "--by is one of new, top, not 'TOP'; did you mean top?\n"),
+        (["ranked", "--by", "none"], "--by is one of new, top, not 'none'"),
+        (["ranked", "--shown", "false"], "--shown is one of none, true, 5, all, not 'false'"),
+        (["ranked", "--shown", "None"], "not 'None'; did you mean none?"),
+        (["ranked", "--kinds", "top", "--kinds", "x"], "--kinds is one of new, top, not 'x'"),
+        (["plain", "--by", "hot"], "--by is one of new, top, not 'hot'\n"),
+        (["ranked", "--by", "new", "--by", "top"], "--by takes one value"),
+        (["ranked", "--by", "new", "-P", "by=hot"], "--by takes one value"),
+        (["ranked", "-P", "by=hot", "--by", "new"], "--by takes one value"),
+        (["ranked", "new", "-P", "by=hot"], "ranked: 'new' already gives the BY, so -P cannot"),
+        (["ranked", "-P", "by=top"], "ranked has an option for by: use --by top instead of -P"),
+        (["--mode", "hot", "posts"], "--mode is one of new, top, not 'hot'\n"),
+    ],
+)
+def test_a_value_that_is_not_a_choice_is_refused(words, message):
+    status, out, err = run("toy", *words, platforms={"toy": Choosy})
+    assert (status, out) == (2, "")
+    assert message in err
+    assert all(server.paths == [] for server in SERVERS)
+
+
+def test_an_unlisted_value_goes_to_the_api_in_place_of_the_default():
+    transport = MockTransport([json_response([])])
+
+    class Mocked(GitHub):
+        def __init__(self, token: str | None = None) -> None:
+            super().__init__(token, transport=transport)
+
+    platforms: Any = {"github": Mocked}
+    status, _, err = run(
+        "github", "repo", "a/b", "issues", "-P", "state=triaged", platforms=platforms
+    )
+    assert status == 0, err
+    assert transport.requests[0].params["state"] == "triaged"
+
+
+def test_help_lists_the_choices_that_the_description_does_not_name():
+    platforms: dict[str, type[CliToy]] = {"toy": Choosy}
+    _, out, _ = run("toy", "ranked", "--help", platforms=platforms)
+    assert "  BY  new (latest first) or top. Default: new.\n" in out
+    assert "  --shown SHOWN  What to show. One of none, true, 5, all.\n" in out
+    assert "  --kinds KINDS  One of new, top. Default: new.\n" in out
+    _, out, _ = run("toy", "--help", platforms=platforms)
+    assert "  --mode MODE    How it runs. One of new, top.\n" in out
+
+
+@pytest.mark.parametrize(
+    ("annotation", "choices"),
+    [
+        ("Ranking", True),
+        ("Ranking | None", True),
+        ("MaybeRanking", True),
+        ("Literal['new', 'top'] | None", True),
+        ("Iterable[Ranking]", True),
+        (Ranking, True),
+        (MaybeRanking, True),
+        # These take other values too.
+        ("Ranking | int", False),
+        ("Ranking | str", False),
+        ("Many", None),
+        ("Unheard | Ranking", None),
+        (inspect.Parameter.empty, None),
+    ],
+)
+def test_choices_are_read_from_the_annotation(annotation, choices):
+    kind = inspect.Parameter.KEYWORD_ONLY
+    parameter = inspect.Parameter("by", kind, annotation=annotation)
+    values, fixed = cli._choices(parameter, sys.modules[__name__])
+    assert (list(values), fixed) == ([] if choices is None else ["new", "top"], bool(choices))
+    if values:
+        assert cli._convert("top", parameter, sys.modules[__name__]) == "top"
+
+
+def test_none_leaves_out_a_choice_that_is_optional():
+    kind = inspect.Parameter.KEYWORD_ONLY
+    parameter = inspect.Parameter("by", kind, annotation="MaybeRanking")
+    for text in ("none", "None"):
+        assert cli._convert(text, parameter, sys.modules[__name__]) is None
+
+
 @pytest.mark.parametrize(
     ("annotation", "several"),
     [
         ("Many", True),
+        ("Literal['a', 'b'] | Iterable[Literal['a', 'b']]", True),
+        ("Literal['a', 'b'] | None", False),
         ("Many | None", True),
         ("str | Iterable[str]", True),
         ("Iterable[str | int] | None", True),

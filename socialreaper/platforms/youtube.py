@@ -29,7 +29,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone, tzinfo
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -68,6 +68,9 @@ __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
 When = datetime | date | str | None
 Many = str | Iterable[str] | None
+SearchSort = Literal["relevance", "date", "rating", "title", "viewCount", "videoCount"]
+CommentSort = Literal["time", "relevance"]
+TextFormat = Literal["html", "plainText"]
 
 #: Most ids the API accepts in one lookup, and most items in one page of most lists.
 BATCH = 50
@@ -211,7 +214,7 @@ class Channels(_Query):
         *,
         limit: int | None = None,
         search_terms: str | None = None,
-        text_format: str | None = None,
+        text_format: TextFormat | None = None,
         **params: Any,
     ) -> CommentThreads:
         """The comment threads on all of each channel's videos, newest first.
@@ -237,7 +240,7 @@ class Channels(_Query):
         query: str | None = None,
         *,
         limit: int | None = None,
-        sort: str = "date",
+        sort: SearchSort = "date",
         type: str = "video",
         since: When = None,
         until: When = None,
@@ -251,8 +254,9 @@ class Channels(_Query):
 
         :param query: Text to search for. Without it, everything on the channel matches.
         :param limit: Most results per channel.
-        :param sort: ``date``, ``rating``, ``relevance``, ``title`` or ``viewCount``.
-        :param type: ``video``, ``playlist`` or ``channel``.
+        :param sort: ``date``, ``rating``, ``relevance``, ``title``, ``viewCount``
+            or, for channels, ``videoCount``.
+        :param type: ``video``, ``playlist`` or ``channel``, or several separated by commas.
         :param since: Only results published at or after this time.
         :param until: Only results published before this time.
         """
@@ -299,9 +303,9 @@ class Videos(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "time",
+        sort: CommentSort = "time",
         search_terms: str | None = None,
-        text_format: str | None = None,
+        text_format: TextFormat | None = None,
         **params: Any,
     ) -> CommentThreads:
         """The comment threads on each video.
@@ -341,9 +345,9 @@ class SearchResults(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "time",
+        sort: CommentSort = "time",
         search_terms: str | None = None,
-        text_format: str | None = None,
+        text_format: TextFormat | None = None,
         **params: Any,
     ) -> CommentThreads:
         """The comment threads on each result that is a video.
@@ -365,7 +369,7 @@ class CommentThreads(_Query):
         return query
 
     def replies(
-        self, *, limit: int | None = None, text_format: str | None = None, **params: Any
+        self, *, limit: int | None = None, text_format: TextFormat | None = None, **params: Any
     ) -> Query[Item]:
         """All the replies to each thread's top-level comment.
 
@@ -805,7 +809,7 @@ class YouTube(Client):
         return query
 
     def comment_thread(
-        self, thread: str, /, *, text_format: str | None = None, **params: Any
+        self, thread: str, /, *, text_format: TextFormat | None = None, **params: Any
     ) -> CommentThreads:
         """One comment thread by id, which is also the id of its top-level comment.
 
@@ -830,18 +834,18 @@ class YouTube(Client):
         *,
         limit: int | None = None,
         type: str = "video",
-        sort: str = "relevance",
+        sort: SearchSort = "relevance",
         channel_id: str | None = None,
         since: When = None,
         until: When = None,
         region_code: str | None = None,
         relevance_language: str | None = None,
-        safe_search: str | None = None,
-        event_type: str | None = None,
-        video_duration: str | None = None,
-        video_definition: str | None = None,
-        video_caption: str | None = None,
-        video_license: str | None = None,
+        safe_search: Literal["moderate", "none", "strict"] | None = None,
+        event_type: Literal["live", "upcoming", "completed", "none"] | None = None,
+        video_duration: Literal["short", "medium", "long", "any"] | None = None,
+        video_definition: Literal["high", "standard", "any"] | None = None,
+        video_caption: Literal["closedCaption", "none", "any"] | None = None,
+        video_license: Literal["creativeCommon", "youtube", "any"] | None = None,
         video_category_id: str | None = None,
         location: str | None = None,
         location_radius: str | None = None,
@@ -869,11 +873,13 @@ class YouTube(Client):
             comes from.
         :param relevance_language: Prefer results in this language (ISO 639-1).
         :param safe_search: ``moderate`` (the API's default), ``none`` or ``strict``.
-        :param event_type: ``live``, ``upcoming`` or ``completed`` broadcasts only.
-        :param video_duration: ``short`` (under 4 minutes), ``medium`` or ``long`` (over 20).
-        :param video_definition: ``high`` or ``standard``.
-        :param video_caption: ``closedCaption`` or ``none``.
-        :param video_license: ``creativeCommon`` or ``youtube``.
+        :param event_type: ``live``, ``upcoming`` or ``completed`` broadcasts
+            only. The API also lists ``none``, without saying what it does.
+        :param video_duration: ``short`` (under 4 minutes), ``medium``, ``long``
+            (over 20) or ``any``.
+        :param video_definition: ``high``, ``standard`` or ``any``.
+        :param video_caption: ``closedCaption``, ``none`` or ``any``.
+        :param video_license: ``creativeCommon``, ``youtube`` or ``any``.
         :param video_category_id: Only videos in this category.
         :param location: Only videos recorded near this point, as ``"lat,long"``.
             Needs ``location_radius``.

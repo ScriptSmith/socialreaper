@@ -20,7 +20,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
-from typing import Any, ClassVar, Self, TypeVar, Unpack
+from typing import Any, ClassVar, Literal, Self, TypeVar, Unpack
 from urllib.parse import quote
 
 from ..auth import QueryAuth
@@ -48,7 +48,7 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, compact, listify, takes_dates, unique
+from ..util import UNIX_TIME, Order, compact, listify, takes_dates, unique
 
 __all__ = ["StackExchange"]
 
@@ -58,6 +58,10 @@ When = datetime | date | int | float | str | None
 Bound = datetime | date | int | float | str | None
 Many = str | Iterable[str] | None
 Ids = int | str | Iterable[int | str] | None
+PostSort = Literal["activity", "creation", "votes"]
+CommentSort = Literal["creation", "votes"]
+TagSort = Literal["popular", "activity", "name"]
+SearchSort = Literal["relevance", "activity", "creation", "votes"]
 
 Q = TypeVar("Q", bound=Query[Any])
 S = TypeVar("S", bound="_Query")
@@ -124,8 +128,8 @@ class Questions(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -150,8 +154,8 @@ class Questions(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "creation",
-        order: str = "desc",
+        sort: CommentSort = "creation",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -197,8 +201,8 @@ class Answers(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "creation",
-        order: str = "desc",
+        sort: CommentSort = "creation",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -244,8 +248,8 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -268,8 +272,8 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -292,8 +296,8 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "creation",
-        order: str = "desc",
+        sort: CommentSort = "creation",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -316,8 +320,8 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "rank",
-        order: str = "desc",
+        sort: Literal["rank", "name", "type", "awarded"] = "rank",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         **params: Any,
@@ -341,8 +345,8 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "popular",
-        order: str = "desc",
+        sort: TagSort = "popular",
+        order: Order = "desc",
         **params: Any,
     ) -> Query[Item]:
         """The tags each user has been active in.
@@ -684,8 +688,8 @@ class StackExchange(Client):
         /,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: Literal["activity", "creation", "votes", "hot", "week", "month"] = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -738,8 +742,8 @@ class StackExchange(Client):
         self,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -760,8 +764,8 @@ class StackExchange(Client):
         self,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -782,8 +786,8 @@ class StackExchange(Client):
         self,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -805,8 +809,8 @@ class StackExchange(Client):
         ids: Ids = None,
         /,
         *,
-        sort: str = "activity",
-        order: str = "desc",
+        sort: PostSort = "activity",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -850,8 +854,8 @@ class StackExchange(Client):
         /,
         *,
         inname: str | None = None,
-        sort: str = "reputation",
-        order: str = "desc",
+        sort: Literal["reputation", "creation", "name", "modified"] = "reputation",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -897,8 +901,8 @@ class StackExchange(Client):
         self,
         *,
         inname: str | None = None,
-        sort: str = "popular",
-        order: str = "desc",
+        sort: TagSort = "popular",
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -939,8 +943,8 @@ class StackExchange(Client):
         answers: int | None = None,
         closed: bool | None = None,
         views: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
+        sort: SearchSort | None = None,
+        order: Order = "desc",
         since: When = None,
         until: When = None,
         min: Bound = None,
@@ -1001,8 +1005,8 @@ class StackExchange(Client):
         *,
         tagged: Many = None,
         nottagged: Many = None,
-        sort: str = "relevance",
-        order: str = "desc",
+        sort: SearchSort = "relevance",
+        order: Order = "desc",
         limit: int | None = None,
         site: str | None = None,
         **params: Any,

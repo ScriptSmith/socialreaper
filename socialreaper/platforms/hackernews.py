@@ -21,7 +21,7 @@ import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Unpack
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
 from urllib.parse import quote, urlsplit
 
 from ..client import Client, ClientOptions
@@ -557,7 +557,7 @@ class HackerNews(Client):
         self,
         query: str | None = None,
         *,
-        sort: str = "relevance",
+        sort: Literal["relevance", "date"] = "relevance",
         tags: str | Iterable[str] | None = None,
         author: str | None = None,
         story: int | str | None = None,

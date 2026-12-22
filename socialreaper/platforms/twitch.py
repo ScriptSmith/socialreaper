@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 
 from ..auth import Auth, ClientCredentialsAuth, clean_credential
 from ..client import Client, ClientOptions
@@ -40,6 +40,9 @@ __all__ = ["Twitch"]
 
 When = datetime | date | str | None
 Many = str | Iterable[str] | None
+VideoType = Literal["all", "archive", "highlight", "upload"]
+VideoSort = Literal["time", "trending", "views"]
+VideoPeriod = Literal["all", "day", "week", "month"]
 
 #: Most ids or logins Helix accepts in one request.
 BATCH = 100
@@ -81,9 +84,9 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str = "all",
-        sort: str = "time",
-        period: str = "all",
+        type: VideoType = "all",
+        sort: VideoSort = "time",
+        period: VideoPeriod = "all",
         language: str | None = None,
         **params: Any,
     ) -> Videos:
@@ -224,9 +227,9 @@ class Games(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str = "all",
-        sort: str = "time",
-        period: str = "all",
+        type: VideoType = "all",
+        sort: VideoSort = "time",
+        period: VideoPeriod = "all",
         language: str | None = None,
         **params: Any,
     ) -> Videos:
@@ -569,7 +572,7 @@ class Twitch(Client):
         user_id: Many = None,
         user_login: Many = None,
         language: Many = None,
-        type: str | None = None,
+        type: Literal["live", "all"] | None = None,
         **params: Any,
     ) -> Streams:
         """Streams that are live now, most viewers first.

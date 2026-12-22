@@ -6,7 +6,7 @@ import inspect
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from typing import get_args, get_origin
+from typing import Literal, get_args, get_origin
 
 import pytest
 
@@ -14,6 +14,7 @@ import socialreaper
 from socialreaper import Client, Query, cli, credentials
 from socialreaper.exceptions import _CredentialsError
 from socialreaper.platforms import all_platforms
+from socialreaper.util import Order
 
 ROOT = Path(__file__).parent.parent
 PLATFORMS = all_platforms()
@@ -46,6 +47,15 @@ def public_steps(cls: type) -> dict[str, object]:
         for name, member in vars(cls).items()
         if not name.startswith("_") and name not in hidden and inspect.isfunction(member)
     }
+
+
+def choices(annotation: object) -> tuple[str, ...]:
+    """The values of a ``Literal``, also of one that can be ``None`` as well."""
+    if get_origin(annotation) is Literal:
+        return get_args(annotation)
+    return next(
+        (get_args(kind) for kind in get_args(annotation) if get_origin(kind) is Literal), ()
+    )
 
 
 def query_classes(module: object) -> list[type]:
@@ -132,6 +142,7 @@ def test_steps_that_take_several_values_take_them_as_words():
                 for place, parameter in enumerate(positional):
                     if cli._takes_object(parameter, module):
                         words[place] = "{}"
+                    words[place] = next(iter(cli._choices(parameter, module)[0]), words[place])
                 line, last = cli._Words(words), positional[-1]
                 kinds = eval(last.annotation, vars(module))  # noqa: S307 - the platform's own code
                 if any(get_origin(kind) is Iterable for kind in get_args(kinds)):
@@ -219,6 +230,55 @@ def test_sort_is_the_key_and_order_the_direction(name):
                 assert parameters["order"].default in ("asc", "desc", None), where
             if "sort" in parameters:
                 assert parameters["sort"].default not in ("asc", "desc"), where
+
+
+@pytest.mark.parametrize("name", list(PLATFORMS))
+def test_fixed_choices_are_types_and_the_docstring_names_them(name):
+    cls = PLATFORMS[name]
+    module = inspect.getmodule(cls)
+    for owner in (cls, *query_classes(module)):
+        for step, method in public_steps(owner).items():
+            docs = cli._param_docs(method)
+            for parameter in inspect.signature(method).parameters.values():
+                where = f"{owner.__name__}.{step}({parameter.name}=)"
+                if parameter.name == "self":
+                    continue
+                kind = eval(parameter.annotation, vars(module))  # noqa: S307 - the platform's own code
+                values = choices(kind)
+                if parameter.name in ("sort", "order"):
+                    assert values, where
+                if parameter.name == "order":
+                    assert set(get_args(Order)) <= set(values), where
+                if values:
+                    assert parameter.default in (*values, None), where
+                    # The command line has the same values, also those that look like something else.
+                    assert cli._choices(parameter, module) == ({v: v for v in values}, True), where
+                    assert [cli._convert(v, parameter, module) for v in values] == list(values)
+                    named = re.split(r"[^\w+-]+", docs.get(parameter.name, " ".join(values)))
+                    assert set(values) <= set(named), where
+
+
+def test_a_type_checker_catches_a_value_that_is_not_a_choice(tmp_path):
+    import subprocess
+    import sys
+
+    script = tmp_path / "script.py"
+    script.write_text(
+        "from socialreaper import GitHub, Threads, YouTube\n"
+        "repo = GitHub().repo('python/cpython')\n"
+        "repo.issues(state='closed', sort='comments', order='asc')\n"
+        "YouTube('a-key').search('tea', type='video,channel', video_caption=None)\n"
+        "repo.issues(state='opne')\n"
+        "Threads('a-token').me().posts().replies(order='newest')\n"
+        "YouTube('a-key').search('tea', video_duration='shrot')\n",
+        encoding="utf-8",
+    )
+    command = [sys.executable, "-m", "ty", "check", "--output-format", "concise"]
+    result = subprocess.run(  # noqa: S603 - runs this interpreter
+        [*command, "--project", str(ROOT), str(script)], capture_output=True, text=True, check=False
+    )
+    found = re.findall(r"script\.py:(\d+):\d+: error\[([\w-]+)\]", result.stdout)
+    assert found == [(line, "invalid-argument-type") for line in ("5", "6", "7")], result.stdout
 
 
 def test_only_bluesky_has_threads_as_nested_objects():

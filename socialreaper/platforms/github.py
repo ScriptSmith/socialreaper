@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime
-from typing import Any, ClassVar, TypeVar, Unpack
+from typing import Any, ClassVar, Literal, TypeVar, Unpack
 from urllib.parse import quote, urlsplit
 
 from ..auth import Auth, BearerAuth, NoAuth
@@ -48,12 +48,27 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import compact, link_header, listify, rfc3339
+from ..util import Order, compact, link_header, listify, rfc3339
 
 __all__ = ["GitHub"]
 
 When = datetime | date | str | None
 Many = str | Iterable[str] | None
+RepoSort = Literal["full_name", "created", "updated", "pushed"]
+IssueState = Literal["open", "closed", "all"]
+IssueSearchSort = Literal[
+    "comments",
+    "reactions",
+    "reactions-+1",
+    "reactions--1",
+    "reactions-smile",
+    "reactions-thinking_face",
+    "reactions-heart",
+    "reactions-tada",
+    "interactions",
+    "created",
+    "updated",
+]
 
 Q = TypeVar("Q", bound=Query[Any])
 
@@ -158,9 +173,9 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str = "owner",
-        sort: str = "full_name",
-        order: str | None = None,
+        type: Literal["owner", "member", "all"] = "owner",
+        sort: RepoSort = "full_name",
+        order: Order | None = None,
         **params: Any,
     ) -> Repos:
         """Each user's public repositories.
@@ -192,8 +207,8 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "created",
-        order: str = "desc",
+        sort: Literal["created", "updated"] = "created",
+        order: Order = "desc",
         timestamps: bool = False,
         **params: Any,
     ) -> Repos:
@@ -238,15 +253,15 @@ class Orgs(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str = "all",
-        sort: str = "created",
-        order: str | None = None,
+        type: Literal["all", "public", "private", "forks", "sources", "member"] = "all",
+        sort: RepoSort = "created",
+        order: Order | None = None,
         **params: Any,
     ) -> Repos:
         """Each organisation's public repositories.
 
         :param limit: Most repositories per organisation.
-        :param type: ``all``, ``public``, ``forks``, ``sources`` or ``member``.
+        :param type: ``all``, ``public``, ``private``, ``forks``, ``sources`` or ``member``.
         :param sort: ``created``, ``updated``, ``pushed`` or ``full_name``.
         :param order: ``asc`` or ``desc``. GitHub's default is ``asc`` for
             ``full_name`` and ``desc`` for the rest.
@@ -279,12 +294,12 @@ class Repos(_Query):
         self,
         *,
         limit: int | None = None,
-        state: str = "open",
+        state: IssueState = "open",
         labels: Many = None,
         creator: str | None = None,
         since: When = None,
-        sort: str = "created",
-        order: str = "desc",
+        sort: Literal["created", "updated", "comments"] = "created",
+        order: Order = "desc",
         pull_requests: bool = True,
         **params: Any,
     ) -> Issues:
@@ -334,11 +349,11 @@ class Repos(_Query):
         self,
         *,
         limit: int | None = None,
-        state: str = "open",
+        state: IssueState = "open",
         head: str | None = None,
         base: str | None = None,
-        sort: str = "created",
-        order: str | None = None,
+        sort: Literal["created", "updated", "popularity", "long-running"] = "created",
+        order: Order | None = None,
         **params: Any,
     ) -> Issues:
         """Each repository's pull requests.
@@ -361,8 +376,8 @@ class Repos(_Query):
         *,
         limit: int | None = None,
         since: When = None,
-        sort: str = "created",
-        order: str | None = None,
+        sort: Literal["created", "updated"] = "created",
+        order: Order | None = None,
         **params: Any,
     ) -> Query[Item]:
         """Every comment on each repository's issues and pull requests.
@@ -457,7 +472,13 @@ class Repos(_Query):
         options = {"per_page": self._client._page_size(limit, HISTORY_PAGE), **params}
         return self._edge("stargazers/history", Query, limit, options)
 
-    def forks(self, *, limit: int | None = None, sort: str = "newest", **params: Any) -> Repos:
+    def forks(
+        self,
+        *,
+        limit: int | None = None,
+        sort: Literal["newest", "oldest", "stargazers", "watchers"] = "newest",
+        **params: Any,
+    ) -> Repos:
         """The forks of each repository.
 
         :param limit: Most forks per repository.
@@ -868,8 +889,8 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
+        sort: Literal["stars", "forks", "help-wanted-issues", "updated"] | None = None,
+        order: Order = "desc",
         **params: Any,
     ) -> Repos:
         """Repositories that match a search, best match first.
@@ -892,8 +913,8 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
+        sort: IssueSearchSort | None = None,
+        order: Order = "desc",
         **params: Any,
     ) -> Issues:
         """Issues and pull requests that match a search, best match first.
@@ -902,7 +923,9 @@ class GitHub(Client):
             ``"repo:cli/cli is:issue label:bug state:closed"``.
         :param limit: Most issues to return, up to the search cap of 1,000.
         :param sort: ``comments``, ``reactions``, ``interactions``, ``created``
-            or ``updated`` instead of best match.
+            or ``updated`` instead of best match. ``reactions-+1``, ``reactions--1``,
+            ``reactions-smile``, ``reactions-thinking_face``, ``reactions-heart``
+            and ``reactions-tada`` count one kind of reaction.
         :param order: ``desc`` or ``asc``, when ``sort`` is given.
         """
         options = {"sort": sort, "order": order, **params}
@@ -913,8 +936,8 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
+        sort: Literal["followers", "repositories", "joined"] | None = None,
+        order: Order = "desc",
         **params: Any,
     ) -> Users:
         """Users and organisations that match a search, best match first.
@@ -932,8 +955,8 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
+        sort: Literal["author-date", "committer-date"] | None = None,
+        order: Order = "desc",
         **params: Any,
     ) -> Query[Item]:
         """Commits on default branches that match a search, best match first.

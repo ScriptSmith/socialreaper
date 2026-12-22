@@ -29,7 +29,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import quote, urlsplit
 
 from ..auth import BearerAuth
@@ -743,7 +743,7 @@ class Mastodon(Client):
         *,
         limit: int | None = None,
         local: bool = False,
-        sort: str = "active",
+        sort: Literal["active", "new"] = "active",
         **params: Any,
     ) -> Accounts:
         """Accounts that chose to be listed in the instance's profile directory.

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import parse_qsl, quote, urlsplit
 
 from ..auth import QueryAuth
@@ -42,12 +42,13 @@ from ..query import (
     Query,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, compact, listify, rfc3339
+from ..util import UNIX_TIME, Order, compact, listify, rfc3339
 
 __all__ = ["Tumblr"]
 
 When = datetime | date | int | float | str | None
 Many = str | Iterable[str] | None
+TextFormat = Literal["text", "raw"]
 
 #: Most items Tumblr returns in one page. A larger ``limit`` is cut to this without an error.
 PAGE = 20
@@ -91,15 +92,16 @@ class Blogs(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str | None = None,
+        type: Literal["text", "photo", "quote", "link", "chat", "audio", "video", "answer"]
+        | None = None,
         tag: Many = None,
         since: When = None,
         until: When = None,
-        order: str | None = None,
+        order: Order | None = None,
         npf: bool = True,
         notes_info: bool = False,
         reblog_info: bool = False,
-        filter: str | None = None,
+        filter: TextFormat | None = None,
         **params: Any,
     ) -> Posts:
         """Each blog's published posts, newest first.
@@ -186,7 +188,7 @@ class Posts(_Query):
         self,
         *,
         limit: int | None = None,
-        mode: str = "all",
+        mode: Literal["all", "likes", "conversation", "rollup", "reblogs_with_tags"] = "all",
         before_timestamp: int | None = None,
         **params: Any,
     ) -> Query[Item]:
@@ -607,7 +609,7 @@ class Tumblr(Client):
         npf: bool = True,
         notes_info: bool = False,
         reblog_info: bool = False,
-        filter: str | None = None,
+        filter: TextFormat | None = None,
         **params: Any,
     ) -> Posts:
         """One post of a blog, by its id.
@@ -635,7 +637,7 @@ class Tumblr(Client):
         limit: int | None = None,
         until: When = None,
         npf: bool = True,
-        filter: str | None = None,
+        filter: TextFormat | None = None,
         **params: Any,
     ) -> Posts:
         """Posts from all of Tumblr with a tag, newest first.

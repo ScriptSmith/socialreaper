@@ -52,6 +52,11 @@ is final. The old names are gone without aliases.
   example does. `youtube.video(video="...")` raises `TypeError`. Arguments with
   an alternative, such as `twitch.user(login=None, *, id=None)`, still have
   names, and so has the `query` of a search.
+- Arguments with a fixed set of values, such as `state` on GitHub's `issues()`,
+  have those values as their type, so that an editor offers them and a type
+  checker reports `state="opne"`. It also reports a variable that is only known
+  to be a `str`. Nothing changes when the code runs, so a value that the library
+  does not know yet still goes to the API.
 - A list goes into one CSV cell as JSON. It used to get a column for each
   position, so the columns depended on the items. `fields=["tags.0"]` or
   `--select tags.0` still reads one position. `tools.flatten` takes
@@ -113,6 +118,10 @@ is final. The old names are gone without aliases.
 - An option that takes one value is refused when it is given twice.
 - What a step starts from is always given as words, as in `youtube video ID`,
   unless it has an alternative. `--video ID` and `--ids 1 --ids 2` are refused.
+- An option with fixed values, such as `--state` of GitHub's `issues`, refuses
+  any other and lists them. `-P state=VALUE` sends one that is not listed. Help
+  names the values of every such option, also where it used to say nothing, as
+  for the comments on a Facebook photo.
 - An argument given both as a word and as an option is refused with a message
   that names the two. It used to be Python's own error.
 - An option that is missing its value is refused. It used to take the next

@@ -31,7 +31,7 @@ and OAuth tokens 30 days. This client does not renew them.
 from __future__ import annotations
 
 from collections.abc import Generator, Iterable, Mapping
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import quote
 
 from ..auth import BearerAuth
@@ -296,7 +296,11 @@ class Pinterest(Client):
         return Query(self, self._one("user_account", params))
 
     def boards(
-        self, *, limit: int | None = None, privacy: str | None = None, **params: Any
+        self,
+        *,
+        limit: int | None = None,
+        privacy: Literal["PUBLIC", "PROTECTED", "SECRET", "PUBLIC_AND_SECRET", "ALL"] | None = None,
+        **params: Any,
     ) -> Boards:
         """The account's boards, and group boards it collaborates on.
 
@@ -327,7 +331,7 @@ class Pinterest(Client):
         self,
         *,
         limit: int | None = None,
-        filter: str | None = None,
+        filter: Literal["exclude_native", "exclude_repins", "has_been_promoted"] | None = None,
         creative_types: Many = None,
         include_protected: bool = False,
         metrics: bool = False,
@@ -368,7 +372,7 @@ class Pinterest(Client):
     def trending_keywords(
         self,
         region: str = "US",
-        trend_type: str = "growing",
+        trend_type: Literal["growing", "monthly", "yearly", "seasonal"] = "growing",
         *,
         limit: int | None = None,
         **params: Any,

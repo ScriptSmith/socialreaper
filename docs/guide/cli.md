@@ -244,9 +244,14 @@ done
   words. A step's help says which arguments have an option.
 - An argument that is a dictionary in Python, such as the variables of GitHub's
   `graphql`, is a JSON object: `--variables '{"owner": "cli", "name": "cli"}'`.
+- An option with fixed values refuses any other: `--state opne` on GitHub's
+  `issues` is an error that lists them, and so does the step's help. Upper and
+  lower case count.
 - `-P name=value` passes any other parameter straight to the API:
   `-P first=50`. A name the step has an option for, such as `limit`, is
-  refused: use the option.
+  refused: use the option. If the option has fixed values, `-P` gives it one
+  that is not among them, such as `-P sort=random`, for when the API knows more
+  than socialreaper does.
 
 ## Any endpoint
 

@@ -26,7 +26,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
-from typing import Any, ClassVar, Unpack
+from typing import Any, ClassVar, Literal, Unpack
 from urllib.parse import urlsplit
 
 from ..auth import BearerAuth, _retire_secret
@@ -47,7 +47,7 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import compact, listify
+from ..util import Order, compact, listify
 from ._graph import without_tokens
 
 __all__ = ["Threads"]
@@ -219,7 +219,7 @@ class Users(_Query):
         metrics: Fields = None,
         since: When = None,
         until: When = None,
-        breakdown: str | None = None,
+        breakdown: Literal["country", "city", "age", "gender"] | None = None,
         **params: Any,
     ) -> Query[Item]:
         """The user's account metrics, one item per metric.
@@ -279,7 +279,7 @@ class Posts(_Query):
         self,
         *,
         limit: int | None = None,
-        order: str = "desc",
+        order: Order = "desc",
         fields: Fields = None,
         **params: Any,
     ) -> Posts:
@@ -301,7 +301,7 @@ class Posts(_Query):
         self,
         *,
         limit: int | None = None,
-        order: str = "desc",
+        order: Order = "desc",
         fields: Fields = None,
         **params: Any,
     ) -> Posts:
@@ -609,9 +609,9 @@ class Threads(Client):
         self,
         query: str,
         *,
-        type: str = "top",
-        mode: str = "keyword",
-        media_type: str | None = None,
+        type: Literal["top", "recent"] = "top",
+        mode: Literal["keyword", "tag"] = "keyword",
+        media_type: Literal["text", "image", "video"] | None = None,
         author: str | None = None,
         since: When = None,
         until: When = None,
@@ -682,7 +682,7 @@ class Threads(Client):
         /,
         *,
         max_width: int | None = None,
-        theme: str | None = None,
+        theme: Literal["light", "dark", "auto"] | None = None,
         **params: Any,
     ) -> Query[Item]:
         """The embed code for a public post or profile, as one item.

@@ -115,6 +115,13 @@ twitch.top_games(limit=5).streams(limit=20).users()
   direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
   has other words for the direction, convert the two and refuse any other value
   with `ConfigurationError`.
+- An argument with a fixed set of values has them as its type, such as
+  `sort: Literal["created", "updated"] = "created"`, and its docstring names
+  each of them. Give a set that several methods share a name at the top of the
+  module, and take `Order` for the direction from `socialreaper/util.py`. The
+  types are for editors and type checkers: any value still goes to the API.
+  Keep `str` for a set that is open or changes often, such as languages and
+  metrics, and for text that can hold several values.
 - `replies()` gives the direct replies to each item, and `conversation()` every
   reply at any depth, as one flat list.
 - Set the API's page-size parameter with `client._page_size(limit, maximum)`,

@@ -36,7 +36,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime
-from typing import Any, ClassVar, TypeVar, Unpack
+from typing import Any, ClassVar, Literal, TypeVar, Unpack
 from urllib.parse import quote, urlsplit
 
 from ..auth import Auth, BearerAuth, clean_credential
@@ -64,6 +64,10 @@ log = logging.getLogger("socialreaper")
 
 Fields = str | Iterable[str] | None
 When = datetime | date | str | int | None
+CommentOrder = Literal["asc", "desc", "chronological", "reverse_chronological"]
+CommentFilter = Literal["toplevel", "stream"]
+Reaction = Literal["LIKE", "LOVE", "WOW", "HAHA", "SORRY", "ANGRY", "NONE"]
+Period = Literal["day", "week", "days_28", "month", "lifetime", "total_over_range"]
 
 #: Most items to ask for in one request: what the API allows on a Page's feeds.
 PAGE = 100
@@ -219,7 +223,7 @@ class Pages(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str = "uploaded",
+        type: Literal["uploaded", "profile", "tagged"] = "uploaded",
         **params: Any,
     ) -> Photos:
         """Each Page's photos.
@@ -246,7 +250,7 @@ class Pages(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str | None = None,
+        type: Literal["uploaded", "tagged"] | None = None,
         **params: Any,
     ) -> Videos:
         """Each Page's videos.
@@ -263,7 +267,7 @@ class Pages(Nodes):
         self,
         metrics: str | Iterable[str],
         *,
-        period: str | None = None,
+        period: Period | None = None,
         since: When = None,
         until: When = None,
         **params: Any,
@@ -277,8 +281,8 @@ class Pages(Nodes):
         :param metrics: One metric name or several, such as ``page_follows``
             or ``page_media_view``. Meta removes metrics often; the current
             list is in its Page Insights reference.
-        :param period: ``day``, ``week``, ``days_28`` or ``lifetime``. All of
-            those a metric has, if not given.
+        :param period: ``day``, ``week``, ``days_28``, ``month``, ``lifetime`` or
+            ``total_over_range``. All of those a metric has, if not given.
         :param since: Start of the time range. See :meth:`posts`.
         :param until: End of the time range.
         """
@@ -293,8 +297,8 @@ class Posts(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
         **params: Any,
     ) -> Comments:
@@ -321,7 +325,7 @@ class Posts(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str | None = None,
+        type: Reaction | None = None,
         **params: Any,
     ) -> Nodes:
         """The reactions to each post that the token may see.
@@ -332,7 +336,8 @@ class Posts(Nodes):
 
         :param fields: Fields to return for each reaction.
         :param limit: Most reactions per post.
-        :param type: Only ``LIKE``, ``LOVE``, ``WOW``, ``HAHA``, ``SORRY`` or ``ANGRY``.
+        :param type: Only ``LIKE``, ``LOVE``, ``WOW``, ``HAHA``, ``SORRY``,
+            ``ANGRY`` or ``NONE``.
         """
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("reactions", Nodes, limit, options)
@@ -341,7 +346,7 @@ class Posts(Nodes):
         self,
         metrics: str | Iterable[str],
         *,
-        period: str | None = None,
+        period: Period | None = None,
         since: When = None,
         until: When = None,
         **params: Any,
@@ -366,7 +371,7 @@ class Comments(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
+        order: CommentOrder | None = None,
         since: When = None,
         **params: Any,
     ) -> Comments:
@@ -381,7 +386,7 @@ class Comments(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str | None = None,
+        type: Reaction | None = None,
         **params: Any,
     ) -> Nodes:
         """The reactions to each comment that the token may see.
@@ -400,8 +405,8 @@ class Photos(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
         **params: Any,
     ) -> Comments:
@@ -420,8 +425,8 @@ class Videos(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
         **params: Any,
     ) -> Comments:
@@ -448,8 +453,8 @@ class Albums(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
         **params: Any,
     ) -> Comments:

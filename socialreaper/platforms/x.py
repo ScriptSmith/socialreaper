@@ -23,7 +23,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Unpack
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
 from urllib.parse import quote, urlsplit
 
 from ..auth import BearerAuth
@@ -663,7 +663,7 @@ class X(Client):
         until: When = None,
         since_id: str | int | None = None,
         until_id: str | int | None = None,
-        sort: str | None = None,
+        sort: Literal["recency", "relevancy"] | None = None,
         fields: Many = None,
         expansions: Many = None,
         user_fields: Many = None,
