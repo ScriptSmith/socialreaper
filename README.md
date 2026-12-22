@@ -11,39 +11,52 @@ Pinterest, Stack Exchange, Threads, Tumblr, Twitch, X, and YouTube.
 ![On the command line, socialreaper writes the comments on every video of a YouTube channel to a CSV file while a progress line counts them. It saves an X account's posts to a JSON Lines file with a checkpoint: it waits out the rate limit and stops at Ctrl-C, saving its progress, and the same command run again continues to the end. Then, in Python's asyncio REPL, it prints a Bluesky account's three newest posts, collects pins from Pinterest, livestreams on Kick, posts on a Mastodon hashtag and the top 30 Hacker News stories at the same time with asyncio.gather, and prints the top three stories](https://raw.githubusercontent.com/ScriptSmith/socialreaper/main/docs/demo.svg)
 
 ```python
-from socialreaper import Bluesky, Facebook, Pinterest, Twitch, X, YouTube
+from socialreaper import Bluesky, HackerNews, Mastodon
 from socialreaper.tools import write_csv, write_jsonl
+
+hackernews = HackerNews()
+bluesky = Bluesky()
+mastodon = Mastodon("https://mastodon.social")
+
+queries = {
+    "hackernews": hackernews.search("chess", limit=5).comments(limit=20),
+    "bluesky": bluesky.profile("bsky.app").posts(limit=100),
+    "mastodon": mastodon.hashtag("chess", limit=100),
+}
+for platform, query in queries.items():
+    write_jsonl(query, f"{platform}.jsonl")
+
+stories = hackernews.search("chess", limit=500)
+popular = stories.where(lambda story: story["points"] > 100)
+write_csv(popular.select("title", "points", "url"), "popular.csv")
+```
+
+These three need no account, so this runs as it is. With a key from each of the
+others, the same loop collects from them too:
+
+```python
+from socialreaper import Pinterest, Twitch, X, YouTube
 
 youtube = YouTube.from_env()
 x = X.from_env()
-bluesky = Bluesky()
-facebook = Facebook.from_env()
 twitch = Twitch.from_env()
 pinterest = Pinterest.from_env()
 
 queries = {
     "youtube": youtube.search("chess", limit=10).comments(limit=100),
-    "x": x.search("#chess", limit=100),
-    "bluesky": bluesky.search("#chess", limit=100),
-    "facebook": facebook.page("chess").posts(limit=10).comments(limit=100),
+    "x": x.search("#chess", limit=100),  # X bills every post it returns
     "twitch": twitch.game("Chess").clips(limit=100),
     "pinterest": pinterest.trending_keywords(include_keywords="chess"),
 }
-for platform, query in queries.items():
-    write_jsonl(query, f"{platform}.jsonl")
-
-videos = twitch.game("Chess").videos(limit=500)
-popular = videos.where(lambda video: video["view_count"] > 1_000)
-write_csv(popular.select("title", "view_count", "url"), "popular.csv")
 ```
 
 From the command line:
 
 ```sh
+socialreaper hackernews search chess --limit 5 comments --limit 20 -o hackernews.jsonl
+socialreaper bluesky profile bsky.app posts --limit 100 -o bluesky.jsonl
+socialreaper mastodon --instance-url https://mastodon.social hashtag chess --limit 100 -o mastodon.jsonl
 socialreaper youtube search chess --limit 10 comments --limit 100 -o youtube.jsonl
-socialreaper x search "#chess" --limit 100 -o x.jsonl
-socialreaper bluesky search "#chess" --limit 100 -o bluesky.jsonl
-socialreaper kick categories chess livestreams --limit 50 -o kick.jsonl
 socialreaper twitch game Chess clips --limit 100 --select title,view_count,url -o clips.csv
 ```
 
@@ -60,7 +73,7 @@ socialreaper twitch game Chess clips --limit 100 --select title,view_count,url -
 
 See the [documentation](https://socialreaper.readthedocs.io), the
 [guide to migrating from 1.x](https://socialreaper.readthedocs.io/en/latest/migrating.html)
-and the [changelog](CHANGELOG.md).
+and the [changelog](https://github.com/ScriptSmith/socialreaper/blob/main/CHANGELOG.md).
 
 ## Install
 
@@ -89,8 +102,10 @@ uvx "socialreaper[cli]>=2.0.0b1" mastodon --instance-url https://mastodon.social
 
 Most platforms need a key or token from a developer account; the
 [platform pages](https://socialreaper.readthedocs.io/en/latest/platforms/index.html)
-link to where to get one. Hacker News and Mastodon need none for public data. Pass credentials to the client, or put them in
-environment variables or a `.env` file (copy [`.env.example`](.env.example))
+link to where to get one. Bluesky, GitHub, Hacker News, Mastodon and Stack
+Exchange need none for public data. X charges for what it returns. Pass
+credentials to the client, or put them in environment variables or a `.env`
+file (copy [`.env.example`](https://github.com/ScriptSmith/socialreaper/blob/main/.env.example))
 and use `from_env()`:
 
 ```python
