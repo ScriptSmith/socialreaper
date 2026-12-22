@@ -3002,13 +3002,19 @@ _socialreaper() {
     while IFS= read -r line; do
         case $line in
             "") ;;
-            $'\t'*) compopt -o default 2>/dev/null || COMPREPLY=($(compgen -f -- "$2")) ;;
+            $'\t'*) compopt -o default 2>/dev/null ;;
             *) COMPREPLY+=("$line") ;;
         esac
     done <<<"$("$program" complete-line bash "${COMP_LINE:0:COMP_POINT}" "$2" </dev/null 2>/dev/null)"
 }
 
-complete -F _socialreaper socialreaper
+if type compopt >/dev/null 2>&1; then
+    complete -F _socialreaper socialreaper
+else
+    # Bash 3.2, as on macOS, can only be told once to complete names of files where
+    # there is nothing else.
+    complete -o default -F _socialreaper socialreaper
+fi
 """,
     "zsh": r"""#compdef socialreaper
 # Completion for the socialreaper command in zsh.
