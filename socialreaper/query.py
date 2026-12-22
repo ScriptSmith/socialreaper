@@ -26,6 +26,7 @@ import contextlib
 import copy
 import hashlib
 import inspect
+import itertools
 import json
 import logging
 import re
@@ -1691,6 +1692,56 @@ class Query(Generic[T]):
             return await anext(iterator, None)
         finally:
             iterator.close()
+
+    def one(self) -> T:
+        """The only item, for a query that has exactly one, such as a lookup of one user.
+
+        ``x.user("NASA").one()["id"]`` needs no check for ``None``, which
+        :meth:`first` can return. On a list it reads up to the second item,
+        to see that there is none. It leaves the file of a :meth:`resumable`
+        query alone.
+
+        :raises NotFoundError: If the query has no items.
+        :raises ConfigurationError: If it has more than one. :meth:`first`
+            takes the first of several.
+        """
+        iterator = iter(self._without_progress())
+        try:
+            return self._only(list(itertools.islice(iterator, 2)))
+        finally:
+            iterator.close()
+
+    async def aone(self) -> T:
+        """The only item, asynchronously. See :meth:`one`."""
+        iterator = self._without_progress().__aiter__()
+        found: list[T] = []
+        try:
+            async for item in iterator:
+                found.append(item)
+                if len(found) > 1:
+                    break
+            return self._only(found)
+        finally:
+            iterator.close()
+
+    def _without_progress(self) -> Self:
+        query = self._copy(self._node)
+        query._progress = None
+        return query
+
+    def _only(self, found: list[T]) -> T:
+        """The item of a query that gave ``found``, of which two are enough to refuse it."""
+        if not found:
+            raise NotFoundError(
+                "the query has no items, and one() needs exactly one",
+                platform=self._client.name or None,
+            )
+        if len(found) > 1:
+            raise ConfigurationError(
+                "the query has more than one item, and one() needs exactly one. "
+                "first() takes the first of several."
+            )
+        return found[0]
 
     def limit(self, count: int) -> Self:
         """At most ``count`` items in total, however many steps the query has.

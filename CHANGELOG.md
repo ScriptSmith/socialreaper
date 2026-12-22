@@ -19,6 +19,13 @@ is final. The old names are gone without aliases.
   renamed step of Bluesky, Hacker News or Threads have to change. See the next
   two sections.
 
+### Added
+
+- `one()` and `aone()` return the only item of a query, such as a lookup of one
+  user. They raise `NotFoundError` where `first()` returns `None`, so that
+  `x.user("NASA").one()["id"]` passes a type checker, and `ConfigurationError`
+  if the query has more than one item.
+
 ### Changed: library
 
 - The ends of a date range are `since` and `until` on every platform. They

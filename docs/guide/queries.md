@@ -116,7 +116,16 @@ items = query.collect()
 
 # The first item, or None
 item = query.first()
+
+# The only item
+user = x.user("NASA").one()
 ```
+
+{meth}`~socialreaper.Query.one` is for a query that has one item, such as a
+single user or post. It raises {class}`~socialreaper.NotFoundError` where
+`first()` returns `None`, so its result can be used without a check:
+`x.user("NASA").one()["id"]`. If the query has more than one item it raises
+{class}`~socialreaper.ConfigurationError`.
 
 A query can be iterated more than once. Each time starts from the beginning
 and makes its requests again.
@@ -131,6 +140,7 @@ async for item in query:
 
 items = await query.acollect()
 item = await query.afirst()
+user = await x.user("NASA").aone()
 ```
 
 Clients are the same class either way. Use `async with` (or call

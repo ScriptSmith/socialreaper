@@ -98,6 +98,18 @@ def first(mode: str) -> Callable[[Query[T]], T | None]:
 
 
 @pytest.fixture
+def one(mode: str) -> Callable[[Query[T]], T]:
+    """Get a query's only item, synchronously or asynchronously."""
+
+    def one(query: Query[T]) -> T:
+        if mode == "sync":
+            return query.one()
+        return asyncio.run(query.aone())
+
+    return one
+
+
+@pytest.fixture
 def fetch(mode: str) -> Callable[..., Any]:
     """Call ``client.fetch`` or ``client.afetch``."""
 

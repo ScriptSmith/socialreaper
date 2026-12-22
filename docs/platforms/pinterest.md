@@ -90,7 +90,7 @@ accounts' data either. See
 The account, and whether it is a business account:
 
 ```python
-me = pinterest.me().first()
+me = pinterest.me().one()
 print(me["username"], me["account_type"], me["pin_count"])
 ```
 

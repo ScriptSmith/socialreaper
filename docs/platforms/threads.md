@@ -97,7 +97,7 @@ write_csv(mentions, "mentions.csv")
 A public profile and its latest posts:
 
 ```python
-profile = threads.profile("meta").first()
+profile = threads.profile("meta").one()
 print(profile["name"], profile["follower_count"])
 for post in threads.profile("meta").posts(limit=20):
     print(post["timestamp"], post.get("text"))
@@ -141,7 +141,7 @@ for metric in threads.post("17890000000000001").insights():
 `me()` and `profile(username)` skip their own request when only an edge is
 used, and so does `post(id)`. For that reason `with_parent()` on an edge of
 `me()` adds `"me"`, not the user's numeric id, which the API sends only when
-the user is looked up: `threads.me().first()["id"]`.
+the user is looked up: `threads.me().one()["id"]`.
 
 The API returns only `id` unless fields are asked for, so each method asks
 for a default set: `POST_FIELDS` for lists of posts, `POST_OR_REPLY_FIELDS`

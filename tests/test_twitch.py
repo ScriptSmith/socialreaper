@@ -474,6 +474,15 @@ def helix(request: Request) -> Response:
     return json_response({"data": [{"id": id, "login": f"{id}-login"} for id in params["id"]]})
 
 
+def test_the_only_user_takes_one_request(one):
+    # Helix sends a cursor with some answers that have nothing after them.
+    answer = json_response({"data": [{"id": "1", "login": "ada"}], "pagination": {"cursor": "x"}})
+    transport = MockTransport([answer])
+    twitch = Twitch(access_token="the-token", client_id="the-id", transport=transport)
+    assert one(twitch.user("ada"))["id"] == "1"
+    assert len(transport.requests) == 1
+
+
 def test_games_by_name_or_id_and_their_videos():
     transport = MockTransport(helix)
     client = Twitch("the-client-id", "the-client-secret", transport=transport)

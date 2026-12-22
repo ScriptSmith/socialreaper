@@ -80,7 +80,7 @@ What a user has posted:
 
 ```python
 user = se.user(1)
-print(user.first()["reputation"])
+print(user.one()["reputation"])
 for answer in user.answers(sort="votes", limit=10):
     print(answer["score"], answer["question_id"])
 ```

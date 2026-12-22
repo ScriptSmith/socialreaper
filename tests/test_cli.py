@@ -1606,12 +1606,12 @@ def test_an_error_names_a_near_match(line, message):
         ("--limit 5 posts", "--limit cannot come before the platform; socialreaper --help lists the options that can"),
         ("toy --exact search x", "toy has no setting --exact; it is an option of search, and goes after it"),
         ("toy --exct search x", "did you mean --exact? It is an option of search, and goes after it."),
-        ("toy one --limit 1 posts", "one has no option --limit; it is an option of posts, and goes after it"),
+        ("toy person --limit 1 posts", "person has no option --limit; it is an option of posts, and goes after it"),
     ],
 )  # fmt: skip
 def test_an_error_says_where_an_option_goes(line, message):
     class Scoped(CliToy):
-        def one(self) -> Users:
+        def person(self) -> Users:
             """One user."""
             return Users(self, Paged(Request.get("posts"), self._page))
 

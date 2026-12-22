@@ -110,6 +110,48 @@ def test_first(first):
     assert first(client.posts(limit=0)) is None
 
 
+def test_one(one):
+    client, server, _ = toy(ToyServer(posts=5, page_size=1))
+    single = Query(client, Paged(Request.get("posts/p0"), lambda r: Page([r.json()])))
+    post: Any = one(single)
+    assert post["id"] == "p0"
+    assert server.paths == ["/posts/p0"]
+    # A list has to be read on to see whether it has more.
+    assert one(client.posts().where(lambda post: post["id"] == "p3"))["id"] == "p3"
+    assert len(server.paths) == 6
+    server.paths.clear()
+    with pytest.raises(ConfigurationError, match=r"more than one item.*first\(\)"):
+        one(client.posts())
+    assert len(server.paths) == 2
+    assert one(client.posts().limit(1))["id"] == "p0"
+
+
+def test_one_raises_when_there_is_none(one):
+    client, _, _ = toy()
+    with pytest.raises(NotFoundError, match="toy: the query has no items"):
+        one(client.posts(limit=0))
+    with pytest.raises(NotFoundError, match="no such post"):
+        one(Query(client, Paged(Request.get("posts/gone/comments"), client._page)))
+
+
+def test_one_leaves_a_progress_file_alone(tmp_path, one):
+    client, _, _ = toy()
+    progress = tmp_path / "progress.json"
+    with pytest.raises(ConfigurationError, match="more than one"):
+        one(client.posts().resumable(progress, every=0))
+    assert not progress.exists()
+    single = client.posts(limit=1).resumable(progress, every=0)
+    assert [one(single)["id"], one(single)["id"]] == ["p0", "p0"]
+    assert ids(single) == ["p0"]
+    assert one(client.posts(limit=2).resume(stopped_after_one(client)))["id"] == "p1"
+
+
+def stopped_after_one(client: Toy) -> Any:
+    iterator = iter(client.posts(limit=2))
+    next(iterator)
+    return iterator.checkpoint
+
+
 def test_limit_keeps_the_query_type():
     client, _, _ = toy()
     assert isinstance(client.posts().limit(3), Posts)

@@ -43,7 +43,7 @@ read with `fetch()`.
 Whether a channel is on air, and what it is streaming:
 
 ```python
-channel = kick.channel("kick").first()
+channel = kick.channel("kick").one()
 print(channel["stream"]["is_live"], channel["stream_title"], channel["category"]["name"])
 ```
 
