@@ -48,10 +48,10 @@ from ..util import (
     compact,
     epoch,
     filled,
-    filled_list,
     handle,
     listify,
     segment,
+    split_list,
     split_url,
 )
 
@@ -365,7 +365,7 @@ def _blog_name(blog: str) -> str:
 
 def _indexed(name: str, values: Any) -> dict[str, Any]:
     """Tumblr reads a list as ``name[0]=a&name[1]=b``, not as a repeated parameter."""
-    items = filled_list(values)
+    items = split_list(values)
     if len(items) == 1:
         return {name: items[0]}
     return {f"{name}[{number}]": item for number, item in enumerate(items)}

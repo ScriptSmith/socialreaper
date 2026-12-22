@@ -43,6 +43,7 @@ from socialreaper.util import (
     rfc3339,
     segment,
     segments,
+    split_list,
     split_url,
     unique,
 )
@@ -467,6 +468,164 @@ def test_the_message_about_a_malformed_url_has_no_password():
     with pytest.raises(ConfigurationError, match=r"^base_url is not a valid URL$"):
         split_url("https://[half", "base_url")
     assert split_url("https://ann.test/x").netloc == "ann.test"
+
+
+@pytest.mark.parametrize(
+    ("typed", "values"),
+    [
+        (None, []),
+        ([], []),
+        ("a", ["a"]),
+        ("a,b", ["a", "b"]),
+        (" a , b ", ["a", "b"]),
+        ("a,,b,", ["a", "b"]),
+        (["a,b", "c"], ["a", "b", "c"]),
+        ({"a": 1}, [{"a": 1}]),
+        (5, [5]),
+        ((1, "2,3"), [1, "2", "3"]),
+        ("a;b", ["a;b"]),
+    ],
+)
+def test_split_list(typed, values):
+    assert split_list(typed) == values
+
+
+def test_split_list_can_take_more_than_one_separator():
+    assert split_list("a;b, c;;d", ",;") == ["a", "b", "c", "d"]
+
+
+@pytest.mark.parametrize("typed", ["", " ", ",", " , ,", ["a", ""], ["a", ","], ["a", None]])
+def test_split_list_refuses_text_without_a_value(typed):
+    with pytest.raises(ConfigurationError, match="is empty; check that the variable"):
+        split_list(typed)
+
+
+#: What takes ids, account names, codes or tags with commas between them, and what is then sent.
+COMMA_LISTS = {
+    "bluesky profiles": (
+        lambda **kw: Bluesky(**kw).profiles("a.test,b.test"),
+        {"actors": ["a.test", "b.test"]},
+    ),
+    "bluesky posts": (
+        lambda **kw: Bluesky(**kw).posts(
+            "at://did:plc:a/app.bsky.feed.post/1,at://did:plc:a/app.bsky.feed.post/2"
+        ),
+        {"uris": [f"at://did:plc:a/app.bsky.feed.post/{n}" for n in (1, 2)]},
+    ),
+    "bluesky tag": (lambda **kw: Bluesky(**kw).search("x", tag="a,b"), {"tag": ["a", "b"]}),
+    "hackernews filters": (
+        lambda **kw: HackerNews(**kw).search(numeric_filters="points<9, points>1"),
+        {"numericFilters": "points<9,points>1"},
+    ),
+    "mastodon any": (
+        lambda **kw: Mastodon("m.test", **kw).hashtag("x", any="a,#b"),
+        {"any[]": ["a", "b"]},
+    ),
+    "mastodon none": (
+        lambda **kw: Mastodon("m.test", **kw).hashtag("x", none="a,b"),
+        {"none[]": ["a", "b"]},
+    ),
+    "stackexchange tagged": (
+        lambda **kw: StackExchange(**kw).questions(tagged="a,b"),
+        {"tagged": "a;b"},
+    ),
+    "stackexchange semicolons": (
+        lambda **kw: StackExchange(**kw).search(tagged="a;b", nottagged=["c;d", "e"]),
+        {"tagged": "a;b", "nottagged": "c;d;e"},
+    ),
+    "pinterest types": (
+        lambda **kw: Pinterest("t", **kw).pins(creative_types="IDEA,VIDEO"),
+        {"creative_types": ["IDEA", "VIDEO"]},
+    ),
+    "tumblr tags": (
+        lambda **kw: Tumblr("t", **kw).blog("staff").posts(tag="a, b c"),
+        {"tag[0]": "a", "tag[1]": "b c"},
+    ),
+    "x exclude": (
+        lambda **kw: X("t", **kw).user(id=1).posts(limit=5, exclude="reposts,replies"),
+        {"exclude": "retweets,replies"},
+    ),
+    "x users": (lambda **kw: X("t", **kw).users("@a,b"), {"usernames": "a,b"}),
+    "x users by id": (lambda **kw: X("t", **kw).users(ids="1, 2"), {"ids": "1,2"}),
+    "x posts": (lambda **kw: X("t", **kw).posts("1,2"), {"ids": "1,2"}),
+    "youtube videos": (
+        lambda **kw: YouTube("k", **kw).videos("a,https://youtu.be/b"),
+        {"id": "a,b"},
+    ),
+}
+
+
+@pytest.mark.parametrize(("start", "sent"), COMMA_LISTS.values(), ids=COMMA_LISTS)
+def test_ids_codes_and_tags_can_have_commas_between_them(start, sent):
+    transport = MockTransport([json_response({})])
+    start(transport=transport).collect()
+    params = transport.requests[0].params
+    assert {name: params.get(name) for name in sent} == sent
+
+
+@pytest.mark.parametrize(
+    ("start", "sent"),
+    [
+        (lambda client: client.users("a,b"), {"login": ["a", "b"]}),
+        (lambda client: client.users(ids="1,2"), {"id": ["1", "2"]}),
+        (lambda client: client.games(ids=["1,2", 3]), {"id": ["1", "2", "3"]}),
+        (lambda client: client.videos("1,2"), {"id": ["1", "2"]}),
+        (lambda client: client.clips("a,b"), {"id": ["a", "b"]}),
+        (lambda client: client.streams(language="en,de"), {"language": ["en", "de"]}),
+        (lambda client: client.streams(game_id="1,2"), {"game_id": ["1", "2"]}),
+        (lambda client: client.streams(user_id="1,2"), {"user_id": ["1", "2"]}),
+        (lambda client: client.streams(user_login="a,b"), {"user_login": ["a", "b"]}),
+        (lambda client: client.game(id="1").streams(language="en,de"), {"language": ["en", "de"]}),
+        # The names of games can have commas in them.
+        (lambda client: client.games("Warhammer 40,000"), {"name": ["Warhammer 40,000"]}),
+    ],
+)
+def test_twitch_takes_lists_with_commas(start, sent):
+    token = json_response({"access_token": "t", "expires_in": 3600})
+    transport = MockTransport([token, json_response({"data": []})])
+    start(Twitch("i", "s", transport=transport)).collect()
+    params = transport.requests[1].params
+    assert {name: params.get(name) for name in sent} == sent
+
+
+@pytest.mark.parametrize(
+    ("start", "sent"),
+    [
+        (lambda client: client.channels("a,b"), {"slug": ["a", "b"]}),
+        (lambda client: client.channels(ids="1,2"), {"broadcaster_user_id": ["1", "2"]}),
+        (lambda client: client.users("1,2"), {"id": ["1", "2"]}),
+        (lambda client: client.categories(ids="1,2"), {"id": ["1", "2"]}),
+        (lambda client: client.livestreams(language="en,de"), {"language_code": ["en", "de"]}),
+        (lambda client: client.livestreams(category_id="1,2"), {"category_id": ["1", "2"]}),
+        (lambda client: client.livestreams(broadcaster_user_id="1,2"), {"user_id": ["1", "2"]}),
+        (
+            lambda client: client.category(1).livestreams(language="en,de"),
+            {"language_code": ["en", "de"]},
+        ),
+        # The names of categories can have commas in them.
+        (lambda client: client.categories("Warhammer 40,000"), {"name": ["Warhammer 40,000"]}),
+    ],
+)
+def test_kick_takes_lists_with_commas(start, sent):
+    token = json_response({"access_token": "t", "expires_in": 3600})
+    transport = MockTransport([token, json_response({"data": []})])
+    start(Kick("i", "s", transport=transport)).collect()
+    params = transport.requests[1].params
+    assert {name: params.get(name) for name in sent} == sent
+
+
+@pytest.mark.parametrize(
+    ("start", "paths"),
+    [
+        (lambda **kw: HackerNews(**kw).items("1,2,2"), ["item/1.json", "item/2.json"]),
+        (lambda **kw: StackExchange(**kw).questions("1,2"), ["questions/1;2"]),
+        (lambda **kw: StackExchange(**kw).users([1, "2,3;4"]), ["users/1;2;3;4"]),
+    ],
+)
+def test_ids_in_a_path_can_have_commas_between_them(start, paths):
+    transport = MockTransport([json_response({}) for _ in paths])
+    start(transport=transport).collect()
+    assert [r.url.split("/", 4)[4] for r in transport.requests] == paths
 
 
 def test_listify_chunks_unique_compact():

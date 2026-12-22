@@ -409,6 +409,11 @@ is final. The old names are gone without aliases.
   `--since "$START"` with an unset variable used to send an empty date, which
   some APIs refuse and others take for no filter at all.
 - X takes `exclude="reposts,replies"` as one string.
+- Ids, account names, language codes and tags can be one string with commas
+  between them wherever a method takes several, as in
+  `socialreaper twitch streams --language en,de`. Twitch, Kick, Stack Exchange
+  and others looked for one value with a comma in it, and most found nothing.
+  Stack Exchange also takes semicolons.
 - Stack Exchange takes floats, such as `time.time()`, for `min` and `max` when
   sorting by date.
 - `since` and `until` take `time.time()` and the times in Hacker News items on

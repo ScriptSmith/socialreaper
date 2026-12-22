@@ -41,6 +41,7 @@ __all__ = [
     "rfc3339",
     "segment",
     "segments",
+    "split_list",
     "split_url",
     "takes_dates",
     "unique",
@@ -173,6 +174,30 @@ def filled_list(value: Any) -> list[Any]:
     :raises ConfigurationError: As :func:`filled` does, for any of them.
     """
     return [filled(one) for one in listify(value)]
+
+
+def split_list(value: Any, separators: str = ",") -> list[Any]:
+    """The values in a list, in text with commas between them, or in a list of such texts.
+
+    For ids, codes and tags, which have no commas in them. The names of games
+    can, as in "Warhammer 40,000": see :func:`filled_list` for those. What is
+    not text, such as a number, stays as it is, and nothing between two commas
+    is no value.
+
+    :param separators: The characters that can be between the values.
+    :raises ConfigurationError: As :func:`filled` does, for text without a value in it.
+    """
+    values: list[Any] = []
+    for one in filled_list(value):
+        if isinstance(one, str):
+            for separator in separators[1:]:
+                one = one.replace(separator, separators[0])
+            parts = [part.strip() for part in one.split(separators[0])]
+            filled("".join(parts))
+            values += filter(None, parts)
+        else:
+            values.append(one)
+    return values
 
 
 def refuse_empty(**arguments: Any) -> None:

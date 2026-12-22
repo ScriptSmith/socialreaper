@@ -54,7 +54,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import filled, filled_list, handle, link_header, refuse_empty, segment, split_url
+from ..util import filled, handle, link_header, refuse_empty, segment, split_list, split_url
 
 __all__ = ["Mastodon"]
 
@@ -333,7 +333,7 @@ def _tag_options(
 ) -> dict[str, Any]:
     options = _timeline_options(local, remote, only_media)
     for name, tags in (("any[]", any), ("all[]", all), ("none[]", none)):
-        names = [_tag(tag) for tag in filled_list(tags)]
+        names = [_tag(tag) for tag in split_list(tags)]
         if names:
             options[name] = names
     return options

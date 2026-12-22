@@ -66,11 +66,10 @@ from ..util import (
     chunks,
     compact,
     filled,
-    filled_list,
     handle,
-    listify,
     refuse_empty,
     rfc3339,
+    split_list,
     split_url,
     unique,
 )
@@ -843,7 +842,7 @@ class Bluesky(Client):
         :param actors: Handles (``bsky.app`` or ``@bsky.app``), DIDs
             (``did:plc:...``) or bsky.app profile URLs.
         """
-        wanted = unique(_actor(actor) for actor in listify(actors))
+        wanted = unique(_actor(actor) for actor in split_list(actors))
         nodes = [
             Skippable(
                 Paged(
@@ -885,7 +884,7 @@ class Bluesky(Client):
 
         :param posts: The posts' bsky.app URLs or ``at://`` URIs.
         """
-        located = Concat([self._located(post, POST, required=False) for post in listify(posts)])
+        located = Concat([self._located(post, POST, required=False) for post in split_list(posts)])
 
         def fetch(uris: list[str]) -> Node[Item]:
             request = Request("GET", "app.bsky.feed.getPosts", {"uris": uris, **params})
@@ -944,7 +943,7 @@ class Bluesky(Client):
             "lang": language,
             "domain": domain,
             "url": url,
-            "tag": filled_list(tag) or None,
+            "tag": split_list(tag) or None,
             **params,
         }
         return Posts(self, self._list("app.bsky.feed.searchPosts", "posts", limit, filters))

@@ -54,12 +54,12 @@ from ..ratelimit import RateLimit
 from ..util import (
     ISO_TIME,
     When,
-    filled_list,
     handle,
     listify,
     refuse_empty,
     rfc3339,
     segment,
+    split_list,
     unique,
 )
 
@@ -174,7 +174,9 @@ class Users(_Query):
         options = _options(
             {
                 # The API has kept the old word for reposts here.
-                "exclude": ["retweets" if kind == "reposts" else kind for kind in _split(exclude)],
+                "exclude": [
+                    "retweets" if kind == "reposts" else kind for kind in split_list(exclude)
+                ],
                 "start_time": rfc3339(since),
                 "end_time": rfc3339(until),
                 "since_id": since_id,
@@ -271,13 +273,6 @@ def _csv(value: Any) -> Any:
     if isinstance(value, (list, tuple, set, frozenset)):
         return ",".join(str(part) for part in value) or None
     return value
-
-
-def _split(value: Many) -> list[str]:
-    """The values in a list or in a comma-separated string."""
-    return [
-        part.strip() for text in listify(value) for part in str(text).split(",") if part.strip()
-    ]
 
 
 def _fields(value: Many, default: Iterable[str] = ()) -> list[str]:
@@ -609,8 +604,8 @@ class X(Client):
             arrive under the user's ``includes`` key, and X bills each one.
         """
         options = _options(_user_options(fields, expansions), params)
-        names = unique(handle(name) for name in listify(usernames))
-        numbers = unique(str(number) for number in filled_list(ids))
+        names = unique(handle(name) for name in split_list(usernames))
+        numbers = unique(str(number) for number in split_list(ids))
         return Users(
             self,
             Concat(
@@ -671,7 +666,7 @@ class X(Client):
         :param media_fields: Fields of media that an expansion includes.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        numbers = unique(str(number) for number in filled_list(ids))
+        numbers = unique(str(number) for number in split_list(ids))
         return Posts(self, self._lookup("tweets", "ids", numbers, options))
 
     def search(

@@ -41,7 +41,7 @@ from ..query import (
     Skippable,
     _fits,
 )
-from ..util import When, epoch, filled_list, listify, refuse_empty, segment, unique
+from ..util import When, epoch, filled_list, refuse_empty, segment, split_list, unique
 
 if TYPE_CHECKING:
     from ..query import Flow, State
@@ -265,13 +265,6 @@ def _seconds(value: When) -> int | None:
     return found
 
 
-def _conditions(value: Any) -> list[str]:
-    """The conditions in a ``numericFilters`` value, a string or a list of them."""
-    return [
-        part.strip() for text in listify(value) for part in str(text).split(",") if part.strip()
-    ]
-
-
 def _by_date(request: Request) -> bool:
     return request.url.rstrip("/").endswith("search_by_date")
 
@@ -285,7 +278,7 @@ def _older(request: Request, hits: list[Item]) -> Page[Item]:
     last = hits[-1].get("created_at_i")
     if not isinstance(last, int):
         return Page(hits)
-    current = _conditions(request.params.get("numericFilters"))
+    current = split_list(request.params.get("numericFilters"))
     bound = f"created_at_i<={last}"
     if bound in current:
         # A whole search's worth of hits in one second: move on without the rest of it.
@@ -530,7 +523,7 @@ class HackerNews(Client):
 
         :param ids: Item ids.
         """
-        ids = unique(listify(ids))
+        ids = unique(split_list(ids))
         for id in ids:
             segment(id)  # Refuses a bad one before the first request.
         return Items(self, self._items(Fixed(ids), None, params))
@@ -602,7 +595,7 @@ class HackerNews(Client):
             labels.append(f"author_{author}")
         if story is not None:
             labels.append(f"story_{story}")
-        conditions = _conditions(numeric_filters)
+        conditions = split_list(numeric_filters)
         for name, operator, value in (
             ("created_at_i", ">=", _seconds(since)),
             ("created_at_i", "<", _seconds(until)),

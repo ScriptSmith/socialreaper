@@ -58,7 +58,7 @@ from ..query import (
     _check_limit,
 )
 from ..ratelimit import RateLimit
-from ..util import compact, listify, segment
+from ..util import compact, segment, split_list
 
 __all__ = ["Pinterest"]
 
@@ -160,7 +160,7 @@ class Pins(_Query):
 def _pin_options(creative_types: Many, metrics: bool) -> dict[str, Any]:
     return compact(
         {
-            "creative_types": listify(creative_types) or None,
+            "creative_types": split_list(creative_types) or None,
             "pin_metrics": True if metrics else None,
         }
     )

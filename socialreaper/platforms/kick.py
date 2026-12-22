@@ -42,7 +42,7 @@ from ..query import (
     Query,
     Skippable,
 )
-from ..util import chunks, filled, filled_list, refuse_empty, unique
+from ..util import chunks, filled, filled_list, refuse_empty, split_list, unique
 
 __all__ = ["Kick"]
 
@@ -147,7 +147,7 @@ class Categories(_Query):
         :param language: Only livestreams in this language or these, as codes such as ``en``.
         """
         client = self._client
-        filters = {"language_code": filled_list(language) or None, **params}
+        filters = {"language_code": split_list(language) or None, **params}
         return self._each(
             lambda category: client._list(
                 LIVESTREAMS, limit, {"category_id": self._key(category), **filters}
@@ -353,8 +353,8 @@ class Kick(Client):
         :param ids: Broadcaster user ids.
         """
         nodes = [
-            self._lookup(CHANNELS, "slug", filled_list(slugs), CHANNEL_BATCH, params),
-            self._lookup(CHANNELS, "broadcaster_user_id", filled_list(ids), CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "slug", split_list(slugs), CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "broadcaster_user_id", split_list(ids), CHANNEL_BATCH, params),
         ]
         return Channels(self, Concat(nodes))
 
@@ -376,7 +376,7 @@ class Kick(Client):
 
         :param ids: Numeric user ids.
         """
-        return Users(self, self._lookup(USERS, "id", filled_list(ids), USER_BATCH, params))
+        return Users(self, self._lookup(USERS, "id", split_list(ids), USER_BATCH, params))
 
     def category(self, id: int | str, /, **params: Any) -> Categories:
         """One category by id.
@@ -414,7 +414,7 @@ class Kick(Client):
         if ids is not None:
             if names:
                 raise ConfigurationError("ids cannot be combined with name")
-            node = self._lookup(CATEGORIES, "id", filled_list(ids), CATEGORY_BATCH, params)
+            node = self._lookup(CATEGORIES, "id", split_list(ids), CATEGORY_BATCH, params)
             return Categories(self, Limited(node, limit))
         filters = {"name": names or None, **params}
         return Categories(self, self._list(CATEGORIES, limit, filters))
@@ -445,7 +445,7 @@ class Kick(Client):
         :param broadcaster_user_id: Only the livestreams of these users. Cannot
             be combined with ``category_id`` or ``language``.
         """
-        categories, languages = filled_list(category_id), filled_list(language)
+        categories, languages = split_list(category_id), split_list(language)
         if broadcaster_user_id is not None:
             if categories or languages:
                 raise ConfigurationError(
@@ -454,7 +454,7 @@ class Kick(Client):
             node = self._lookup(
                 USER_LIVESTREAMS,
                 "user_id",
-                filled_list(broadcaster_user_id),
+                split_list(broadcaster_user_id),
                 LIVESTREAM_BATCH,
                 params,
             )

@@ -55,10 +55,10 @@ from ..util import (
     compact,
     epoch,
     filled,
-    filled_list,
     listify,
     refuse_empty,
     segment,
+    split_list,
     takes_dates,
     unique,
 )
@@ -435,8 +435,8 @@ def _flag(value: bool | None) -> str | None:
 
 
 def _vector(values: Any) -> str | None:
-    """Several values as the API takes them: joined with semicolons."""
-    items = filled_list(values)
+    """Several values as the API takes them: joined with semicolons. Text can hold several too."""
+    items = split_list(values, ",;")
     return ";".join(str(item) for item in items) if items else None
 
 
@@ -656,7 +656,7 @@ class StackExchange(Client):
         site: str,
         params: dict[str, Any],
     ) -> S:
-        values = unique(listify(ids))
+        values = unique(split_list(ids))
         for value in values:
             _segment(value)  # Refuses a bad one before the first request.
         node = self._lookup(path, key, values, site, params)

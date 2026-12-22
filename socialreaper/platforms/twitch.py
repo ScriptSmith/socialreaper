@@ -53,6 +53,7 @@ from ..util import (
     filled_list,
     refuse_empty,
     rfc3339,
+    split_list,
     unique,
 )
 
@@ -234,7 +235,7 @@ class Games(_Query):
         :param language: Only streams in this language or these, as ISO 639-1 codes.
         """
         client = self._client
-        filters = {"language": filled_list(language), **params}
+        filters = {"language": split_list(language), **params}
         return self._each(
             lambda game: client._list("streams", limit, {"game_id": self._key(game), **filters}),
             Streams,
@@ -559,8 +560,8 @@ class Twitch(Client):
         :param ids: Numeric user ids.
         """
         nodes = [
-            self._lookup("users", "login", filled_list(logins), params),
-            self._lookup("users", "id", filled_list(ids), params),
+            self._lookup("users", "login", split_list(logins), params),
+            self._lookup("users", "id", split_list(ids), params),
         ]
         return Users(self, Concat(nodes))
 
@@ -597,7 +598,7 @@ class Twitch(Client):
             Concat(
                 [
                     self._lookup("games", "name", filled_list(names), params),
-                    self._lookup("games", "id", filled_list(ids), params),
+                    self._lookup("games", "id", split_list(ids), params),
                 ]
             ),
         )
@@ -634,10 +635,10 @@ class Twitch(Client):
         :param type: ``live`` or ``all``.
         """
         filters: dict[str, Any] = {
-            "game_id": filled_list(game_id),
-            "user_id": filled_list(user_id),
-            "user_login": filled_list(user_login),
-            "language": filled_list(language),
+            "game_id": split_list(game_id),
+            "user_id": split_list(user_id),
+            "user_login": split_list(user_login),
+            "language": split_list(language),
             "type": type,
         }
         return Streams(self, self._list("streams", limit, {**filters, **params}))
@@ -656,7 +657,7 @@ class Twitch(Client):
 
         :param ids: Video ids.
         """
-        return Videos(self, self._lookup("videos", "id", filled_list(ids), params))
+        return Videos(self, self._lookup("videos", "id", split_list(ids), params))
 
     def clip(self, id: str, /, **params: Any) -> Clips:
         """One clip by id.
@@ -672,7 +673,7 @@ class Twitch(Client):
 
         :param ids: Clip ids.
         """
-        return Clips(self, self._lookup("clips", "id", filled_list(ids), params))
+        return Clips(self, self._lookup("clips", "id", split_list(ids), params))
 
     def team(self, name: str | None = None, *, id: str | None = None, **params: Any) -> Teams:
         """One team, by name or by id, with its members listed under ``users``.

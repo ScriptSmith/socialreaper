@@ -59,6 +59,19 @@ the limit does not need. A negative limit raises `ConfigurationError`.
 Without a limit a step yields everything the API has, which can be a great
 many requests. Platforms that charge per item make `limit` mandatory.
 
+## Several values
+
+An argument that takes several values takes a list. Ids, account names,
+language codes and tags can also be one string with commas in it:
+
+```python
+twitch.streams(language=["en", "de"])
+twitch.streams(language="en,de")
+```
+
+The names of games and categories cannot, since some have a comma of their own,
+such as "Warhammer 40,000".
+
 ## Date ranges
 
 Steps that can be narrowed to a stretch of time take `since`, `until` or

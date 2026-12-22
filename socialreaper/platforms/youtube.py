@@ -72,6 +72,7 @@ from ..util import (
     listify,
     refuse_empty,
     rfc3339,
+    split_list,
     split_url,
     unique,
 )
@@ -772,7 +773,7 @@ class YouTube(Client):
         :param videos: Video ids or URLs.
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
-        ids = unique(_video_id(video) for video in listify(videos))
+        ids = unique(_video_id(video) for video in split_list(videos))
         node = Lookup(Fixed(ids), self._videos(parts, params), BATCH)
         return Videos(self, node, known=Fixed([{"id": found} for found in ids]))
 
