@@ -193,10 +193,12 @@ usual.
   after. A run that is stopped while it writes a page, which in practice
   takes `kill -9`, running out of memory, a crash or a power cut, can leave
   part of that page in the output without recording it, and the run that
-  continues writes those items again. Drop such repeats by each item's id
-  if they matter, for example with `jq -c -s 'unique_by(.id)[]'`, which also
-  sorts the items. Nothing is ever cut from the file. Several commands can
-  add to one file with `--append`, each with its own checkpoint.
+  continues writes those items again. If they matter, drop the lines that came
+  before with `awk '!seen[$0]++' comments.jsonl`. An item that changed between
+  the two runs, such as one with more likes, is another line. To drop that too,
+  go by what identifies the items of that platform, which is not always `id`:
+  posts on Bluesky have a `uri`. Nothing is ever cut from the file. Several
+  commands can add to one file with `--append`, each with its own checkpoint.
 - CSV is written when the run ends, so after a run that crashes outright, or
   that cannot write it, the next one starts again from the last run that ended.
   Closing the terminal or losing an ssh connection ends a run like Ctrl-C, so the
