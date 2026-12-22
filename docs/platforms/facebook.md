@@ -195,8 +195,8 @@ async for attachment in facebook.page("1234567890").posts(limit=20).edge("attach
 
 | From | Edges |
 | --- | --- |
-| Pages | `posts()`, `feed()`, `tagged()`, `photos()`, `albums()`, `videos()`, `insights(metric)` |
-| posts | `comments()`, `reactions()`, `insights(metric)` |
+| Pages | `posts()`, `feed()`, `tagged()`, `photos()`, `albums()`, `videos()`, `insights(metrics)` |
+| posts | `comments()`, `reactions()`, `insights(metrics)` |
 | comments | `replies()`, `reactions()` |
 | photos, videos | `comments()` |
 | albums | `photos()`, `comments()` |

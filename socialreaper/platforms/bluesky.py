@@ -412,7 +412,7 @@ class Profiles(_Query):
             Profiles, "app.bsky.graph.getFollowers", "followers", "actor", limit, params
         )
 
-    def follows(self, *, limit: int | None = None, **params: Any) -> Profiles:
+    def following(self, *, limit: int | None = None, **params: Any) -> Profiles:
         """The accounts that each account follows, most recently followed first.
 
         :param limit: Most followed accounts per account.
@@ -905,7 +905,7 @@ class Bluesky(Client):
         until: When = None,
         author: str | None = None,
         mentions: str | None = None,
-        lang: str | None = None,
+        language: str | None = None,
         domain: str | None = None,
         url: str | None = None,
         tag: Many | None = None,
@@ -926,7 +926,7 @@ class Bluesky(Client):
         :param until: Only posts before this time.
         :param author: Only posts by this account, as a handle or DID.
         :param mentions: Only posts that mention this account.
-        :param lang: Only posts in this language, as a code such as ``en``.
+        :param language: Only posts in this language, as a code such as ``en``.
         :param domain: Only posts that link to this domain.
         :param url: Only posts that link to this URL.
         :param tag: Only posts with this hashtag, or with all of these,
@@ -939,7 +939,7 @@ class Bluesky(Client):
             "until": rfc3339(until),
             "author": _actor(author) if author else None,
             "mentions": _actor(mentions) if mentions else None,
-            "lang": lang,
+            "lang": language,
             "domain": domain,
             "url": url,
             "tag": listify(tag) or None,
@@ -947,7 +947,7 @@ class Bluesky(Client):
         }
         return Posts(self, self._list("app.bsky.feed.searchPosts", "posts", limit, filters))
 
-    def search_users(self, query: str, *, limit: int | None = None, **params: Any) -> Profiles:
+    def search_profiles(self, query: str, *, limit: int | None = None, **params: Any) -> Profiles:
         """Accounts whose name, handle or description matches a search.
 
         :param limit: Most accounts to return.

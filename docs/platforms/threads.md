@@ -80,7 +80,7 @@ The client takes no app id or secret. They would add trending topics
 Your 50 most recent posts with the conversation under each:
 
 ```python
-replies = threads.me().threads(limit=50).conversation().with_parent("thread_id")
+replies = threads.me().posts(limit=50).conversation().with_parent("thread_id")
 for reply in replies:
     print(reply["thread_id"], reply.get("username"), reply.get("text"))
 ```
@@ -99,7 +99,7 @@ A public profile and its latest posts:
 ```python
 profile = threads.profile("meta").first()
 print(profile["name"], profile["follower_count"])
-for post in threads.profile("meta").threads(limit=20):
+for post in threads.profile("meta").posts(limit=20):
     print(post["timestamp"], post.get("text"))
 ```
 
@@ -118,7 +118,7 @@ Metrics for your account and for one post:
 ```python
 for metric in threads.me().insights(since="2026-11-01", until="2026-12-01"):
     print(metric["name"], metric.get("total_value") or metric.get("values"))
-for metric in threads.thread("17890000000000001").insights():
+for metric in threads.post("17890000000000001").insights():
     print(metric["name"], metric["values"][0]["value"])
 ```
 
@@ -127,26 +127,26 @@ for metric in threads.thread("17890000000000001").insights():
 | Starting point | Returns |
 | --- | --- |
 | `me()` | users (the token owner) |
-| `thread(id)` | posts |
+| `post(id)` | posts |
 | `search(query, type="top", mode="keyword", media_type=, author=, since=, until=)` | posts |
 | `profile(username)` | profiles |
 | `oembed(url, max_width=, theme=)` | one embed object |
 
 | From | Edges |
 | --- | --- |
-| users | `threads()`, `replies()`, `mentions()`, `insights()` |
+| users | `posts()`, `replies()`, `mentions()`, `insights()` |
 | posts | `replies(order="desc")`, `conversation(order="desc")`, `insights()` |
-| profiles | `threads()` |
+| profiles | `posts()` |
 
 `me()` and `profile(username)` skip their own request when only an edge is
-used, and so does `thread(id)`. For that reason `with_parent()` on an edge of
+used, and so does `post(id)`. For that reason `with_parent()` on an edge of
 `me()` adds `"me"`, not the user's numeric id, which the API sends only when
 the user is looked up: `threads.me().first()["id"]`.
 
 The API returns only `id` unless fields are asked for, so each method asks
-for a default set: `POST_FIELDS` for lists of posts, `THREAD_FIELDS` for one
-post and for search, `REPLY_FIELDS` and `OWN_REPLY_FIELDS` for replies, and
-`USER_FIELDS` for `me()`. Pass `fields=[...]` to ask for others, such as
+for a default set: `POST_FIELDS` for lists of posts, `POST_OR_REPLY_FIELDS`
+for one post and for search, `REPLY_FIELDS` and `OWN_REPLY_FIELDS` for
+replies, and `USER_FIELDS` for `me()`. Pass `fields=[...]` to ask for others, such as
 `poll_attachment`, `owner`, `is_verified` or `text_attachment`. Which fields
 an endpoint accepts differs from one to the next; Meta's
 [reference](https://developers.facebook.com/documentation/threads/reference)
@@ -214,7 +214,7 @@ put in them.
 
 .. autodata:: socialreaper.platforms.threads.POST_FIELDS
 
-.. autodata:: socialreaper.platforms.threads.THREAD_FIELDS
+.. autodata:: socialreaper.platforms.threads.POST_OR_REPLY_FIELDS
 
 .. autodata:: socialreaper.platforms.threads.REPLY_FIELDS
 

@@ -167,7 +167,7 @@ async def main():
     alice = await asyncio.gather(
         x.user("alice_example").posts(limit=100).acollect(),
         bluesky.profile("alice.example.com").posts(limit=100).acollect(),
-        threads.profile("alice_example").threads(limit=100).acollect(),
+        threads.profile("alice_example").posts(limit=100).acollect(),
         mastodon.account("alice@example.com").statuses(limit=100).acollect(),
     )
     print([len(posts) for posts in tagged], [len(posts) for posts in alice])

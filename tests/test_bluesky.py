@@ -205,7 +205,7 @@ def test_profile_posts_follow_pages(paged, collect):
 
 
 def test_followers_and_follows(bluesky, collect):
-    follows = collect(bluesky.profile("bsky.app").follows(limit=3))
+    follows = collect(bluesky.profile("bsky.app").following(limit=3))
     assert len(follows) == 3
     assert all({"did", "handle"} <= profile.keys() for profile in follows)
     followers = collect(bluesky.profile(ATPROTO).followers(limit=2))
@@ -260,7 +260,7 @@ def test_search(bluesky, collect):
 
 
 def test_search_users(bluesky, collect):
-    profiles = collect(bluesky.search_users("bluesky", limit=3))
+    profiles = collect(bluesky.search_profiles("bluesky", limit=3))
     assert len(profiles) == 3
     assert "bsky.app" in [profile["handle"] for profile in profiles]
 
@@ -315,7 +315,7 @@ def test_generic_calls(bluesky, fetch, collect):
 
 
 def test_resume_part_way_through(paged):
-    query = paged.profile(BSKY).follows(limit=3)
+    query = paged.profile(BSKY).following(limit=3)
     everything = [profile["did"] for profile in query]
     iterator = iter(query)
     taken = [next(iterator)["did"] for _ in range(2)]
@@ -448,11 +448,11 @@ def test_an_account_on_its_own_server_logs_in_there():
 def test_the_page_size_follows_the_client():
     answers = [json_response({"actors": []}) for _ in range(4)]
     client, transport = offline(*answers, page_size=30)
-    client.search_users("cats").collect()
-    client.search_users("cats", limit=5).collect()
+    client.search_profiles("cats").collect()
+    client.search_profiles("cats", limit=5).collect()
     client.page_size = None
-    client.search_users("cats").collect()
-    client.search_users("cats", limit=500).collect()
+    client.search_profiles("cats").collect()
+    client.search_profiles("cats", limit=500).collect()
     sizes = [request.params["limit"] for request in transport.requests]
     assert sizes == ["30", "5", "100", "100"]
 
@@ -785,6 +785,14 @@ def test_search_logs_in_when_bluesky_stops_giving_pages():
     client.search("dogs").collect()
     assert transport.requests[4].url == SERVICE + "app.bsky.feed.searchPosts"
     assert len(transport.requests) == 5
+
+
+def test_the_language_of_a_search_is_called_lang_by_the_api():
+    client, transport = offline(*[json_response({"posts": []}) for _ in range(2)])
+    client.search("cats", language="en").collect()
+    client.search("cats", lang="en").collect()
+    assert [request.params["lang"] for request in transport.requests] == ["en", "en"]
+    assert all("language" not in request.params for request in transport.requests)
 
 
 def test_search_without_credentials_ends_after_the_first_page():
@@ -1217,7 +1225,7 @@ def test_edges_use_the_right_ids():
         json_response({"list": {"uri": LIST}, "items": [member]}),
         json_response({"follows": []}),
     )
-    client.list(LIST).members().follows().collect()
+    client.list(LIST).members().following().collect()
     assert transport.requests[0].params == {"list": LIST, "limit": "100"}
     assert transport.requests[1].params["actor"] == "did:plc:m"
 
@@ -1225,8 +1233,8 @@ def test_edges_use_the_right_ids():
 def test_query_types():
     client = Bluesky("me.example", "the-app-password")
     assert isinstance(client.profile("a.example"), Profiles)
-    assert isinstance(client.profiles(["a.example"]).followers().follows(), Profiles)
-    assert isinstance(client.search_users("a"), Profiles)
+    assert isinstance(client.profiles(["a.example"]).followers().following(), Profiles)
+    assert isinstance(client.search_profiles("a"), Profiles)
     assert isinstance(client.profile("a.example").posts(), Posts)
     assert isinstance(client.profile("a.example").likes(), Posts)
     assert isinstance(client.search("a").quotes().replies(), Posts)

@@ -120,7 +120,7 @@ for reply in replies:
 A search, a month at a time, asynchronously:
 
 ```python
-async for post in bluesky.search("atproto", lang="en", since="2026-11-01", until="2026-12-01"):
+async for post in bluesky.search("atproto", language="en", since="2026-11-01", until="2026-12-01"):
     print(post["author"]["handle"], post["record"]["text"])
 ```
 
@@ -129,16 +129,16 @@ async for post in bluesky.search("atproto", lang="en", since="2026-11-01", until
 | Starting point | Returns |
 | --- | --- |
 | `profile(actor)`, `profiles(actors)` | profiles |
-| `search_users(query)` | profiles |
+| `search_profiles(query)` | profiles |
 | `post(post)`, `posts(posts)` | posts |
-| `search(query, sort=, since=, until=, author=, mentions=, lang=, domain=, url=, tag=)` | posts |
+| `search(query, sort=, since=, until=, author=, mentions=, language=, domain=, url=, tag=)` | posts |
 | `timeline()` (needs credentials) | posts, as feed items |
 | `feed(feed)` | feeds |
 | `list(list)` | lists |
 
 | From | Edges |
 | --- | --- |
-| profiles | `posts()`, `followers()`, `follows()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
+| profiles | `posts()`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
 | posts | `replies()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
 | feeds | `posts()` |
 | lists | `members()`, `posts()` |

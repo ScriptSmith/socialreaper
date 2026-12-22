@@ -15,8 +15,9 @@ is final. The old names are gone without aliases.
   reply under a status. Nothing warns about that. Use `conversation()` for all
   of them.
 - Code and commands that name a date range, sort a list, read a list from CSV
-  columns such as `tags.0`, or set `version` on Facebook or Threads have to
-  change. See the next two sections.
+  columns such as `tags.0`, set `version` on Facebook or Threads, or use a
+  renamed step of Bluesky, Hacker News or Threads have to change. See the next
+  two sections.
 
 ### Changed: library
 
@@ -39,6 +40,12 @@ is final. The old names are gone without aliases.
   depth, as one flat list, on every platform that has them. Mastodon gets
   `conversation()`, and its `replies()` loses `direct`. `thread()` on Hacker News
   is now `conversation()`.
+- On Bluesky `search_users()` is now `search_profiles()`, `follows()` is
+  `following()`, and `search(lang=...)` is `search(language=...)`.
+- On Threads `threads()` is now `posts()`, `thread(id)` is `post(id)`, and the
+  constant `THREAD_FIELDS` is `POST_OR_REPLY_FIELDS`.
+- The argument of `insights()` on Facebook is `metrics` in place of `metric`, as
+  on Threads.
 - `version` is `api_version` on `Facebook` and `Threads`, as on `GitHub`.
 - A list goes into one CSV cell as JSON. It used to get a column for each
   position, so the columns depended on the items. `fields=["tags.0"]` or
@@ -73,6 +80,8 @@ is final. The old names are gone without aliases.
 
 ### Changed: command line
 
+- Steps and options have the new names of the section above, as in
+  `socialreaper threads post ID` and `bluesky search-profiles`.
 - A step that takes several ids or names takes them as words, as in
   `socialreaper hackernews items 1 2 comments`.
 - A run that fails or is stopped before its first item leaves the output file

@@ -16,7 +16,7 @@ A token lasts 60 days and is not renewed automatically; see
 ::
 
     threads = Threads(access_token="...")
-    for reply in threads.me().threads(limit=20).conversation():
+    for reply in threads.me().posts(limit=20).conversation():
         print(reply.get("username"), reply.get("text"))
 """
 
@@ -79,7 +79,7 @@ _SHARED_FIELDS = (
 #: Fields asked for by default on lists of posts. The API returns only ``id`` unasked.
 POST_FIELDS = (*_SHARED_FIELDS, "alt_text", "link_attachment_url")
 #: Default fields for one post by id and for search results, which can be replies.
-THREAD_FIELDS = (*POST_FIELDS, "is_reply", "root_post", "replied_to")
+POST_OR_REPLY_FIELDS = (*POST_FIELDS, "is_reply", "root_post", "replied_to")
 #: Default fields for the token owner's own replies.
 OWN_REPLY_FIELDS = (
     *_SHARED_FIELDS,
@@ -158,7 +158,7 @@ class _Query(Query[Item]):
 class Users(_Query):
     """Threads users. The API serves one: the user the token belongs to."""
 
-    def threads(
+    def posts(
         self,
         *,
         limit: int | None = None,
@@ -190,7 +190,7 @@ class Users(_Query):
         """The replies the user has written, newest first.
 
         Needs the ``threads_read_replies`` permission. Takes the same
-        parameters as :meth:`threads`, with :data:`OWN_REPLY_FIELDS` as the
+        parameters as :meth:`posts`, with :data:`OWN_REPLY_FIELDS` as the
         default ``fields``.
         """
         return self._posts("replies", limit, since, until, fields, OWN_REPLY_FIELDS, params)
@@ -208,7 +208,7 @@ class Users(_Query):
 
         Needs the ``threads_manage_mentions`` permission. Until the app has
         passed App Review for it, only mentions made by the app's own testers
-        are returned. Takes the same parameters as :meth:`threads`.
+        are returned. Takes the same parameters as :meth:`posts`.
         """
         return self._posts("mentions", limit, since, until, fields, POST_FIELDS, params)
 
@@ -355,7 +355,7 @@ class Profiles(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("username")
 
-    def threads(
+    def posts(
         self,
         *,
         limit: int | None = None,
@@ -366,7 +366,7 @@ class Profiles(_Query):
     ) -> Posts:
         """Each profile's public posts, newest first.
 
-        Takes the same parameters as :meth:`Users.threads`.
+        Takes the same parameters as :meth:`Users.posts`.
         """
         client = self._client
         options = {"since": _when(since), "until": _when(until), **params}
@@ -570,7 +570,7 @@ class Threads(Client):
         """The user the token belongs to.
 
         The API does not serve any other user this way; for a public profile
-        see :meth:`profile`. Edges such as ``.threads()`` skip the profile
+        see :meth:`profile`. Edges such as ``.posts()`` skip the profile
         request, so ``with_parent()`` on them adds ``"me"``, not the user's id.
 
         :param fields: Fields to ask for instead of :data:`USER_FIELDS`.
@@ -580,14 +580,14 @@ class Threads(Client):
         query._known = Fixed([{"id": "me"}])
         return query
 
-    def thread(self, id: str | int, *, fields: Fields = None, **params: Any) -> Posts:
+    def post(self, id: str | int, *, fields: Fields = None, **params: Any) -> Posts:
         """One post or reply, by its numeric media id.
 
         The id is the ``id`` field of a post from this API. The API has no
         lookup by URL or by the shortcode in a post's address. Without App
         Review only posts made by the app's own testers can be fetched.
 
-        :param fields: Fields to ask for instead of :data:`THREAD_FIELDS`.
+        :param fields: Fields to ask for instead of :data:`POST_OR_REPLY_FIELDS`.
         :raises NotFoundError: When iterated, if there is no such post or the
             token may not see it. The API does not tell the two apart.
         """
@@ -597,7 +597,9 @@ class Threads(Client):
                 f"{id!r} is not a media id: the Threads API takes the numeric id of a post, "
                 "not its URL or shortcode"
             )
-        request = Request("GET", media_id, {"fields": _fields(fields, THREAD_FIELDS), **params})
+        request = Request(
+            "GET", media_id, {"fields": _fields(fields, POST_OR_REPLY_FIELDS), **params}
+        )
         query = Posts(self, Paged(request, self._page))
         query._known = Fixed([{"id": media_id}])
         return query
@@ -629,10 +631,10 @@ class Threads(Client):
         :param mode: ``keyword`` or ``tag``.
         :param media_type: Only ``text``, ``image`` or ``video`` posts.
         :param author: Only posts by this username.
-        :param since: Only posts made at or after this time. See :meth:`Users.threads`.
+        :param since: Only posts made at or after this time. See :meth:`Users.posts`.
         :param until: Only posts made before this time.
         :param limit: Most posts to return.
-        :param fields: Fields to ask for instead of :data:`THREAD_FIELDS`.
+        :param fields: Fields to ask for instead of :data:`POST_OR_REPLY_FIELDS`.
         """
         filters = {
             "q": query,
@@ -643,7 +645,9 @@ class Threads(Client):
             "since": _when(since),
             "until": _when(until),
         }
-        node = self._list("keyword_search", limit, fields, THREAD_FIELDS, {**filters, **params})
+        node = self._list(
+            "keyword_search", limit, fields, POST_OR_REPLY_FIELDS, {**filters, **params}
+        )
         return Posts(self, node)
 
     def profile(self, username: str, **params: Any) -> Profiles:
@@ -653,7 +657,7 @@ class Threads(Client):
         passed App Review for it, only ``meta``, ``threads``, ``instagram``
         and ``facebook`` can be looked up. After that, any public profile
         with at least 100 followers. A user gets 1,000 lookups in any 24
-        hours, counting the requests of ``.threads()``, which skips the
+        hours, counting the requests of ``.posts()``, which skips the
         profile request itself.
 
         :raises NotFoundError: When iterated, if the API returns no profile.

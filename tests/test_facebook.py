@@ -934,14 +934,16 @@ def test_insights_do_not_follow_their_links():
         "id": "1/insights/page_follows/day",
     }
     answer = json_response({"data": [metric], "paging": {"previous": link, "next": link}})
-    client, transport = offline(answer, answer, answer)
+    client, transport = offline(answer, answer, answer, answer)
     since = datetime(2026, 11, 1, tzinfo=UTC)
     assert client.page("1").insights(
         "page_follows", since=since, until=date(2026, 11, 4)
     ).collect() == [metric]
     assert client.node("1").edge("insights", metric="page_follows").collect() == [metric]
     assert client.paginate("1/insights/page_follows").collect() == [metric]
-    assert len(transport.requests) == 3
+    assert client.post("1_1").insights(metrics=["post_media_view"]).collect() == [metric]
+    assert len(transport.requests) == 4
+    assert transport.requests[3].params == {"metric": "post_media_view"}
     assert transport.requests[0].params == {
         "metric": "page_follows",
         "since": "1793491200",

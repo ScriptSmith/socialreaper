@@ -260,7 +260,7 @@ class Pages(Nodes):
 
     def insights(
         self,
-        metric: str | Iterable[str],
+        metrics: str | Iterable[str],
         *,
         period: str | None = None,
         since: When = None,
@@ -273,7 +273,7 @@ class Pages(Nodes):
         with at least 100 likes. One request covers 90 days at most, and the
         API keeps two years.
 
-        :param metric: One metric name or several, such as ``page_follows``
+        :param metrics: One metric name or several, such as ``page_follows``
             or ``page_media_view``. Meta removes metrics often; the current
             list is in its Page Insights reference.
         :param period: ``day``, ``week``, ``days_28`` or ``lifetime``. All of
@@ -281,7 +281,7 @@ class Pages(Nodes):
         :param since: Start of the time range. See :meth:`posts`.
         :param until: End of the time range.
         """
-        return _insights_of(self, metric, period, since, until, params)
+        return _insights_of(self, metrics, period, since, until, params)
 
 
 class Posts(Nodes):
@@ -338,7 +338,7 @@ class Posts(Nodes):
 
     def insights(
         self,
-        metric: str | Iterable[str],
+        metrics: str | Iterable[str],
         *,
         period: str | None = None,
         since: When = None,
@@ -350,7 +350,7 @@ class Posts(Nodes):
         Takes the same parameters as :meth:`Pages.insights` and has the same
         requirements.
         """
-        return _insights_of(self, metric, period, since, until, params)
+        return _insights_of(self, metrics, period, since, until, params)
 
 
 class Comments(Nodes):
@@ -501,7 +501,7 @@ def _order(order: str | None) -> str | None:
 
 def _insights_of(
     query: Nodes,
-    metric: str | Iterable[str],
+    metrics: str | Iterable[str],
     period: str | None,
     since: When,
     until: When,
@@ -509,7 +509,7 @@ def _insights_of(
 ) -> Nodes:
     client = query._client
     options = {
-        "metric": _fields(metric),
+        "metric": _fields(metrics),
         "period": period,
         "since": _when(since),
         "until": _when(until),
