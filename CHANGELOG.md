@@ -131,7 +131,14 @@ is final. The old names are gone without aliases.
   have. `paginate posts --state=closed` used to send the API a parameter called
   `--state`. Their options can also come before the path, and `--` goes before a
   path that starts with `-`.
-- An option that takes one value is refused when it is given twice.
+- An option that takes one value is refused when it is given twice, also one
+  that goes anywhere on the line, such as `-o` or `--total`. The last one used to
+  count.
+- `--select` can be given more than once, and the paths add up. The last one used
+  to replace the others.
+- A line on standard error names each path of `--select` that no item had, and
+  the keys that the last item did have. A misspelt path used to give `null` for
+  every item and say nothing.
 - What a step starts from is always given as words, as in `youtube video ID`,
   unless it has an alternative. `--video ID` and `--ids 1 --ids 2` are refused.
 - An option with fixed values, such as `--state` of GitHub's `issues`, refuses

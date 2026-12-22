@@ -108,7 +108,7 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 | `--append` | Add to the file instead of replacing it. |
 | `--flatten` | Flatten nested items into one level, lists included: `user.name`, `tags.0`. For JSON and JSON Lines; CSV is the same with it or without. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
-| `--select PATHS` | Keep only these values of each item: paths separated by commas, each `PATH` or `NAME=PATH`. |
+| `--select PATHS` | Keep only these values of each item: paths separated by commas, each `PATH` or `NAME=PATH`. Can be given more than once, which adds up. |
 | `--total N` | Stop after N items in total, whatever the steps' own limits. |
 | `--pretty WHEN` | Indent JSON: `auto` (on a terminal), `always` or `never`. |
 | `--color WHEN` | Colour JSON: `auto` (on a terminal), `always` or `never`. |
@@ -149,6 +149,13 @@ In CSV each value has one column, in the order given, and a list or an
 object goes into its cell as JSON. A number in a path is a position in a
 list, so `--select id,tags.0` keeps the first tag only. With `--with-parent`,
 the key it adds is kept as well. [](queries.md) has more on paths.
+
+If no item of the run had a path, a line on standard error says so when the
+run ends, with the keys that the last item did have:
+
+```text
+no item written had anything at titel; check the path. The last one had: id, title
+```
 
 ## Long collections
 
@@ -274,7 +281,9 @@ done
   options are `--name` and `--no-name`.
 - An option that takes several values, such as the languages of Twitch's
   `streams`, can be given more than once: `--language en --language de`. One
-  that takes a single value, such as `--limit`, can be given only once.
+  that takes a single value, such as `--limit`, can be given only once, and so
+  can the options that go anywhere on the line, such as `-o` and `--total`.
+  `--select` and `--load` can be given again, and add up.
 - A positional argument that has a name in Python can be written as an option
   too, as in `twitch user --login twitchdev`, but not both ways in one step.
   Words fill the arguments in order, those given as options included, so

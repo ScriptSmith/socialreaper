@@ -66,7 +66,7 @@ from .query import (
     _traces,
 )
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
-from .util import _is_async, _signature
+from .util import _is_async, _signature, get
 
 __all__ = ["main"]
 
@@ -143,7 +143,7 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
         ("--select",),
         "PATHS",
         "Keep only these values of each item, such as id,text=snippet.title: each is PATH "
-        "or NAME=PATH.",
+        "or NAME=PATH. Repeatable.",
     ),
     (
         ("--pretty",),
@@ -243,6 +243,8 @@ class _Words:
     def __init__(self, words: Sequence[str]) -> None:
         self._words = list(words)
         self.settings = _Settings()
+        #: The run-wide options with a value that have been read.
+        self._given: set[str] = set()
         self._names = {name: (names, value) for names, value, _ in OPTIONS for name in names}
 
     def __bool__(self) -> bool:
@@ -318,6 +320,16 @@ class _Words:
         if field == "load":
             self.settings.load = (*self.settings.load, text)
             return True
+        if field == "select":
+            _selection(text)
+            if self.settings.select is not None:
+                text = f"{self.settings.select},{text}"
+                _selection(text)
+            self.settings.select = text
+            return True
+        if field in self._given:
+            raise UsageError(f"{name} takes one value")
+        self._given.add(field)
         value: Any = text
         try:
             if field in ("total", "page_size"):
@@ -333,8 +345,6 @@ class _Words:
             raise UsageError(f"--format is one of {', '.join(FORMATS)}, not {text!r}")
         if field in ("pretty", "color", "progress") and text not in WHEN:
             raise UsageError(f"{name} is one of {', '.join(WHEN)}, not {text!r}")
-        if field == "select":
-            _selection(text)
         return True
 
     def skip_globals(self) -> None:
@@ -1739,6 +1749,52 @@ def _selection(text: str) -> dict[str, str]:
     return chosen
 
 
+class _Looked:
+    """Looks for the paths that ``--select`` names in each item, before it is cut down to them.
+
+    The values it is cut down to do not say whether the item had a path: one
+    that it lacks gives ``None``, as a null from the API does.
+    """
+
+    def __init__(self, paths: Iterable[str]) -> None:
+        self._unseen = list(dict.fromkeys(paths))
+        self._last: Any = None
+
+    def look(self, item: Any) -> Any:
+        """Look at an item, which goes on as it is."""
+        self._unseen = [path for path in self._unseen if get(item, path, self) is self]
+        self._last = item
+        return item
+
+    def notices(self, *, resumed: bool) -> list[str]:
+        """What to say of the paths that no item had, with the keys that the last one did have.
+
+        :param resumed: Whether earlier runs wrote items too, which may have had them.
+        """
+        if self._last is None:
+            return []
+        missing: dict[tuple[str, ...], list[str]] = {}
+        for path in self._unseen:
+            keys = tuple(path.split("."))
+            # The part of the path that the item does have.
+            while keys and not isinstance(get(self._last, keys), Mapping):
+                keys = keys[:-1]
+            missing.setdefault(keys, []).append(path)
+        written = "written in this run" if resumed else "written"
+        notices = []
+        for keys, paths in missing.items():
+            check = "check the path" if len(paths) == 1 else "check the paths"
+            *others, final = paths
+            named = f"{', '.join(others)} or {final}" if others else final
+            notice = f"no item {written} had anything at {named}; {check}"
+            there = get(self._last, keys)
+            if isinstance(there, Mapping) and there:
+                where = f"In {'.'.join(keys)}, the" if keys else "The"
+                notice += f". {where} last one had: {', '.join(map(str, there))}"
+            notices.append(notice)
+        return notices
+
+
 def _same_file(one: Path, other: Path) -> bool:
     """Whether two paths name the same file, following links, whether it exists yet or not."""
     if os.path.exists(one) and os.path.exists(other):
@@ -1791,12 +1847,14 @@ def _run(
     if settings.skip_errors:
         query = query.skip_errors(skip)
     columns: list[str] | None = None
+    looked: _Looked | None = None
     if settings.select:
         chosen: dict[str, str | tuple[str, ...]] = dict(_selection(settings.select))
+        looked = _Looked(_selection(settings.select).values())
         # --with-parent asked for the key, wherever it is on the line.
         if settings.with_parent:
             chosen.setdefault(settings.with_parent, (settings.with_parent,))
-        query = query.select(**chosen)
+        query = query.map(looked.look).select(**chosen)
         # One column for each value, a list or an object included, in the order given.
         columns = list(chosen)
     # A limit node with or without --total, so that a checkpoint has the same
@@ -1947,6 +2005,8 @@ def _run(
         stderr.write(f"{checkpoint_path} is no further; run the same command to try again\n")
     elif checkpoint_path and status:
         stderr.write(f"progress saved to {checkpoint_path}; run the same command to continue\n")
+    for notice in looked.notices(resumed=before > 0) if looked else ():
+        stderr.write(f"{notice}\n")
     last = untouched
     if not last:
         more = "more " if before else ""

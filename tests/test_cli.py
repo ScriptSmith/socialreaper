@@ -1381,6 +1381,11 @@ def test_usage_errors_exit_with_2():
         (("toy", "paginate", "posts", "--limit", "2", "--limit", "1"), "--limit takes one value"),
         (("toy", "call", "posts/list", "--limit=1", "--limit=2"), "--limit takes one value"),
         (("toy", "search", "x", "--sort", "new", "--sort", "top"), "--sort takes one value"),
+        (("toy", "posts", "--total", "1", "--total", "2"), "--total takes one value"),
+        (("-o", "a.jsonl", "toy", "posts", "--output=b.jsonl"), "--output takes one value"),
+        (("-f", "json", "toy", "--format", "json", "posts"), "--format takes one value"),
+        (("toy", "fetch", "posts", "--max-wait=1", "--max-wait=1"), "--max-wait takes one value"),
+        (("toy", "posts", "--progress", "auto", "--progress=never"), "--progress takes one value"),
         (("toy", "posts", "-o"), "-o needs a value"),
         (("toy", "posts", "-o", "--total", "3"), "-o needs a value; write -o=VALUE for one"),
         (("toy", "paginate", "posts", "-o", "--limit", "2"), "-o needs a value"),
@@ -1681,6 +1686,84 @@ def test_select():
         {"id": "p0", "name": "Post 0", "gone": None},
         {"id": "p1", "name": "Post 1", "gone": None},
     ]
+
+
+def test_select_adds_up_when_it_is_given_again(tmp_path):
+    argv = ["toy", "posts", "--limit", "1", "--select", "name=title"]
+    status, out, _ = run(*argv, "--select=id")
+    assert (status, out) == (0, '{"name": "Post 0", "id": "p0"}\n')
+    assert run(*argv, "--select", "id", "-o", "p.csv")[0] == 0
+    assert (tmp_path / "p.csv").read_text() == "name,id\nPost 0,p0\n"
+    status, out, err = run(*argv, "--select", "name=id")
+    assert (status, out) == (2, "")
+    assert "--select gives two values the name 'name'" in err
+
+
+@pytest.mark.parametrize(
+    ("paths", "said"),
+    [
+        ("id,title", ""),
+        # A null is a value that the item has.
+        ("id,by", ""),
+        ("titel", "no item written had anything at titel; check the path. TOP"),
+        ("id,name=titel", "no item written had anything at titel; check the path. TOP"),
+        ("a,b=c.d,by.x", "no item written had anything at a, c.d or by.x; check the paths. TOP"),
+        (
+            "meta.sise,meta.tags.9,nope",
+            "no item written had anything at meta.sise or meta.tags.9; check the paths. "
+            "In meta, the last one had: size, tags\n"
+            "no item written had anything at nope; check the path. TOP",
+        ),
+        # The first post has it, though the last does not.
+        ("id,only", ""),
+    ],
+)
+@pytest.mark.parametrize("output", [None, "p.csv", "p.json"])
+def test_select_says_which_paths_no_item_had(monkeypatch, capfd, paths, said, output):
+    def on_create(client: CliToy) -> None:
+        for post in client.server.posts:
+            post.update(by=None, meta={"size": 1, "tags": ["a"]})
+        client.server.posts[0]["only"] = 1
+
+    monkeypatch.setattr(CliToy, "on_create", on_create)
+    status, _, err = run("toy", "posts", "--select", paths, *(["-o", output] if output else []))
+    expected = said.replace("TOP", "The last one had: id, title, by, meta")
+    notices = [f"{line}\n" for line in err.splitlines() if not line.startswith("wrote")]
+    assert (status, "".join(notices)) == (0, f"{expected}\n" if said else "")
+    # The writer of CSV files has a warning of its own, which would say it twice.
+    assert capfd.readouterr().err == ""
+
+
+def test_select_says_nothing_of_paths_when_no_item_came(monkeypatch):
+    assert run("toy", "posts", "--limit", "0", "--select", "nope") == (0, "", "")
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
+    status, _, err = run("toy", "posts", "--select", "nope")
+    assert (status, "nope" in err) == (3, False)
+
+
+def test_select_looks_at_the_items_of_each_run(monkeypatch):
+    def on_create(client: CliToy) -> None:
+        client.server.posts[0]["pinned"] = True
+        fail_on_request(2)(client)
+
+    monkeypatch.setattr(CliToy, "on_create", on_create)
+    argv = ["toy", "posts", "--select", "id,pinned,nope", "--checkpoint", "s.json", "-o", "p.jsonl"]
+    status, _, err = run(*argv)
+    assert status == 3
+    assert "no item written had anything at nope; check the path. The last one had: id" in err
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0
+    assert "no item written in this run had anything at pinned or nope; check the paths" in err
+
+
+def test_select_finds_the_key_that_with_parent_adds():
+    argv = ["toy", "posts", "--limit", "1", "comments", "--limit", "1", "--with-parent", "post.id"]
+    assert run(*argv, "--select", "id,of=post.id")[2] == ""
+    assert run(*argv, "--select", "nope")[2] == (
+        "no item written had anything at nope; check the path. "
+        "The last one had: id, post, post.id\n"
+    )
 
 
 def test_select_keeps_the_key_that_with_parent_adds():
