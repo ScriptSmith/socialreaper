@@ -727,6 +727,7 @@ def test_searches_running_together_on_one_client_are_spaced_out():
     assert client.stats.remaining is None
 
     client.search_interval = 2.0
+    assert client.search_interval == 2.0
     clock.now += 60
     asyncio.run(both())
     assert clock.sleeps[1:] == [pytest.approx(2.0)]

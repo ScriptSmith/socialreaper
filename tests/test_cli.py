@@ -2272,6 +2272,28 @@ def test_a_wait_that_shows_already_is_not_announced(tmp_path, monkeypatch):
     assert "rate limit reached" not in err.getvalue()
 
 
+def test_messages_go_above_the_progress_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(CliToy, "on_create", wait_first(500))
+    monkeypatch.setenv("TERM", "xterm-256color")
+    # A message longer than the terminal is wide stays in one piece.
+    monkeypatch.setenv("COLUMNS", "30")
+    err = Terminal()
+    argv = ["toy", "posts", "-o", "p.jsonl", "-v"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=Terminal(), stderr=err) == 0
+    shown = plain(err.getvalue())
+    # The message starts where the line that rich clears did, and the line follows below it.
+    assert re.search(r"\rtoy: failed with 500; retrying in [\d.]+s\n.*Toy → p", shown)
+
+
+def test_messages_go_straight_to_the_terminal_after_the_progress_line():
+    err = Terminal()
+    handler = logging.StreamHandler(err)
+    line = cli._ProgressLine(err, CliToy(), "Toy", None, 0, handler)
+    assert handler.stream is not err
+    line.stop(finished=True)
+    assert handler.stream is err
+
+
 def test_progress_says_what_the_client_is_waiting_for():
     client = CliToy()
     client.stats.requests, client.stats.remaining = 12, 0

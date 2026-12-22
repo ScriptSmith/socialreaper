@@ -18,9 +18,11 @@ from socialreaper import (
     ForbiddenError,
     NotFoundError,
     Request,
+    Response,
 )
 from socialreaper.platforms.twitch import Clips, Games, Streams, Twitch, Users, Videos
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.util import listify
 
 TWITCHDEV = "141981764"
 #: Twitch's own channel.
@@ -449,6 +451,59 @@ def test_edges_use_the_right_ids():
     client, transport = offline(TOKEN, json_response({"data": [{"id": "c1", "game_id": "0"}]}))
     assert client.clip("c1").games().collect() == []
     assert len(transport.requests) == 2
+
+
+def helix(request: Request) -> Response:
+    """Two games with a video each, and the users who own the videos."""
+    if request.url.endswith("/token"):
+        return TOKEN
+    path = request.url.removeprefix("https://api.twitch.tv/helix/")
+    params = request.params
+    if path == "games":
+        games = {"7": "Chess", "8": "Go"}
+        asked = [*listify(params.get("id")), *listify(params.get("name"))]
+        return json_response(
+            {"data": [{"id": id, "name": n} for id, n in games.items() if {id, n} & {*asked}]}
+        )
+    if path == "videos":
+        game = {"v7": "7", "v8": "8"}
+        wanted = [
+            v for v, g in game.items() if v in params.get("id", "") or g == params.get("game_id")
+        ]
+        return json_response({"data": [{"id": v, "user_id": f"u{v[1:]}"} for v in wanted]})
+    return json_response({"data": [{"id": id, "login": f"{id}-login"} for id in params["id"]]})
+
+
+def test_games_by_name_or_id_and_their_videos():
+    transport = MockTransport(helix)
+    client = Twitch("the-client-id", "the-client-secret", transport=transport)
+    instant(client)
+    games = client.games(["Chess", "Nothing"], ids=[8])
+    assert [game["id"] for game in games] == ["7", "8"]
+    names, ids = transport.requests[1:]
+    assert (names.params, ids.params) == ({"name": ["Chess", "Nothing"]}, {"id": ["8"]})
+
+    videos = client.game("Chess").videos(limit=5, type="highlight", sort="views", period="week")
+    assert isinstance(videos, Videos)
+    assert [video["id"] for video in videos] == ["v7"]
+    assert transport.requests[-1].params == {
+        "game_id": "7",
+        "type": "highlight",
+        "sort": "views",
+        "period": "week",
+        "first": "5",
+    }
+
+
+def test_a_video_and_the_user_who_owns_it():
+    transport = MockTransport(helix)
+    client = Twitch("the-client-id", "the-client-secret", transport=transport)
+    instant(client)
+    assert client.video("v7").collect() == [{"id": "v7", "user_id": "u7"}]
+    assert client.video("v7").users().collect() == [{"id": "u7", "login": "u7-login"}]
+    assert transport.requests[-1].params == {"id": ["u7"]}
+    with pytest.raises(NotFoundError, match="no such video"):
+        client.video("v9").collect()
 
 
 @pytest.mark.parametrize("edge", ["streams", "channels", "teams", "emotes"])

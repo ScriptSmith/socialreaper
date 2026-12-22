@@ -18,6 +18,7 @@ import threading
 import traceback
 import warnings
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -45,6 +46,7 @@ from socialreaper import (
     Tumblr,
     X,
     YouTube,
+    credentials,
 )
 from socialreaper.auth import (
     Auth,
@@ -554,6 +556,49 @@ def test_retry_after_as_a_date():
     server.failures.append((429, {"Retry-After": "Tue, 14 Nov 2023 22:14:20 GMT"}))
     client.fetch("posts")
     assert clock.sleeps == [60.0]
+
+
+@pytest.mark.parametrize(
+    ("value", "wait"),
+    [
+        # A date in "-0000" has no time zone, and counts as UTC.
+        ("Tue, 14 Nov 2023 22:14:20 -0000", 60.0),
+        ("Tue, 14 Nov 2023 23:14:20 +0100", 60.0),
+        # One that has passed is no wait.
+        ("Tue, 14 Nov 2023 22:00:00 GMT", 0.0),
+        ("-5", 0.0),
+        ("soon", None),
+        ("", None),
+    ],
+)
+def test_the_forms_that_retry_after_can_take(value, wait):
+    client, _, clock = toy()
+    clock.now = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC
+    response = json_response({}, 429, {"Retry-After": value})
+    assert client._retry_after(response) == wait
+
+
+@pytest.mark.parametrize(
+    ("moment", "wait"),
+    [
+        ("2023-11-14T22:14:20Z", 60.0),
+        ("2023-11-14T23:14:20+01:00", 60.0),
+        ("2023-11-14T22:14:20", 60.0),
+        (datetime(2023, 11, 14, 22, 14, 20), 60.0),
+        (datetime(2023, 11, 14, 22, 14, 20, tzinfo=UTC), 60.0),
+        ("1700000060", 60.0),
+        (1_700_000_060, 60.0),
+        ("2023-11-14T22:00:00Z", 0.0),
+        (1_600_000_000, 0.0),
+        ("tomorrow", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_forms_that_a_reset_time_can_take(moment, wait):
+    client, _, clock = toy()
+    clock.now = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC
+    assert client._until(moment) == wait
 
 
 def test_a_wait_longer_than_max_wait_raises():
@@ -1230,6 +1275,23 @@ def test_an_empty_variable_does_not_hide_the_env_files_value(tmp_path):
         environ = {"SOCIALREAPER_TOY_TOKEN": empty, "SOCIALREAPER_TOY_REGION": "us"}
         client = Toy.from_env(env_file=env_file, environ=environ)
         assert (client._auth.value, client.region) == ("from-file", "us")
+
+
+def test_load_env_file_sets_the_variables_that_are_not_set_yet(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_TOY_REGION", "from-environment")
+    # Both are put back as they were after the test, whatever sets them meanwhile.
+    monkeypatch.setenv("SOCIALREAPER_TOY_TOKEN", "")
+    monkeypatch.delenv("SOCIALREAPER_TOY_TOKEN")
+    env_file = tmp_path / "toy.env"
+    env_file.write_text("SOCIALREAPER_TOY_TOKEN=abc\nSOCIALREAPER_TOY_REGION=from-file\n")
+    held = {"SOCIALREAPER_TOY_TOKEN": "abc", "SOCIALREAPER_TOY_REGION": "from-file"}
+
+    assert credentials.load_env_file(env_file) == held
+    assert os.environ["SOCIALREAPER_TOY_TOKEN"] == "abc"
+    assert os.environ["SOCIALREAPER_TOY_REGION"] == "from-environment"
+    assert credentials.load_env_file(env_file, override=True) == held
+    assert os.environ["SOCIALREAPER_TOY_REGION"] == "from-file"
+    assert credentials.load_env_file(tmp_path / "nowhere.env") == {}
 
 
 def test_from_env_complains_about_a_missing_env_file(tmp_path):

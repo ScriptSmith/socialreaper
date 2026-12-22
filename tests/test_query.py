@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 import os
@@ -718,6 +719,56 @@ def test_progress_is_saved_from_time_to_time(tmp_path):
     assert not progress.exists()
     iterator.save_progress()
     assert json.loads(progress.read_text())["items"] == 2
+
+
+def test_progress_is_saved_while_the_loop_runs(tmp_path, mode):
+    progress = tmp_path / "progress.json"
+    client, _, _ = toy(ToyServer(posts=3, comments=2))
+    query = client.posts().comments().resumable(progress, every=0)
+    counts: list[int] = []
+
+    def look(_: Item) -> None:
+        # Another process, or the next run after a kill, sees only what the file has now.
+        counts.append(json.loads(progress.read_text())["items"] if progress.exists() else 0)
+
+    if mode == "sync":
+        for item in query:
+            look(item)
+    else:
+
+        async def loop() -> None:
+            async for item in query:
+                look(item)
+
+        asyncio.run(loop())
+    # Each item is saved once the loop asks for the next one.
+    assert counts == [0, 1, 2, 3, 4, 5]
+
+
+def test_progress_is_saved_when_the_query_stops_by_itself(tmp_path, mode):
+    client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
+    query = client.posts().comments()
+
+    async def run_out(iterator: Any) -> None:
+        async for _ in iterator:
+            pass
+
+    def saved(progress: Path) -> dict[str, Any]:
+        """What the file holds after the query stops, with its iterator still around."""
+        kept = query.resumable(progress, every=3600)
+        iterator: Any = iter(kept) if mode == "sync" else aiter(kept)
+        with contextlib.suppress(NotFoundError):
+            if mode == "sync":
+                list(iterator)
+            else:
+                asyncio.run(run_out(iterator))
+        return json.loads(progress.read_text())
+
+    server.broken.add("p2")
+    assert saved(tmp_path / "failed.json")["items"] == 4
+    server.broken.clear()
+    ended = saved(tmp_path / "ended.json")
+    assert (ended["items"], ended["checkpoint"]) == (6, DONE)
 
 
 def test_a_progress_file_belongs_to_one_query(tmp_path):
