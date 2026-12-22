@@ -522,19 +522,28 @@ def test_rate_limits_are_kept_per_endpoint():
     assert client._bucket(Request.get("https://api.x.com/2/tweets/search/all")) == (
         "tweets/search/all"
     )
-    # A gateway can put its own path before the version.
-    client = X("token", base_url="https://gateway.example/x/2")
-    assert client._bucket(Request.get("https://gateway.example/x/2/tweets/search/all")) == (
-        "tweets/search/all"
-    )
-    assert client._bucket(Request.get("users/5/tweets")) == "users/:id/tweets"
+    # A gateway can put its own path before the version, or leave the version to the request.
+    for base, version in (
+        ("https://gateway.example/x/2", ""),
+        ("https://gateway.example/2", ""),
+        ("https://gateway.example", "/2"),
+        ("https://api.x.com", "/2"),
+    ):
+        client = X("token", base_url=base)
+        full = Request.get(f"{base}{version}/tweets/search/all")
+        assert client._bucket(full) == "tweets/search/all"
+        assert client._bucket(Request.get("users/5/tweets")) == "users/:id/tweets"
 
 
-def test_archive_search_by_full_url_is_spaced_under_a_base_with_a_path():
-    client, transport = offline(
-        *[json_response(page(str(n))) for n in range(3)], base_url="https://gateway.example/x/2"
-    )
-    url = "https://gateway.example/x/2/tweets/search/all"
+@pytest.mark.parametrize(
+    ("base", "url"),
+    [
+        ("https://gateway.example/x/2", "https://gateway.example/x/2/tweets/search/all"),
+        ("https://gateway.example", "https://gateway.example/2/tweets/search/all"),
+    ],
+)
+def test_archive_search_by_full_url_is_spaced_under_another_base(base, url):
+    client, transport = offline(*[json_response(page(str(n))) for n in range(3)], base_url=base)
     for _ in range(3):
         client.paginate(url, params={"query": "python"}).collect()
     assert [r.url for r in transport.requests] == [url] * 3

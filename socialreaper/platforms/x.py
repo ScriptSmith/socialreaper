@@ -385,7 +385,7 @@ class X(Client):
         # X counts each endpoint separately: the path with its ids blanked out.
         url, base = request.url, f"{self._base_url}/"
         path = urlsplit(url[len(base) :] if url.startswith(base) else url).path
-        parts = path.removeprefix("/2/").strip("/").split("/")
+        parts = path.strip("/").removeprefix("2/").split("/")
         return "/".join(
             ":id" if part.isdigit() or (index and parts[index - 1] == "username") else part
             for index, part in enumerate(parts)
