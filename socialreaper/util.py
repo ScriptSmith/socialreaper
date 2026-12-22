@@ -161,13 +161,22 @@ def check_extra_keywords(cls: type) -> None:
     is close to one of the method's own arguments, or when ``limit`` goes to
     a method that has none.
 
+    This includes methods that ``cls`` inherits from classes outside the
+    package, such as a mixin that gives two query classes the same step.
+
     Each public method is also wrapped to note, on what it returns, which
     step made it and with which arguments, if the result has a
     ``_note_step(owner, name, arguments)`` method. Queries use this to tell
     themselves apart between runs.
     """
-    for name, function in list(vars(cls).items()):
-        if name.startswith("_") or not inspect.isfunction(function) or function in _CHECKED:
+    for name in dir(cls):
+        if name.startswith("_"):
+            continue
+        function = inspect.getattr_static(cls, name)
+        if not inspect.isfunction(function) or function in _CHECKED:
+            continue
+        if name not in vars(cls) and function.__module__.startswith(f"{__package__}."):
+            # What every client or query inherits, such as limit(), is not a step.
             continue
         parameters = inspect.signature(function).parameters.values()
         known: list[str] | None = None

@@ -42,7 +42,7 @@ from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
 from .session_toy import Session, SessionServer, SessionToy, StaleOperation, Users
-from .toy import Toy, ToyServer
+from .toy import Toy, ToyServer, toy
 
 
 def session_toy(server: SessionServer | None = None, **options) -> tuple[SessionToy, SessionServer]:
@@ -949,6 +949,39 @@ def test_a_step_of_its_own_counts_its_limit_over_every_run(tmp_path, collect):
     path = tmp_path / "thread.progress"
     assert collect(threads().resumable(path)) == [1, 2, 3, 4] * 2
     assert collect(threads().resumable(path)) == []
+
+
+class _Commented:
+    """A step that two query classes share."""
+
+    def comments(self, *, sort: str = "new", **params: object) -> Query[Item]:
+        client = self._client
+        return self._each(
+            lambda post: Paged(
+                Request.get(f"posts/{post['id']}/comments", sort=sort, **params), client._page
+            ),
+            Query,
+        )
+
+
+class _MixedPosts(_Commented, Query[Item]):
+    pass
+
+
+def test_a_step_from_a_mixin_tells_queries_apart(tmp_path):
+    client, _, _ = toy(ToyServer(posts=2, comments=3))
+    posts = _MixedPosts(client, client.posts()._node)
+    posts._steps = client.posts()._steps
+    path = tmp_path / "comments.progress"
+    iterator = iter(posts.comments(sort="new").resumable(path))
+    for _ in range(3):
+        next(iterator)
+    iterator.save_progress()
+    with pytest.raises(ConfigurationError, match="a different query"):
+        posts.comments(sort="top").resumable(path).collect()
+    assert len(posts.comments(sort="new").resumable(path).collect()) == 3
+    with pytest.warns(UserWarning, match="did you mean sort"):
+        posts.comments(sorted="top")
 
 
 def test_flow_and_state_are_public_and_work_at_run_time():
