@@ -18,7 +18,7 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias, cast
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, quote, urlencode
 
 from .exceptions import ResponseError, SchemaError
 
@@ -100,6 +100,23 @@ def without_userinfo(text: str) -> str:
     ``https://user:password@host/`` becomes ``https://REDACTED@host/``.
     """
     return _USERINFO.sub(r"\1REDACTED@", text)
+
+
+def without_secrets(text: str, secrets: Iterable[str]) -> str:
+    """``text`` with each secret replaced, also as it looks in a ``repr`` or in a URL.
+
+    One shorter than four characters is left alone, since it would be found
+    inside ordinary words.
+    """
+    forms: set[str] = set()
+    for secret in secrets:
+        if not isinstance(secret, str):
+            continue
+        for value in (secret, secret.strip()):
+            forms |= {value, repr(value)[1:-1], repr(value.encode())[2:-1], quote(value, safe="")}
+    for form in sorted((form for form in forms if len(form) >= 4), key=len, reverse=True):
+        text = text.replace(form, "REDACTED")
+    return text
 
 
 def _scalar(value: Any) -> str:
@@ -225,6 +242,18 @@ class Request:
         """A copy with headers added or replaced."""
         return self.replace(headers={**self.headers, **headers})
 
+    def _secrets(self) -> list[str]:
+        """The credentials that the caller put in the parameters and headers, going by their names."""
+        found: list[str] = []
+        for name, value in self.params.items():
+            if name.lower() in CREDENTIAL_PARAMS:
+                found += value if isinstance(value, list) else [value]
+        for name, value in self.headers.items():
+            if credential_header(name):
+                # An API may repeat the token of "Bearer <token>" alone.
+                found += [value, value.rpartition(" ")[2]]
+        return found
+
     def describe(self) -> str:
         """``METHOD url?query`` for messages and logs, with credentials in the URL hidden."""
         shown = {
@@ -312,7 +341,28 @@ class Headers(Mapping[str, str]):
         return f"Headers({self._values!r})"
 
 
-_UNSET: Any = object()
+class _UNSET:
+    """Stands for a body that is not parsed yet. A class is still itself in a copy or a pickle."""
+
+
+class Secrets:
+    """The credentials that a :class:`Response` holds, to hide them in the text of its errors.
+
+    They stay where they are: a pickle has none of them, since job queues and
+    :mod:`multiprocessing` store errors that way, and neither the ``repr`` of
+    this object nor :func:`dataclasses.asdict` of a response shows them.
+    """
+
+    __slots__ = ("values",)
+
+    def __init__(self, values: Iterable[str] = ()) -> None:
+        self.values = tuple(values)
+
+    def __deepcopy__(self, memo: Any) -> Secrets:
+        return self
+
+    def __reduce__(self) -> tuple[type[Secrets], tuple[()]]:
+        return Secrets, ()
 
 
 @dataclass(slots=True)
@@ -331,10 +381,16 @@ class Response:
     request: Request
     credentials_sent: bool = field(default=False, kw_only=True)
     _json: Any = field(default=_UNSET, repr=False, compare=False)
+    _secrets: Secrets = field(default=Secrets(), repr=False, compare=False, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.headers, Headers):
             self.headers = Headers(self.headers)
+
+    def __getstate__(self) -> tuple[Any, dict[str, Any]]:
+        # A copy or a pickle parses the body again.
+        attributes, slots = cast("tuple[Any, dict[str, Any]]", object.__getstate__(self))
+        return attributes, {**slots, "_json": _UNSET}
 
     @property
     def ok(self) -> bool:
@@ -346,6 +402,14 @@ class Response:
         """The body decoded as UTF-8."""
         return self.content.decode("utf-8", errors="replace")
 
+    def _preview(self) -> str:
+        """The start of the body for an error message, without credentials.
+
+        They are hidden first, since the cut could leave part of one.
+        """
+        secrets = (*self._secrets.values, *self.request._secrets())
+        return without_secrets(self.text.strip(), secrets)[:200]
+
     def json(self) -> Any:
         """The body parsed as JSON.
 
@@ -355,8 +419,9 @@ class Response:
             try:
                 self._json = jsonlib.loads(self.content)
             except ValueError as exc:
-                preview = self.text[:200]
-                raise ResponseError(f"expected JSON but got: {preview!r}", response=self) from exc
+                raise ResponseError(
+                    f"expected JSON but got: {self._preview()!r}", response=self
+                ) from exc
         return self._json
 
     def need(self, path: str) -> Any:

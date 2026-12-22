@@ -461,7 +461,7 @@ def test_an_invalid_token_is_an_authentication_error():
     assert "wrong" not in str(caught.value)
 
     client, _ = offline(
-        json_response({"error": "The access token was revoked"}, 401), access_token="revoked"
+        json_response({"error": "The access token was revoked"}, 401), access_token="old-token"
     )
     with pytest.raises(AuthenticationError, match="revoked"):
         client.account("Mastodon").collect()

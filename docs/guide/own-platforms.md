@@ -93,11 +93,17 @@ Override on the client:
 | `_operation_request(...)`, `_source()` | For OpenAPI calls, and telling resumable queries apart. |
 
 Call from your code: `_exchange(request)` (send one request through the whole
-pipeline), `_follow(request, ...)` (from an auth, see below), `_fail(...)`,
-`_page_size(...)`, `_until(...)`, `_limiter.space(...)`, and on queries
-`_each(...)`, `_key(item)` and `_known`. Everything in
-{mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`, the effects in
-{mod}`socialreaper.http` and {mod}`socialreaper.testing` are part of it too.
+pipeline), `_follow(request, ...)` (from an auth, see below), `_fail(...)`
+(build the error for a response), `_page_size(...)`, `_until(...)`,
+`_limiter.space(...)`, and on queries `_each(...)`, `_key(item)` and `_known`.
+Everything in {mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`,
+the effects in {mod}`socialreaper.http` and {mod}`socialreaper.testing` are part
+of it too.
+
+An API can repeat a credential in the text of an error. `_fail` hides it, and so
+does the client for any error that `_error` returns or an auth's `acquire`
+raises. Use `_fail` for an error that `_page` or a step of your own raises, or
+that a `Page` holds as its `problem`, if its message has text from the response.
 
 `_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials` and
 `_outgoing` cannot be overridden: a class that defines one, or inherits one

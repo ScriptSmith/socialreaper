@@ -150,6 +150,8 @@ is final. The old names are gone without aliases.
 - With a base URL that names a port, credentials go only to that port.
 - Passwords in URLs and the value of any `QueryAuth` parameter are hidden in
   logs and error messages.
+- A credential that the API repeats in its answer is hidden in error messages,
+  error codes and logs. `error.response` still holds the answer as it came.
 - `refresh_token`, `password`, `app_password`, `id_token` and `secret` are
   hidden in checkpoints and cassettes, and so are credentials given as step
   options. Delete older checkpoint files that may hold one.
@@ -190,6 +192,8 @@ is final. The old names are gone without aliases.
 - `main()` restores the level of the `socialreaper` logger.
 - A download that fails leaves the earlier file as it was.
 - Cassettes with half of an emoji in them are saved.
+- `error.response.json()` works after an error has been pickled, as between two
+  processes. It used to return a bare `object`.
 
 ### For platforms of your own
 

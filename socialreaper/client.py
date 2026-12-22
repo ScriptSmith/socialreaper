@@ -14,7 +14,7 @@ import asyncio
 import logging
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -37,7 +37,16 @@ from .exceptions import (
     ResponseError,
     ServerError,
 )
-from .http import Effect, Request, Response, Send, Sleep, credential_header
+from .http import (
+    Effect,
+    Request,
+    Response,
+    Secrets,
+    Send,
+    Sleep,
+    credential_header,
+    without_secrets,
+)
 from .openapi import OpenAPI, Operation
 from .query import Flow, Item, Limited, Node, Page, Paged, Query, State, run_async, run_sync
 from .ratelimit import RateLimit, RateLimiter
@@ -471,7 +480,7 @@ class Client:
             if not message:
                 message = str(body.get("message") or body.get("detail") or "")
         if not message:
-            message = response.text.strip()[:200]
+            message = response._preview()
         return code, message
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
@@ -580,18 +589,22 @@ class Client:
         code: str | int | None = None,
         retry_after: float | None = None,
     ) -> ApiError:
-        """Build the error for a failed response, choosing the class by status if not given."""
+        """Build the error for a failed response, choosing the class by status if not given.
+
+        Credentials that the API repeats in its ``message`` or ``code`` are hidden.
+        """
         if cls is None:
             cls = _error_class(response.status)
         if retry_after is None:
             retry_after = self._retry_after(response)
-        return cls(
+        error = cls(
             message or f"HTTP {response.status}",
             platform=self.name or None,
             response=response,
             code=code,
             retry_after=retry_after,
         )
+        return _censored(error, self._auth, response.request)
 
     def _retry_after(self, response: Response) -> float | None:
         """Seconds to wait according to the ``Retry-After`` header."""
@@ -675,7 +688,7 @@ class Client:
             try:
                 raw = yield from self._follow(prepared, applied=applied)
             except TransportError as exc:
-                hidden = self._without_secrets(exc)
+                hidden = self._without_secrets(exc, request)
                 error = NetworkError(str(hidden), platform=self.name or None, request=request)
                 if not exc.retryable:
                     raise error from hidden
@@ -692,6 +705,7 @@ class Client:
                     raw.content,
                     request,
                     credentials_sent=raw.credentials_sent,
+                    _secrets=raw._secrets,
                 )
                 now = self._clock()
                 limit = self._rate_limit(response)
@@ -701,6 +715,7 @@ class Client:
                 error = self._error(response)
                 if error is None:
                     return response
+                error = _censored(error, self._auth, request)
                 if (
                     isinstance(error, AuthenticationError)
                     and self._auth.refreshable
@@ -809,6 +824,7 @@ class Client:
                     response.content,
                     request,
                     credentials_sent=trusted,
+                    _secrets=Secrets(self._auth.secrets()),
                 )
             moved = _origin(urlsplit(following.url)) != _origin(urlsplit(outgoing.url))
             if moved and not self._credentials_for(following):
@@ -818,14 +834,17 @@ class Client:
             request = following
         raise TransportError(f"more than {MAX_REDIRECTS} redirects", retryable=False)
 
-    def _without_secrets(self, exc: TransportError) -> TransportError:
-        """``exc``, or a copy of it without this client's credentials in its text.
+    def _without_secrets(
+        self, exc: TransportError, request: Request | None = None
+    ) -> TransportError:
+        """``exc``, or a copy of it without the credentials of this client and ``request`` in its text.
 
         The HTTP library quotes a header that it refuses to send, so a token
         with a stray line break would otherwise end up in errors and logs.
         """
         text = str(exc)
-        hidden = _hide(text, self._auth.secrets())
+        given = request._secrets() if request is not None else ()
+        hidden = without_secrets(text, (*self._auth.secrets(), *given))
         return exc if hidden == text else TransportError(hidden, retryable=exc.retryable)
 
     def _pause(self, seconds: float, reason: str) -> Generator[Sleep, Any, None]:
@@ -851,6 +870,9 @@ class Client:
             self._renewals += 1
             try:
                 yield from self._auth.acquire(self)
+            except ApiError as exc:
+                _censored(exc, self._auth)
+                raise
             finally:
                 self._acquiring = False
             return
@@ -1010,17 +1032,19 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
     return following.replace(headers=request.headers, json=request.json, data=request.data)
 
 
-def _hide(text: str, secrets: Iterable[str]) -> str:
-    """``text`` with each secret replaced, also as it looks quoted in a ``repr``."""
-    forms: set[str] = set()
-    for secret in secrets:
-        if not isinstance(secret, str):
-            continue
-        for value in (secret, secret.strip()):
-            forms |= {value, repr(value)[1:-1], repr(value.encode())[2:-1]}
-    for form in sorted((form for form in forms if len(form) >= 4), key=len, reverse=True):
-        text = text.replace(form, "REDACTED")
-    return text
+def _censored(error: ApiError, auth: Auth, request: Request | None = None) -> ApiError:
+    """``error``, with the credentials of ``auth`` and ``request`` hidden in what the API said.
+
+    It is changed in place, since a platform can build one of a class of its own.
+    """
+    secrets = (*auth.secrets(), *(request._secrets() if request is not None else ()))
+
+    def hide(value: Any) -> Any:
+        return without_secrets(value, secrets) if isinstance(value, str) else value
+
+    error.message, error.code = hide(error.message), hide(error.code)
+    error.args = tuple(map(hide, error.args))
+    return error
 
 
 def _error_class(status: int) -> type[ApiError]:

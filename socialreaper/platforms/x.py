@@ -430,7 +430,7 @@ class X(Client):
         reasons = "; ".join(str(e["message"]) for e in errors if e.get("message"))
         if reasons:
             message = f"{message.rstrip('.')}: {reasons}" if message else reasons
-        message = message or response.text.strip()[:200]
+        message = message or response._preview()
         if response.status == 402 or kind in _QUOTA:
             return self._fail(response, QuotaExceededError, message=message, code=kind)
         if response.status == 429:

@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import dataclasses
 import gc
 import http.server
 import itertools
 import json
 import logging
 import os
+import pickle
 import random
 import threading
 import traceback
@@ -31,6 +34,7 @@ from socialreaper import (
     QuotaExceededError,
     RateLimitError,
     Request,
+    ResponseError,
     Retry,
     ServerError,
     YouTube,
@@ -1615,6 +1619,160 @@ def test_a_token_given_as_a_parameter_is_hidden_from_logs_and_errors(caplog):
     assert "s3cret" not in caplog.text
     assert "s3cret" not in str(caught.value)
     assert "debug_token?input_token=REDACTED&fields=a" in str(caught.value)
+
+
+TOKEN = "s3cret|token+1"
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        (json_response({"error": {"message": f"bad token {TOKEN}"}}, 400), "bad token REDACTED"),
+        (json_response({"error": {"message": "no", "code": TOKEN}}, 400), "no .*code REDACTED"),
+        (json_response(text=f"<p>{TOKEN}</p>", status=400), "<p>REDACTED</p>"),
+        (json_response(text=f"<p>{TOKEN}</p>"), "expected JSON but got: '<p>REDACTED</p>'"),
+        (json_response(text="/x?t=s3cret%7Ctoken%2B1", status=400), r"/x\?t=REDACTED"),
+        # Neither half of a token at the end of the excerpt is left.
+        (json_response(text="x" * 190 + TOKEN, status=400), "x{190}REDACTED "),
+        (json_response(text="x" * 190 + TOKEN), "x{190}REDACTED'"),
+    ],
+)
+def test_a_credential_the_api_repeats_is_hidden_from_its_error(fetch, answer, shown):
+    client = Toy(TOKEN, transport=MockTransport([answer]), retry=Retry(attempts=0))
+    with pytest.raises(ApiError, match=shown) as caught:
+        fetch(client, "posts")
+    error = caught.value
+    assert "s3cret" not in f"{error} {error!r} {error.message} {error.code} {error.args}"
+    # What the API sent is there for whoever asks for it.
+    assert "s3cret" in error.response.text
+
+
+@pytest.mark.parametrize(
+    "given",
+    [
+        {"params": {"input_token": "s3cret-token"}},
+        {"headers": {"Authorization": "Bearer s3cret-token"}},
+    ],
+)
+def test_a_credential_of_the_caller_that_the_api_repeats_is_hidden_from_its_error(given):
+    answers = [json_response({"message": "bad token s3cret-token"}, 400)]
+    client = Client(base_url="https://api.test", transport=MockTransport(answers))
+    with pytest.raises(BadRequestError, match="bad token REDACTED"):
+        client.fetch("debug_token", **given)
+
+
+def test_a_header_of_the_caller_that_the_http_library_refuses_is_not_shown():
+    with (
+        serve(Answer) as (address, _),
+        Client(base_url=address) as client,
+        pytest.raises(NetworkError, match="LocalProtocolError") as caught,
+    ):
+        client.fetch("a", headers={"Authorization": "Bearer s3cret-token\n"})
+    assert "s3cret" not in str(caught.value)
+
+
+def test_a_credential_is_hidden_from_an_error_that_a_platform_builds_itself(fetch):
+    class Refused(ApiError):
+        def __init__(self, response):
+            super().__init__(f"refused {response.text}", code=response.text)
+
+    class Own(Toy):
+        def _error(self, response):
+            return Refused(response)
+
+    client = Own("s3cret-token", transport=MockTransport([json_response(text="s3cret-token")]))
+    with pytest.raises(Refused) as caught:
+        fetch(client, "posts")
+    assert (caught.value.message, caught.value.code) == ("refused REDACTED", "REDACTED")
+    assert caught.value.args == ("refused REDACTED",)
+
+
+def test_a_credential_is_hidden_from_an_error_found_while_reading_a_page(collect):
+    class Reads(Toy):
+        def _page(self, response):
+            raise self._fail(response, message=response.json()["problem"])
+
+    for answer in (
+        json_response({"problem": "bad s3cret-token"}),
+        json_response(text="s3cret-token"),
+    ):
+        client = Reads("s3cret-token", transport=MockTransport([answer]))
+        with pytest.raises(ApiError, match="REDACTED") as caught:
+            collect(client.posts())
+        assert "s3cret" not in str(caught.value)
+
+
+def test_a_credential_is_hidden_from_an_error_of_the_auth(fetch):
+    class Login(Auth):
+        def ready(self, now):
+            return False
+
+        def acquire(self, client):
+            response = yield from client._follow(
+                Request.get("https://api.test/login"), ensure=False
+            )
+            if response.ok:
+                response.json()
+            raise AuthenticationError(f"could not log in: {response.text}")
+
+        def secrets(self):
+            return ("s3cret-password",)
+
+    for status in (200, 401):
+        answers = [json_response(text="wrong: s3cret-password", status=status)]
+        client = Client(Login(), base_url="https://api.test", transport=MockTransport(answers))
+        with pytest.raises(ApiError, match="wrong: REDACTED") as caught:
+            fetch(client, "posts")
+        assert "s3cret" not in str(caught.value)
+
+
+def test_a_pickled_error_holds_no_credential_and_its_response_still_reads_as_json():
+    body = {"error": {"message": "no such route"}}
+    client = Toy("s3cret-token", transport=MockTransport([json_response(body, 404)]))
+    with pytest.raises(NotFoundError) as caught:
+        client.fetch("nowhere")
+    stored = pickle.dumps(caught.value)
+    assert b"s3cret" not in stored
+    error = pickle.loads(stored)  # noqa: S301 - made above
+    assert str(error) == str(caught.value)
+    assert error.response == caught.value.response
+    assert error.response.json() == body
+
+
+@pytest.mark.parametrize("duplicate", [copy.copy, copy.deepcopy, dataclasses.replace])
+def test_a_copy_of_a_response_reads_as_json_and_still_hides_the_credential(duplicate):
+    answers = [json_response({"items": []}), json_response(text="<p>s3cret-token</p>")]
+    client = Toy("s3cret-token", transport=MockTransport(answers))
+    response = client.send(Request.get("posts"))
+    # Both before and after the body is parsed.
+    assert duplicate(response).json() == response.json() == duplicate(response).json()
+    with pytest.raises(ResponseError, match="<p>REDACTED</p>"):
+        duplicate(client.send(Request.get("posts"))).json()
+
+
+def test_the_fields_of_a_response_show_no_credential():
+    client = Toy("s3cret-token", transport=MockTransport([json_response({})]))
+    response = client.send(Request.get("posts"))
+    for shown in (response, dataclasses.asdict(response), dataclasses.astuple(response)):
+        assert "s3cret" not in repr(shown)
+
+
+def test_a_credential_the_api_repeats_is_hidden_from_the_log(collect, caplog):
+    def handle(request):
+        if request.url.endswith("/comments"):
+            return json_response({"error": {"message": "not with s3cret-token"}}, 403)
+        if len(transport.requests) == 1:
+            return json_response({"error": {"message": "too busy for s3cret-token"}}, 503)
+        return json_response({"items": [{"id": "p0"}]})
+
+    transport = MockTransport(handle)
+    client = Toy("s3cret-token", transport=transport)
+    instant(client)
+    with caplog.at_level(logging.DEBUG, logger="socialreaper"):
+        assert collect(client.posts().comments().skip_errors()) == []
+    assert "too busy for REDACTED; retrying" in caplog.text
+    assert "skipping after error: toy: not with REDACTED" in caplog.text
+    assert "s3cret" not in caplog.text
 
 
 def test_an_httpx_client_that_follows_redirects_still_leaves_them_to_socialreaper():

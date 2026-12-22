@@ -159,10 +159,13 @@ except ApiError as error:
 ```
 
 Error messages, logs and `error.request` never contain the credentials the
-client adds. A credential you pass as a parameter yourself stays in
+client adds. If the API repeats one in its answer, `error.message` and
+`error.code` have `REDACTED` in its place, while `error.response` holds the
+answer as it came. A credential you pass as a parameter yourself stays in
 `error.request` as you gave it, but messages and logs hide the values of
 parameters with names such as `access_token`, `key` and `input_token`,
-whether you gave them in `params` or wrote them into the URL.
+whether you gave them in `params` or wrote them into the URL, also where the
+API repeats them.
 
 Credentials lose any whitespace around them, such as the line break at the
 end of a token read from a file. One with a line break or another control

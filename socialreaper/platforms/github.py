@@ -560,7 +560,7 @@ def _details(response: Response) -> tuple[str, str | None]:
     """The message and the first error code in one of GitHub's error bodies."""
     body = response.json_or_none()
     if not isinstance(body, dict):
-        return response.text.strip()[:200], None
+        return response._preview(), None
     message = str(body.get("message") or "")
     errors = body.get("errors")
     code: str | None = None

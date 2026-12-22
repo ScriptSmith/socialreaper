@@ -338,7 +338,7 @@ def _message(response: Response) -> str:
         return str(body.get("message") or body.get("error") or "")
     # The search API's own error pages are HTML.
     title = _TITLE.search(response.text)
-    return title.group(1).strip() if title else response.text.strip()[:200]
+    return title.group(1).strip() if title else response._preview()
 
 
 class HackerNews(Client):
