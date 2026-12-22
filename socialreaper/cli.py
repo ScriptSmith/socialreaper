@@ -2975,12 +2975,18 @@ def _main(
         if not words or words.peek() in ("-h", "--help"):
             raise _Help()
         name = words.take()
-        if name == "platforms":
+        platform = _find_platform(name, platforms)
+        if platform is None and name == "platforms":
+            words.skip_globals()
+            if words and words.peek() not in ("-h", "--help"):
+                raise UsageError(
+                    f"platforms has no place for {_shown(words.take())!r}; it only prints the list "
+                    "of platforms"
+                )
             out.write(
                 "\n".join(_table([(n, c.title) for n, c in platforms.items()], indent="")) + "\n"
             )
             return 0
-        platform = _find_platform(name, platforms)
         if platform is None and name.startswith("-"):
             raise _before_platform(name.partition("=")[0], words.remaining(), platforms)
         if platform is None:

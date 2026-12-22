@@ -277,6 +277,8 @@ is final. The old names are gone without aliases.
   holds the checkpoint of `.resumable()`, which it used to show as a garbled
   command.
 - `--load` says so when it is given a path or an empty name.
+- `socialreaper platforms WORD` is an error with status 2. The word used to be
+  ignored.
 - Only `socialreaper --help` lists the options that go anywhere. The help of a
   step says what each step that can follow gives, and the help of a platform has
   an example and a link to its page in the documentation.
@@ -627,6 +629,8 @@ is final. The old names are gone without aliases.
   refused `--n none`. `Union`, `Annotated` and type aliases such as
   `Size = int | None` work too. `20260101` for an argument of type `When` is a
   date there as well, and no longer a time in 1970.
+- A platform of your own that is called `platforms` can be used. The command
+  printed its list of platforms in place of what the line asked for.
 - The command says which methods of a platform of your own are not offered as
   steps because they have no return annotation: with `--help`, and when a line
   names one.

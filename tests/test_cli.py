@@ -1648,6 +1648,29 @@ def test_a_step_or_a_platform_called_help_comes_first():
     assert (status, [post["id"] for post in lines(out)]) == (0, ["p0"])
 
 
+def test_a_platform_called_platforms_comes_first():
+    listing: dict[str, type[CliToy]] = {"platforms": CliToy}
+    status, out, _ = run("platforms", "posts", "--limit", "1", platforms=listing)
+    assert (status, [post["id"] for post in lines(out)]) == (0, ["p0"])
+    assert "starting points:" in run("platforms", platforms=listing)[1]
+    assert "platforms:\n  platforms  Toy\n" in run(platforms=listing)[1]
+
+
+@pytest.mark.parametrize("words", ["posts", "toy", "-v posts", "--nope", "posts --help", "-- toy"])
+def test_the_list_of_platforms_takes_no_words(words):
+    status, out, err = run("platforms", *words.split())
+    word = next(word for word in words.split() if word != "-v")
+    assert (status, out) == (2, "")
+    assert err == (
+        f"socialreaper: platforms has no place for {word!r}; it only prints the list of platforms\n"
+    )
+
+
+@pytest.mark.parametrize("words", ["--help", "-h", "-v", "--color never", "-v --help"])
+def test_the_list_of_platforms_takes_options_that_change_nothing(words):
+    assert run("platforms", *words.split()) == (0, "toy  Toy\n", "")
+
+
 def test_the_general_help_names_the_list_of_platforms():
     text = " ".join(run("--help")[1].split())
     assert "'socialreaper platforms' prints the list of platforms alone." in text
