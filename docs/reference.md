@@ -22,14 +22,21 @@ The hooks a platform overrides, for platforms of your own
 ```{eval-rst}
 .. automethod:: socialreaper.Client._page
 .. automethod:: socialreaper.Client._error
+.. automethod:: socialreaper.Client._failure
 .. automethod:: socialreaper.Client._recover
 .. automethod:: socialreaper.Client._rate_limit
 .. automethod:: socialreaper.Client._bucket
 .. automethod:: socialreaper.Client._prepare
 .. automethod:: socialreaper.Client._credential_hosts
+.. automethod:: socialreaper.Client._source
 .. automethod:: socialreaper.Client._new_transport
 .. automethod:: socialreaper.Client._new_async_transport
+.. automethod:: socialreaper.Client._exchange
 .. automethod:: socialreaper.Client._follow
+.. automethod:: socialreaper.Client._page_size
+.. automethod:: socialreaper.Client._until
+
+.. autoclass:: socialreaper.RateLimit
 ```
 
 ## Credentials
@@ -53,14 +60,21 @@ The hooks a platform overrides, for platforms of your own
    :members: checkpoint, save_progress, aclose
 ```
 
-Steps that queries are made of, for platforms of your own:
+What a query class can override and call, and the steps that queries are made
+of, for platforms of your own:
 
 ```{eval-rst}
+.. automethod:: socialreaper.Query._key
+.. automethod:: socialreaper.Query._each
+.. automethod:: socialreaper.Query._look_up
+
 .. autoclass:: socialreaper.query.Node
    :members: flow
 .. autoclass:: socialreaper.query.Paged
 .. autoclass:: socialreaper.query.Page
 .. autoclass:: socialreaper.query.Fixed
+.. autoclass:: socialreaper.query.Nested
+.. autoclass:: socialreaper.query.Concat
 .. autoclass:: socialreaper.query.Lookup
 .. autoclass:: socialreaper.query.Limited
 .. autoclass:: socialreaper.query.Ending

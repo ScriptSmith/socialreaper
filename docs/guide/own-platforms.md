@@ -78,31 +78,152 @@ to set those variables, a name has only the letters a to z, digits and `_`:
 
 These are the extension points. They keep their names and behaviour across
 releases of the same major version, and the changelog lists any change to them
-under its own heading.
+under its own heading. [](../reference.md) describes each of them.
+
+Set on the class: `name`, `title`, `base_url`, `env`, `min_interval` (the least
+seconds between requests), `openapi_url` (where the API publishes an OpenAPI
+description, for `call()` and `operations()`) and `tls_session_tickets`
+(`False` for a server that drops connections offering them).
 
 Override on the client:
 
 | Hook | What it does |
 | --- | --- |
 | `_page(response)` | Splits a list response into its items and the request for the next page. |
-| `_paged(request, limit)` | Returns the node that `paginate()` and `call()` follow a list with. By default a `Paged` that reads pages with `_page`. |
 | `_error(response)` | Returns the error a response amounts to, or `None`. See below. |
-| `_rate_limit(response)` | Reads rate-limit headers. |
+| `_rate_limit(response)` | Reads rate-limit headers. See below. |
 | `_bucket(request)` | Names the rate limit a request counts against. |
-| `_prepare(request)` | Adds defaults every request needs, without credentials. |
+| `_prepare(request)` | Adds defaults every request needs, without credentials. See below. |
 | `_credential_hosts()` | The hosts that may receive credentials. |
 | `_recover(error)` | Puts right what caused an error, so the request is sent again. See below. |
+| `_source()` | Says where the client gets its data, which tells resumable queries apart. See below. |
 | `_new_transport()`, `_new_async_transport()` | Make the transports. See below. |
-| `_operation_request(...)`, `_source()` | For OpenAPI calls, and telling resumable queries apart. |
 
-Call from your code: `_exchange(request)` (send one request through the whole
-pipeline), `_follow(request, ...)` (from an auth, see below), `_failure(...)`
-(build the error for a response), `_page_size(...)`, `_until(...)`,
-`_limiter.space(...)`, and on queries `_each(...)`, `_key(item)` and the
-argument `known=`.
-Everything in {mod}`socialreaper.auth`, the nodes in {mod}`socialreaper.query`,
-the effects in {mod}`socialreaper.http` and {mod}`socialreaper.testing` are part
-of it too.
+Override on a query class: `_key(item)`, which reads the id that the next step
+needs from an item. By default it is `item["id"]`.
+
+Call on the client:
+
+| Method | What it does |
+| --- | --- |
+| `_exchange(request)` | Sends one request through the whole pipeline. For steps of your own. |
+| `_follow(request, ...)` | Sends one from an auth. See below. |
+| `_failure(response, ...)` | Makes the error for a response, for you to return or raise. See below. |
+| `_page_size(limit, maximum)` | How many items to ask for in one request. |
+| `_until(moment)` | Seconds until a time given as Unix seconds or in ISO 8601. |
+| `_limiter.space(bucket, seconds)` | Spaces out the requests of one bucket. |
+
+Call on a query: `_each(child, QueryClass)`, which runs a step for each item, and
+`_look_up(fetch, QueryClass, size=N)`, which gets the one object that each item
+leads to, several to a request. A query class takes the client, a step and, as
+`known=`, stand-ins for the items. See below.
+
+From the modules:
+
+- `RateLimit`, `Request` and `Response`, from `socialreaper` itself;
+- everything in {mod}`socialreaper.auth` and {mod}`socialreaper.testing`;
+- `Paged`, `Page`, `Fixed`, `Nested`, `Lookup`, `Concat`, `Limited`, `Ending`,
+  `Skippable` and `Custom` from {mod}`socialreaper.query`, and for steps of your
+  own `Node`, `Emit`, `Place`, `DONE`, `State` and `Flow`;
+- `Call` and `Effect` from {mod}`socialreaper.http`;
+- what a transport has to do, and `TransportError`. See below.
+
+Apart from these and what the other pages of this guide describe, anything can
+change in any release, whether its name starts with an underscore or not. That
+includes `_paged` and `_operation_request` on the client, `Filtered`, `Mapped`,
+`TakeWhile`, `SkipRule`, `advance`, `run_sync` and `run_async` in
+`socialreaper.query`, the `rewrite` method of steps, and what is in the
+checkpoints of the steps listed here. Keep a checkpoint as it is, and do not read
+it or make one, other than for a `Node` of your own.
+
+### An address for each client
+
+`base_url` on the class is for a service with one address. For software that
+many sites run, take the address in the constructor and pass it on as the option
+of that name. Relative requests go there, and credentials to that host only:
+
+```python
+class Forum(Client):
+    name = "forum"
+
+    def __init__(self, host: str, **options: Unpack[ClientOptions]) -> None:
+        options.setdefault("base_url", f"https://{host}/api")
+        super().__init__(**options)
+```
+
+### Defaults for every request
+
+`_prepare` gets the request as a step made it and returns the one to send. Call
+`super()._prepare` first, which completes a relative URL. Leave alone what the
+request has already, since it can come from the caller, as in
+`forum.fetch("posts", params={"board": "news"})`:
+
+```python
+def _prepare(self, request):
+    request = super()._prepare(request)
+    return request.replace(params={"board": self.board, **request.params})
+```
+
+What `_prepare` adds is not in checkpoints, so a default that has changed by the
+next run is used from there on.
+
+### Settings that choose the data
+
+A `resumable()` query continues a file only if the file is from the same query.
+It knows the steps and their arguments, and what `_source` returns, which is the
+base URL. If a setting of the client chooses the data too, such as `board`
+above, add it. Otherwise a run for one board goes on where a run for another
+stopped, and nothing is said:
+
+```python
+def _source(self):
+    return f"{super()._source()}?board={self.board}"
+```
+
+Leave credentials out of it, and settings that only change how much of each item
+comes back.
+
+### Rate limits
+
+`_rate_limit` returns a {class}`~socialreaper.RateLimit`, or `None` if the
+response says nothing. With no requests `remaining`, the next one waits for
+`reset_after` seconds:
+
+```python
+from socialreaper import RateLimit
+
+
+def _rate_limit(self, response):
+    left = response.headers.get("x-ratelimit-remaining")
+    if left is None:
+        return None
+    reset = self._until(response.headers.get("x-ratelimit-reset"))
+    return RateLimit(remaining=int(left), reset_after=reset)
+```
+
+An API that asks for a pause without counting requests is `RateLimit(pause=5)`.
+If an API has several limits, `_bucket` names the one that a request counts
+against, and other requests go on while it is used up. The limit in a response is
+taken for the bucket of its request, unless `bucket` says otherwise.
+
+### Items that are known already
+
+When the caller gives the id that the next step needs, the lookup can be left
+out. Give the query class stand-ins for its items as `known=`. They need only
+what `_key` and the class's own steps read:
+
+```python
+def user(self, id: str, /) -> Users:
+    """One user, by id."""
+    request = Request.get(f"users/{id}")
+    node = Skippable(Paged(request, lambda response: Page([response.json()])))
+    return Users(self, node, known=Fixed([{"id": id}]))
+```
+
+`forum.user("7").posts()` then sends the request for the posts and no other, and
+`forum.user("7")` on its own still gets the user.
+
+### Errors
 
 A response with a status of 400 or more is always an error. If `_error` returns
 `None` for one, such as a 500 in an override that only looks for a 404, the
@@ -110,6 +231,20 @@ client raises the error that `Client._error` makes of it: a `ServerError` for a
 500, with the message found in the response. So a step never takes a failed
 request for an empty page. An API that answers 404 for a list with nothing in
 it needs an {class}`~socialreaper.query.Ending` around the step.
+
+`_failure(response, SomeError, message=..., code=...)` makes an error and returns
+it, so write `return` in `_error` and `raise` elsewhere. Without a class it
+chooses one by the status. When a response throttles the client, `retry_after`
+is how many seconds to wait. It is read from the `Retry-After` header unless you
+give it, which an API that says so in the body needs:
+
+```python
+def _error(self, response):
+    body = response.json_or_none()
+    if isinstance(body, dict) and body.get("code") == "slow_down":
+        return self._failure(response, RateLimitError, retry_after=body["seconds"])
+    return super()._error(response)
+```
 
 An API can repeat a credential in the text of an error. `_failure` hides it, and so
 does the client for any error that `_error` returns or an auth's `acquire`
@@ -428,6 +563,10 @@ A method is a step if its return annotation is a query class, such as
 `-> Query[Item]`. One without a return annotation is not offered. `--help` names
 those that seem to return a query, and when a line is refused and has the name
 of such a method, the command says why.
+
+A method that has the name of one that every client or query has, such as
+`first`, `one`, `limit` or `call`, is not offered either, and nothing says so.
+Give it another name.
 
 A step's last positional argument takes every word up to the next step if it is
 `*args` or its annotation has a type for several values, such as

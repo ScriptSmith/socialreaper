@@ -534,7 +534,10 @@ class Client:
         return code, message
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
-        """What a response's headers say about the rate limit, if anything."""
+        """What a response's headers say about the rate limit, if anything.
+
+        Returns a :class:`~socialreaper.RateLimit`, or ``None``.
+        """
         return None
 
     def _credential_hosts(self) -> set[str]:
@@ -616,7 +619,11 @@ class Client:
         return cls(self, node)
 
     def _source(self) -> str:
-        """Where this client gets its data, which tells resumable queries apart."""
+        """Where this client gets its data, which tells resumable queries apart.
+
+        By default the base URL. An override adds the settings that choose
+        the data, and leaves credentials out.
+        """
         return self._base_url
 
     def _page_size(self, limit: int | None, maximum: int, minimum: int = 1) -> int:
@@ -642,9 +649,15 @@ class Client:
         code: str | int | None = None,
         retry_after: float | None = None,
     ) -> ApiError:
-        """Build the error for a failed response, choosing the class by status if not given.
+        """Make the error for a response. It is returned, not raised.
 
         Credentials that the API repeats in its ``message`` or ``code`` are hidden.
+
+        :param cls: The class of the error, chosen by the status if not given.
+        :param message: What went wrong, in the API's words where it has some.
+        :param code: The API's own code for the error.
+        :param retry_after: Seconds to wait before the next request, if the
+            client is throttled. Read from the ``Retry-After`` header if not given.
         """
         if cls is None:
             cls = _error_class(response.status)

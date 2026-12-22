@@ -429,8 +429,13 @@ is final. The old names are gone without aliases.
 - The names of the options that go anywhere on the command line, such as
   `version` and `format`, are read as those options wherever they are. Call a
   setting or a step's argument something else.
-- New hook `Client._paged(request, limit)` returns the node that `paginate()`
-  and `call()` follow a list with.
+- The guide names each class, method and argument that stays the same until 3.0.
+  It used to say so of everything in `socialreaper.query` and
+  `socialreaper.http`. `Client._operation_request`, the nodes behind `where()` and
+  `map()`, `advance`, `run_sync`, `run_async` and what checkpoints contain are not
+  among them.
+- `RateLimit`, which `Client._rate_limit` returns, can be imported from
+  `socialreaper`.
 - `Response.credentials_sent` says whether the client added its credentials to
   the request.
 - A response with a status of 400 or more is an error also when `Client._error`

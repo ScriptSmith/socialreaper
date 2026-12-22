@@ -6,17 +6,24 @@ import asyncio
 import io
 import json
 import logging
+import re
 import sys
 import types
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Unpack
 
 import pytest
 
 from socialreaper import (
+    ApiError,
     BlockedError,
     Client,
+    ClientOptions,
     ConfigurationError,
     Query,
+    RateLimit,
+    RateLimitError,
     Request,
     ResponseError,
     SchemaError,
@@ -36,6 +43,7 @@ from socialreaper.query import (
     Limited,
     Nested,
     Node,
+    Page,
     Paged,
     State,
 )
@@ -1215,3 +1223,129 @@ def test_flow_and_state_are_public_and_work_at_run_time():
 
     assert {"Flow", "State"} <= set(query.__all__)
     assert Flow[Item].__args__[2] == State | None
+
+
+# -- what the guide says of platforms of one's own -------------------------------
+
+
+GUIDE = Path(__file__).parents[1] / "docs" / "guide" / "own-platforms.md"
+
+
+def test_the_guide_promises_only_names_that_exist():
+    import socialreaper
+    import socialreaper.http as http
+    import socialreaper.query as query
+
+    text = GUIDE.read_text(encoding="utf-8")
+    section = text.partition("## What you can override and call\n")[2].partition("\n### ")[0]
+    client, _, rest = section.partition("Call on a query:")
+    hooks = set(re.findall(r"`(_\w+)\(", client))
+    assert {"_page", "_error", "_source", "_exchange", "_failure", "_until"} <= hooks
+    assert [name for name in hooks - {"_key"} if not hasattr(Client, name)] == []
+    assert {"_key", "_each", "_look_up"} <= set(dir(Query))
+    attributes = client.partition("Set on the class:")[2].partition("Override on the client:")[0]
+    named = re.findall(r"`([a-z_]+)`", attributes)
+    assert len(named) == 7
+    assert [name for name in named if name not in vars(Client)] == []
+
+    _, own, effects, *_ = re.split(r"^- ", rest.partition("- everything in")[2], flags=re.MULTILINE)
+    classes = re.findall(r"`([A-Z]\w+)`", own)
+    assert len(classes) == 16
+    assert [name for name in classes if name not in query.__all__] == []
+    assert re.findall(r"`([A-Z]\w+)`", effects) == ["Call", "Effect"]
+    assert {"Call", "Effect"} <= set(http.__all__)
+    assert {"RateLimit", "Request", "Response"} <= set(socialreaper.__all__)
+
+
+class Board(Client):
+    """The client that the guide builds up, for software that many sites run."""
+
+    name = "board"
+
+    def __init__(self, host: str, board: str = "news", **options: Unpack[ClientOptions]) -> None:
+        options.setdefault("base_url", f"https://{host}/api")
+        self.board = board
+        super().__init__(**options)
+
+    def _prepare(self, request: Request) -> Request:
+        request = super()._prepare(request)
+        return request.replace(params={"board": self.board, **request.params})
+
+    def _source(self) -> str:
+        return f"{super()._source()}?board={self.board}"
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        cursor = body.get("next")
+        following = response.request.with_params(cursor=cursor) if cursor else None
+        return Page(body["items"], following)
+
+    def _error(self, response: Response) -> ApiError | None:
+        body = response.json_or_none()
+        if isinstance(body, dict) and body.get("code") == "slow_down":
+            return self._failure(response, RateLimitError, retry_after=body["seconds"])
+        return super()._error(response)
+
+    def _rate_limit(self, response: Response) -> RateLimit | None:
+        left = response.headers.get("x-ratelimit-remaining")
+        if left is None:
+            return None
+        reset = self._until(response.headers.get("x-ratelimit-reset"))
+        return RateLimit(remaining=int(left), reset_after=reset)
+
+    def posts(self) -> Query[Item]:
+        return Query(self, Paged(Request.get("posts"), self._page))
+
+
+def board(name: str = "news", **options: Any) -> tuple[Board, MockTransport]:
+    def site(request: Request) -> Response:
+        number = int(request.params.get("cursor", 1))
+        post = {"id": f"{request.params['board']}{number}"}
+        return json_response({"items": [post], "next": number + 1 if number < 3 else None})
+
+    transport = MockTransport(site)
+    client = Board("forum.example", name, transport=transport, **options)
+    instant(client)
+    return client, transport
+
+
+def test_a_default_of_the_client_gives_way_to_the_caller_and_stays_out_of_checkpoints(collect):
+    client, transport = board()
+    assert client.fetch("posts", params={"board": "chess"})["items"] == [{"id": "chess1"}]
+    assert transport.requests[0].url == "https://forum.example/api/posts"
+    iterator = iter(client.posts())
+    assert next(iterator) == {"id": "news1"}
+    assert iterator.checkpoint is not None
+    assert iterator.checkpoint["request"]["params"] == {"cursor": "2"}
+    # A default that has changed by the next run is used from there on.
+    later = board("chess")[0].posts().resume(iterator.checkpoint)
+    assert collect(later) == [{"id": "chess2"}, {"id": "chess3"}]
+
+
+def test_source_keeps_the_progress_of_one_setting_from_another(tmp_path):
+    progress = tmp_path / "progress.json"
+    assert len(board()[0].posts().resumable(progress).collect()) == 3
+    with pytest.raises(ConfigurationError, match="progress of a different query"):
+        board("chess")[0].posts().resumable(progress).collect()
+    assert board()[0].posts().resumable(progress).collect() == []
+
+
+def test_the_address_can_be_an_argument_and_still_an_option():
+    assert Board("a.example")._base_url == "https://a.example/api"
+    assert Board("a.example", base_url="https://b.example")._base_url == "https://b.example"
+
+
+def test_a_wait_from_the_body_and_a_limit_from_the_headers():
+    answers = [
+        json_response({"code": "slow_down", "seconds": 40}, 400),
+        json_response({"items": []}, headers={"X-RateLimit-Remaining": "7"}),
+    ]
+    client = Board("forum.example", transport=MockTransport(answers), max_wait=30)
+    instant(client)
+    with pytest.raises(RateLimitError) as caught:
+        client.posts().collect()
+    assert caught.value.retry_after == 40
+    client = Board("forum.example", transport=MockTransport(answers), max_wait=60)
+    instant(client)
+    assert client.posts().collect() == []
+    assert client.stats.remaining == 7

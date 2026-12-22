@@ -35,6 +35,7 @@ from .exceptions import (
 )
 from .http import Request, Response
 from .query import AsyncQueryIterator, Item, Query, QueryIterator
+from .ratelimit import RateLimit
 from .retry import Retry, RetryPolicy
 
 if TYPE_CHECKING:
@@ -108,6 +109,7 @@ __all__ = [
     "Query",
     "QueryIterator",
     "QuotaExceededError",
+    "RateLimit",
     "RateLimitError",
     "Request",
     "Response",
