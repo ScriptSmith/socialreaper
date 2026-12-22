@@ -198,8 +198,11 @@ def without_secrets(text: str, secrets: Iterable[Any]) -> str:
 _NAMED = r"[\w.%+$\[\]~-]"
 _NAME = re.compile(rf"(?<!{_NAMED})({_NAMED}+)=")
 
-#: The value of a parameter, in a URL that is part of a text and in one that is all there is.
-_IN_TEXT = re.compile(r"[^&\s\"'\\]+")
+#: The value of a parameter in a URL that is part of a text. A quote ends it unless a
+#: letter or digit comes next. One that starts with a quote is an attribute in HTML.
+_IN_TEXT = re.compile(r"(?!\\?[\"'])(?:[^&\s\"'\\<>]|\\?[\"'](?=\w))+")
+#: The same in what httpx logs, which has the URL between spaces and without quotes.
+IN_LOG = re.compile(r"[^&\s]+")
 _ALONE = re.compile(r"[^&]+")
 
 

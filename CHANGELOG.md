@@ -403,6 +403,8 @@ is final. The old names are gone without aliases.
   URL.
 - Hiding passwords in URLs no longer takes seconds for a long text with many dots
   in an error or a log line.
+- The `httpx` log hides all of a credential that has a quote in it, in a URL given
+  to `download()` or returned by an API.
 - Threads responses that are a bare list no longer keep the access token in
   their paging links.
 - A Twitch or Kick token, or a cookie session, is kept when the request that

@@ -43,7 +43,7 @@ from typing import Any, Protocol, runtime_checkable
 import httpx
 
 from .http import Headers, Request, Response
-from .redact import active
+from .redact import IN_LOG, active
 
 __all__ = [
     "AsyncHttpxTransport",
@@ -66,7 +66,7 @@ class _HideCredentials(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        hidden = active().links(message)
+        hidden = active().links(message, IN_LOG)
         if hidden != message:
             record.msg, record.args = hidden, ()
         return True

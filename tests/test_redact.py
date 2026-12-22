@@ -15,7 +15,9 @@ from socialreaper import Client, Item, NotFoundError, Request, Response, cli
 from socialreaper.auth import Auth, QueryAuth
 from socialreaper.query import Page
 from socialreaper.redact import BY_NAME, Redactor
+from socialreaper.retry import Retry
 from socialreaper.testing import MockTransport, Scrubber, instant, json_response
+from socialreaper.tools import download
 from socialreaper.transport import HttpxTransport
 
 from .test_client import Answer, serve
@@ -310,6 +312,40 @@ def test_what_the_client_holds_is_not_in_a_checkpoint_if_the_caller_gave_it():
     client.requests.clear()
     client.paginate("x", params={"q": SECRET, "sort": "new"}).resume(saved).collect()
     assert {str(request.params["q"]) for request in client.requests} == {SECRET}
+
+
+@pytest.mark.parametrize(
+    "value", ["ab'cdS3CRET", "'S3CRET", "ab%22cdS3CRET", 'ab"cdS3CRET', "S3CRET'"]
+)
+def test_a_quote_does_not_end_a_credential_in_the_log_of_httpx(tmp_path, caplog, value):
+    caplog.set_level(logging.INFO, logger="httpx")
+    with serve(Answer) as (address, _):
+        url = f"{address}/f?key={value}&q=1"
+        download(url, tmp_path / "file")
+        with Client(retry=Retry(attempts=0)) as client:
+            client.send(Request("GET", url))
+            client.fetch(f"{address}/f", params={"q": 1, "key": value})
+    lines = [record.getMessage() for record in caplog.records]
+    shown = f'HTTP Request: GET {address}/f?key=REDACTED&q=1 "HTTP/1.1 200 OK"'
+    assert lines == [shown, shown, shown.replace("key=REDACTED&q=1", "q=1&key=REDACTED")]
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("/f?key=ab'cd&q=1", "/f?key=REDACTED&q=1"),
+        ('["/f?key=ab","/f?q=1"]', '["/f?key=REDACTED","/f?q=1"]'),
+        (json.dumps(['/f?key=ab"cd']), '["/f?key=REDACTED"]'),
+        ("['/f?key=ab', 'b']", "['/f?key=REDACTED', 'b']"),
+        ('<a href="/f?key=ab">me</a>', '<a href="/f?key=REDACTED">me</a>'),
+        ('</f?q=1&key=ab>; rel="next"', '</f?q=1&key=REDACTED>; rel="next"'),
+        ("/f?key=ab\\u0026q=1", "/f?key=REDACTED\\u0026q=1"),
+        ('<input key="ab">', '<input key="ab">'),
+        (json.dumps('<input key="ab">'), json.dumps('<input key="ab">')),
+    ],
+)
+def test_a_credential_in_a_link_ends_where_the_link_does(text, shown):
+    assert Scrubber().text(text) == shown
 
 
 @pytest.mark.parametrize("before", ["", "'https://", "https://api.test/x?token="])
