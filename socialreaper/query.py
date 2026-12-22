@@ -211,6 +211,9 @@ class Page(Generic[T]):
     #: What to say in the log when the platform has more items but gives none after this page.
     #: ``next`` is not followed then.
     capped: str = ""
+    #: What to say in the log when the platform may have left items out of the list, on this
+    #: page or another. The list goes on, and says it once in a run.
+    partial: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,7 +242,7 @@ class _Note:
 
     #: The parents that a step went past.
     skipped: tuple[Skipped, ...] = ()
-    #: Whether a list ended at the platform's cap.
+    #: Whether the platform has more of a list than it gives, or may have.
     capped: bool = False
 
 
@@ -474,6 +477,11 @@ class Paged(Node[T]):
     log as a warning, and :attr:`QueryIterator.ended` is ``"cap"``. Use it
     only where the response shows that there is more.
 
+    When a list may lack items and goes on all the same, as that of a search
+    which ran out of time does, ``parse`` says so in :attr:`Page.partial`.
+    The first such page of a run is logged, and :attr:`QueryIterator.ended` is
+    ``"cap"`` too, unless a limit stops the query before that page.
+
     A checkpoint within a page holds the ids of the items given from it, so
     that a page that has gained or lost items by the time it is asked for
     again continues with those not given yet. An item given before that has
@@ -522,6 +530,7 @@ class Paged(Node[T]):
         sent: set[str] = set()
         before: Counter[Any] | None = None
         same = 0
+        warned = False
         while request is not None:
             sent.add(_mark(request.to_dict()))
             response = yield from client._exchange(request)
@@ -549,6 +558,10 @@ class Paged(Node[T]):
                 following = self._sized(client, following, size)
             here = saved(request)
             after = DONE if following is None else self._place(saved(following), moved, page.carry)
+            if page.partial and not warned:
+                # Before the first item, as what is missing can come before that.
+                warned = True
+                yield self._at_cap(client, page.partial, request)
             if capped and not items:
                 yield self._at_cap(client, page.capped, request)
             for position, (item, name) in enumerate(items, 1):
@@ -569,7 +582,7 @@ class Paged(Node[T]):
 
     @staticmethod
     def _at_cap(client: Client, text: str, request: Request) -> _Note:
-        """Log that the list ends at the platform's cap, and note it."""
+        """Log what the platform leaves out of the list, and note it."""
         log.warning("%s: %s [%s]", client.name, client._redactor.links(text), request.describe())
         return _Note(capped=True)
 
@@ -1328,7 +1341,7 @@ FIRST_SKIPPED = 100
 class _LeftOut:
     """What a query has left out up to some place, over all the runs that led there."""
 
-    #: Whether a list ended at the platform's cap.
+    #: Whether the platform has more of a list than it gives, or may have.
     capped: bool = False
     #: How many parents were skipped, and the first of them.
     skipped: int = 0
@@ -1682,9 +1695,10 @@ class _Cursor(Generic[T]):
         #:   may be more. A list with as many items as its limit counts as
         #:   complete if the API had said by then that there are no more.
         #: - ``"cap"``: a list ended at a cap of the platform, which has more
-        #:   items than it gives. A warning in the log says which list. That
-        #:   goes before a limit. Not every platform says that it has more, so
-        #:   a query that ended at a cap can be ``"complete"``.
+        #:   items than it gives, or a search ran out of time and may have
+        #:   missed some. A warning in the log says which list. That goes
+        #:   before a limit. Not every platform says that it has more, so a
+        #:   query that ended at a cap can be ``"complete"``.
         #: - ``"error"``: an error was raised. :attr:`checkpoint` is where to
         #:   continue.
         #: - ``"stopped"``: the caller closed the iterator, or something

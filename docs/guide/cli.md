@@ -308,13 +308,14 @@ The last line on standard error says how many items were written to the file, an
 what may be missing from it:
 
 ```text
-wrote 1,000 items to repos.jsonl; GitHub has more than it gives
+wrote 1,000 items to repos.jsonl; GitHub may have more than it gives
 wrote 412 items to comments.jsonl; skipped 3 items with errors; there may be more past --limit
 ```
 
-- "GitHub has more than it gives" means that a list ended at a cap of the platform,
-  such as the first 1,000 results of a search. A line before it names the request.
-  Not every platform says that it has more: see [](resuming.md#why-a-run-stopped).
+- "GitHub may have more than it gives" means that a list ended at a cap of the
+  platform, such as the first 1,000 results of a search, or that a search ran out of
+  time. A line before it says which, and names the request. Not every platform says
+  that it has more: see [](resuming.md#why-a-run-stopped).
 - "there may be more past --limit" means that a limit stopped the run or one of its
   lists. If `--total` stopped it, the line names that instead. It is not there when
   the API has said that there is nothing more.
@@ -324,7 +325,8 @@ wrote 412 items to comments.jsonl; skipped 3 items with errors; there may be mor
   them turned off. In a run that continues from a checkpoint, the line has the number
   for all the runs as well.
 
-Without `-o` the line comes only if something was skipped or the platform has more.
+Without `-o` the line comes only if something was skipped or the platform may have
+more.
 
 The file of `--checkpoint` has the same for all the runs together, as JSON. `ended`
 is `complete`, `limit`, `cap`, `error` or `stopped`, or `null` while a run goes on.
@@ -346,7 +348,7 @@ It turns off the lines that ask nothing of you: how many items were written, tha
 a run goes on from a checkpoint or had finished before, waits for a rate limit,
 and requests that were sent again. On a terminal it turns off the progress line. A
 run that fails still says why, how many items it wrote and how to go on. Skipped
-errors, a platform that has more than it gives, paths of `--select` that no item
+errors, a platform that may have more than it gives, paths of `--select` that no item
 had and parameters of `-P` that look misspelt are still named. What you ask for by
 name shows as well: the log with `-v`, and the progress line with
 `--progress always`.

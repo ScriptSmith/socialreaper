@@ -266,7 +266,7 @@ for skip in iterator.first_skipped:
 | --- | --- |
 | `"complete"` | The query gave everything that the API has for it, or came to the end that `take_while` sets. |
 | `"limit"` | A limit stopped the query, or one of its lists, and there may be more. |
-| `"cap"` | A list ended at a cap of the platform, which has more items and does not give them. |
+| `"cap"` | The platform did not give all of a list: the list ended at a cap, or a search ran out of time and may have missed some. |
 | `"error"` | An error was raised. The query can continue from the checkpoint. |
 | `"stopped"` | You closed the iterator, or Ctrl-C or the end of its task interrupted it. |
 
@@ -276,6 +276,10 @@ for skip in iterator.first_skipped:
 - A cap goes before a limit. The rest of a list that ended at a cap is missing
   whatever the limit is, and a higher limit does not get it. A warning in the
   `socialreaper` log names the request and how many items there are.
+- A search on GitHub can run out of time. It then gives the results that it had found,
+  and may have missed others. The query still reads all of its pages, logs one warning
+  for the search and has `ended` at a `"cap"`. If a limit stops it before the page that
+  says so, `ended` is `"limit"`.
 - Only some platforms say that they have more than they give: GitHub in its
   searches, Hacker News in searches by relevance, and Facebook in long lists. A
   list that ends at another cap, such as the 1,000 clips of a query on Twitch, looks

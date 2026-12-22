@@ -2587,7 +2587,7 @@ def _run(
         last += f"; skipped {_plural(passed_over, *words)}"
         last += f", {iterator.skipped:,} in all" if earlier.skipped else ""
     if why == "cap":
-        last += f"; {client.title or client.name} has more than it gives"
+        last += f"; {client.title or client.name} may have more than it gives"
     elif why == "limit":
         by_total = _reaches(iterator.checkpoint, total)
         last += f"; there may be more past {f'{total_option} {total:,}' if by_total else '--limit'}"

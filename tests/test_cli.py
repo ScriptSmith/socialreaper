@@ -1566,7 +1566,7 @@ def test_a_platforms_cap_is_in_the_last_line_also_when_quiet(tmp_path, caplog):
     for words, to in (((), ""), (("-q", "-o", "p.jsonl"), " to p.jsonl")):
         caplog.clear()
         status, _, err = run(*argv, *words, platforms=platforms)
-        assert (status, err) == (0, f"wrote 4 items{to}; Toy has more than it gives\n")
+        assert (status, err) == (0, f"wrote 4 items{to}; Toy may have more than it gives\n")
         assert "a list ends at 4 items" in caplog.text
         saved = json.loads((tmp_path / "state.json").read_text())
         assert (saved["ended"], saved["capped"]) == ("cap", True)
@@ -1576,7 +1576,33 @@ def test_a_platforms_cap_is_in_the_last_line_also_when_quiet(tmp_path, caplog):
     status, _, err = run(*argv, "--total", "3", platforms=platforms)
     assert err == "wrote 3 items to c.jsonl; there may be more past --total 3\n"
     err = run(*argv, platforms=platforms)[2]
-    assert err.endswith("9 more items to c.jsonl, 12 in all; Toy has more than it gives\n")
+    assert err.endswith("9 more items to c.jsonl, 12 in all; Toy may have more than it gives\n")
+
+
+class Slow(CliToy):
+    """Toy API client whose second page of posts says that the list ran out of time."""
+
+    def _page(self, response: Response) -> Page[Item]:
+        page = super()._page(response)
+        late = str(response.request.params.get("cursor")) == "2"
+        return Page(page.items, page.next, partial="a list ran out of time" if late else "")
+
+
+def test_a_list_that_ran_out_of_time_is_in_the_last_line_of_each_run(tmp_path, caplog):
+    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
+    platforms: Any = {"toy": Slow}
+    for total, last in (
+        (2, "wrote 2 items to p.jsonl; there may be more past --total 2"),
+        (3, "wrote 1 more item to p.jsonl, 3 in all; Toy may have more than it gives"),
+        # What an earlier run came to still counts.
+        (9, "wrote 2 more items to p.jsonl, 5 in all; Toy may have more than it gives"),
+    ):
+        _, _, err = run(*argv, "--total", str(total), platforms=platforms)
+        assert err.endswith(f"{last}\n")
+        ended = json.loads((tmp_path / "state.json").read_text())["ended"]
+        assert ended == ("limit" if total == 2 else "cap")
+    # The page was asked for by the second run, and by the third for the rest of it.
+    assert caplog.text.count("a list ran out of time") == 2
 
 
 @pytest.mark.parametrize(

@@ -923,6 +923,51 @@ def test_only_a_search_that_reaches_the_cap_has_a_warning(caplog, path, params, 
     assert len(caplog.messages) == (ended == "cap")
 
 
+TIMED_OUT = (
+    "github: a search ran out of time, so some of what matches may be missing; split it, for "
+    "example by date, to get the rest [GET {}]"
+)
+
+
+@pytest.mark.parametrize(
+    ("search", "address"),
+    [
+        (lambda client: client.search_issues("a"), "search/issues?per_page=100&q=a"),
+        (lambda client: client.search_code("a"), "search/code?per_page=100&q=a"),
+        (lambda client: client.paginate("search/users?q=a"), "search/users?q=a"),
+        (lambda client: client.call("search/topics", q="a"), f"{API}/search/topics?q=a"),
+    ],
+)
+def test_a_search_that_ran_out_of_time_goes_on_with_one_warning(caplog, search, address):
+    page = {"total_count": 5, "incomplete_results": True}
+    link = f'<{API}/search/any?q=a&page={{}}>; rel="next"'
+    operation = {
+        "operationId": "search/topics",
+        "parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}],
+    }
+    client, transport = offline(
+        json_response({**page, "items": [{"id": 1}]}, headers={"link": link.format(2)}),
+        json_response({**page, "items": [{"id": 2}]}, headers={"link": link.format(3)}),
+        json_response({**page, "incomplete_results": False, "items": [{"id": 3}]}),
+        spec={"openapi": "3.0.3", "paths": {"/search/topics": {"get": operation}}},
+    )
+    iterator = iter(search(client))
+    assert [item["id"] for item in iterator] == [1, 2, 3]
+    assert len(transport.requests) == 3
+    assert iterator.ended == "cap"
+    assert caplog.messages == [TIMED_OUT.format(address)]
+
+
+def test_a_search_that_ran_out_of_time_and_has_too_many_results_says_both(caplog):
+    page = {"total_count": 5892, "incomplete_results": True, "items": [{"id": 1}]}
+    client, _ = offline(json_response(page))
+    iterator = iter(client.search_repos("a", page=10))
+    assert (len(list(iterator)), iterator.ended) == (1, "cap")
+    timed_out, capped = caplog.messages
+    assert timed_out == TIMED_OUT.format("search/repositories?per_page=100&q=a&page=10")
+    assert "5,892 match" in capped
+
+
 def test_a_search_that_asks_for_too_long_a_page_goes_on():
     link = f'<{API}/search/users?q=a&per_page=1000&page=2>; rel="next"'
     client, _ = offline(

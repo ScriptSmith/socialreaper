@@ -473,6 +473,13 @@ where the platform may have no more, since a warning that can be wrong is worse
 than none. If the platform reports the cap as an error, give the text to `Ending`
 as its `warning`.
 
+When a platform may have left items out of a list that goes on, as a search does that
+ran out of time, say so with `partial`:
+`Page(items, following, partial="a search ran out of time, so some may be missing")`.
+The query reads the pages after it as usual, and it has `ended` at a `"cap"` too. If
+several pages of a list say it, the log has the text of the first. A page can have
+both, `partial` for what it may lack and `capped` for what comes after it.
+
 A page whose next request is the one that got it ends the list, since some APIs
 give the last cursor again when there is no more. A list that goes round in
 circles raises `SchemaError` after the items of the page: when it leads back to

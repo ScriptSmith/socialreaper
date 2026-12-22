@@ -7,7 +7,8 @@ import contextlib
 import gc
 import itertools
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,19 @@ def capped(**params: Any) -> tuple[Query[Item], ToyServer]:
     return client.paginate("posts", params={"capped": 1, **params}), server
 
 
+def slow(cursors: Collection[str | None]) -> tuple[Query[Item], ToyServer]:
+    """Five posts, two to a page, where the pages at some cursors say that the list lacks items."""
+    client, server, _ = toy()
+
+    def parse(response: Response) -> Page[Item]:
+        page = client._page(response)
+        cursor = response.request.params.get("cursor")
+        late = (None if cursor is None else str(cursor)) in cursors
+        return replace(page, partial="a list ran out of time" if late else "")
+
+    return Query(client, Paged(Request.get("posts"), parse)), server
+
+
 # -- why it stopped --
 
 
@@ -150,6 +164,61 @@ def test_a_capped_page_without_items_counts(iterate, caplog):
     query = Query(client, Paged(Request.get("posts"), lambda _: Page([], capped="no more")))
     assert iterate(query).ended == "cap"
     assert caplog.messages == ["toy: no more [GET posts]"]
+
+
+def test_a_list_that_may_lack_items_goes_on_and_says_so_once(iterate, caplog):
+    query, server = slow({None, "2", "4"})
+    assert [post["id"] for post in query] == ["p0", "p1", "p2", "p3", "p4"]
+    caplog.clear()
+    server.paths.clear()
+    assert iterate(query).ended == "cap"
+    assert len(server.paths) == 3
+    assert caplog.messages == ["toy: a list ran out of time [GET posts]"]
+    # Each list says it, also when two take turns on one client.
+    caplog.clear()
+    one, other = iter(query), iter(query)
+    assert len(list(zip(one, other, strict=True))) == 5
+    assert len(caplog.messages) == 2
+    empty = Query(query._client, Paged(Request.get("posts"), lambda _: Page([], partial="slow")))
+    assert iterate(empty).ended == "cap"
+
+
+@pytest.mark.parametrize(
+    ("limit", "ended"), [(1, "limit"), (2, "limit"), (3, "cap"), (4, "cap"), (5, "cap")]
+)
+def test_a_limit_before_the_page_that_lacks_items_is_only_a_limit(iterate, caplog, limit, ended):
+    query, _ = slow({"2"})
+    assert iterate(query.limit(limit)).ended == ended
+    assert len(caplog.messages) == (ended == "cap")
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_a_run_that_goes_on_knows_that_an_earlier_page_lacked_items(
+    iterate, tmp_path, caplog, again
+):
+    file = tmp_path / "run.checkpoint"
+    for finished in range(5):
+        file.unlink(missing_ok=True)
+        # The loop does not ask past the last item that it takes.
+        iterate(slow({"2"})[0].resumable(file), finished + 1).close()
+        # The page has the third and the fourth post.
+        known = finished > 2
+        assert (saved(file)["capped"] if finished else False) == known
+        caplog.clear()
+        query, _ = slow({"2"} if again else set())
+        iterator = iterate(query.resumable(file))
+        assert iterator.ended == saved(file)["ended"] == ("cap" if known or again else "complete")
+        assert len(caplog.messages) == (again and finished < 4)
+
+
+def test_a_list_can_lack_items_and_end_at_a_cap(iterate, caplog):
+    client, _, _ = toy()
+    page = Page([{"id": 1}], partial="it ran out of time", capped="it has 9 more")
+    assert iterate(Query(client, Paged(Request.get("posts"), lambda _: page))).ended == "cap"
+    assert caplog.messages == [
+        "toy: it ran out of time [GET posts]",
+        "toy: it has 9 more [GET posts]",
+    ]
 
 
 def test_a_problem_goes_before_a_cap(iterate):

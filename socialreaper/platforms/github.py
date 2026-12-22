@@ -779,7 +779,19 @@ class GitHub(Client):
             items = [body] if wrapped is None else wrapped
         else:
             items = []
-        return Page(items, self._next(response), capped=self._capped(response.request, body))
+        capped = self._capped(response.request, body)
+        return Page(items, self._next(response), capped=capped, partial=self._partial(body))
+
+    def _partial(self, body: Any) -> str:
+        """What to say if a search ran out of time, or nothing."""
+        # GitHub sets this on every search, and says that a search which ran out of time may
+        # still have found everything.
+        if not isinstance(body, dict) or body.get("incomplete_results") is not True:
+            return ""
+        return (
+            "a search ran out of time, so some of what matches may be missing; split it, for "
+            "example by date, to get the rest"
+        )
 
     def _capped(self, request: Request, body: Any) -> str:
         """What to say if a search ends with this page and more results match, or nothing."""

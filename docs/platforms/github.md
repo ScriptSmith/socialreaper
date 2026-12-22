@@ -181,6 +181,10 @@ such as the one for your Enterprise Server version.
   warning in the log that says how many, and its iterator has `ended` at a
   `"cap"` (see [](../guide/resuming.md#why-a-run-stopped)). To collect more, split
   the search, for example into ranges of `created:` dates.
+- GitHub stops a search that takes too long, and gives the results that it had found by
+  then, with `incomplete_results` set to `true`. They may be all there are or only a
+  part. The query reads every page of them, logs one warning, and its iterator has
+  `ended` at a `"cap"` too. A narrower search is less likely to run out of time.
 - Most lists have numbered pages, so a query that is resumed after something
   was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to
@@ -220,9 +224,9 @@ version, GraphQL without a token, and GraphQL queries on a missing repository
 or with an unknown field. `stargazers()` was run only on a repository the
 token cannot administer, where it gets a 404.
 
-Not checked live: fine-grained tokens, an exhausted rate limit or a
-secondary limit (the client follows GitHub's documentation for these), and
-GraphQL's rate-limit error.
+Not checked live: fine-grained tokens, an exhausted rate limit, a secondary
+limit or a search that ran out of time (the client follows GitHub's
+documentation for these), and GraphQL's rate-limit error.
 
 ## Reference
 
