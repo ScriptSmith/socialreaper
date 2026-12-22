@@ -67,8 +67,11 @@ for note in tumblr.post("staff", 818408523445731328).notes(mode="conversation"):
 Every note on a blog's 20 most recent posts, each with the id of its post:
 
 ```python
-notes = tumblr.blog("engineering").posts(limit=20).notes().with_parent("post_id")
+notes = tumblr.blog("engineering").posts(limit=20).notes().with_parent("parent_post_id")
 ```
+
+A reblog already has a `post_id`, which is the id of the reblog, so the key
+has to be another one.
 
 Posts with a tag, asynchronously:
 

@@ -1106,6 +1106,21 @@ def test_with_parent():
     assert [(c["id"], c["post_id"]) for c in lines(out)] == [("p0c0", "p0"), ("p1c0", "p1")]
 
 
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        (["posts", "--with-parent", "post_id"], "goes after a step that follows"),
+        (["posts", "comments", "--with-parent", "id"], "such as 'parent_id'"),
+    ],
+)
+def test_with_parent_that_cannot_add_its_key_leaves_the_output_as_it_was(tmp_path, words, message):
+    (tmp_path / "c.jsonl").write_text("earlier\n")
+    status, out, err = run("toy", *words, "-o", "c.jsonl")
+    assert (status, out) == (2, "")
+    assert message in err
+    assert (tmp_path / "c.jsonl").read_text() == "earlier\n"
+
+
 def test_select():
     status, out, _ = run("toy", "posts", "--limit", "2", "--select", "id, name=title ,gone=a.b")
     assert status == 0

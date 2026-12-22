@@ -337,7 +337,7 @@ def test_closing_an_iterator_early_is_safe():
 
 def test_copies_keep_what_a_query_subclass_holds():
     client, _, _ = toy()
-    query = client.posts()
+    query = client.posts()._each(lambda post: Fixed([post]), Posts)
     query.site = "somewhere"  # ty: ignore[unresolved-attribute]
     for copy in (query.limit(2), query.resume(None), query.skip_errors(), query.with_parent()):
         assert copy.site == "somewhere"
@@ -390,6 +390,46 @@ def test_with_parent_refuses_batched_steps():
     batched = client.posts()._each(lambda posts: Concat([]), Query, batch=10)
     with pytest.raises(ConfigurationError, match="many parents"):
         batched.with_parent()
+
+
+def test_with_parent_refuses_a_query_whose_items_have_no_parents():
+    client, server, _ = toy()
+    posts = client.posts()
+    looked_up = Query(client, Nested(Fixed([1, 2]), lambda id: Fixed([{"id": id}])))
+    for query in (posts, posts.limit(3), posts.where(bool), looked_up):
+        with pytest.raises(ConfigurationError, match="goes after a step that follows"):
+            query.with_parent("post_id")
+    # The key would be on the posts, and only the comments are given.
+    with pytest.raises(ConfigurationError, match="goes after a step that follows"):
+        posts.with_parent("post_id").comments()
+    assert server.paths == []
+
+
+def test_with_parent_takes_one_list_with_parents_among_several(collect):
+    client, _, _ = toy(ToyServer(posts=1, comments=1))
+    comments = client.posts().comments()
+    both = Query(client, Concat([Fixed([{"id": "alone"}]), comments._node]))
+    assert collect(both.with_parent("of")) == [
+        {"id": "alone"},
+        {"id": "p0c0", "post": "p0", "of": "p0"},
+    ]
+
+
+def test_with_parent_does_not_replace_what_an_item_has(collect):
+    client, _, _ = toy(ToyServer(posts=2, comments=1))
+    comments = client.posts().comments()
+    with pytest.raises(ConfigurationError, match=r"under 'id'.*such as 'parent_id'"):
+        collect(comments.with_parent("id"))
+    # These say the same as the key would.
+    assert collect(comments.with_parent("post")) == collect(comments)
+
+
+def test_with_parent_takes_a_number_and_its_text_for_the_same_id(collect):
+    client, _, _ = toy()
+    replies = Query(client, Fixed([{"id": 7}]))._each(
+        lambda post: Fixed([{"id": 1, "post": "7"}, {"id": 2}]), Query
+    )
+    assert collect(replies.with_parent("post")) == [{"id": 1, "post": "7"}, {"id": 2, "post": 7}]
 
 
 # -- shaping items -----------------------------------------------------------

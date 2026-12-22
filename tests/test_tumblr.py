@@ -304,9 +304,10 @@ def test_post_notes(tumblr, collect, mode):
 
 def test_posts_chain_to_their_notes(tumblr, collect):
     posts = tumblr.blog("staff").posts(sort="asc", limit=2)
-    notes = collect(posts.notes(limit=2).with_parent("post_id"))
+    # A reblog has a post_id of its own.
+    notes = collect(posts.notes(limit=2).with_parent("parent_post_id"))
     assert len(notes) == 4
-    assert len({note["post_id"] for note in notes}) == 2
+    assert len({note["parent_post_id"] for note in notes}) == 2
     assert all("type" in note and "timestamp" in note for note in notes)
 
 

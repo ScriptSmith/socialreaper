@@ -558,7 +558,7 @@ class Nested(Node[U], Generic[T, U]):
                         continue
                     value = produced.value
                     if self.parent_key and self.key and not self.batch and isinstance(value, dict):
-                        value = cast("U", {**value, self.parent_key: self.key(values[0])})
+                        value = cast("U", self._with_parent(value, self.key(values[0])))
                     yield Emit(value, position)
             except ApiError as exc:
                 if not _skips(self.skip, exc):
@@ -572,6 +572,19 @@ class Nested(Node[U], Generic[T, U]):
         if end is not None and end.state is not None:
             return self._after(end.state, waiting)
         return None
+
+    def _with_parent(self, item: Item, parent: Any) -> Item:
+        """``item`` with the id of its parent under ``parent_key``."""
+        key = cast("str", self.parent_key)
+        if key not in item:
+            return {**item, key: parent}
+        # An API can give the same id as a number in one place and as text in another.
+        if str(item[key]) != str(parent):
+            raise ConfigurationError(
+                f"with_parent({key!r}) would replace what an item already has under {key!r}. "
+                f"Choose another key, such as {'parent_' + key!r}."
+            )
+        return item
 
     def _belongs(self, place: State, name: Any) -> bool:
         """Whether ``place`` is among the children of the parent called ``name``."""
@@ -1484,16 +1497,23 @@ class Query(Generic[T]):
         """Add the id of the item each result came from, under ``key``.
 
         Applies to the last step of the chain, and only to results that are
-        JSON objects.
+        JSON objects. A result that already has the id under ``key`` stays as
+        it is.
 
-        :raises ConfigurationError: If the last step looks up its items for
-            many parents in one request, which leaves no way to tell which
-            parent an item came from. Such items usually name their parent
-            already. Also if it comes after :meth:`map` or :meth:`select`,
-            whose results need not keep the key: call it before them.
+        :raises ConfigurationError: If the query has no step that follows
+            from another one, as in ``posts().with_parent()``: call it after
+            the step whose results are to have the key. If the last step
+            looks up its items for many parents in one request, which leaves
+            no way to tell which parent an item came from. Such items usually
+            name their parent already. Also if it comes after :meth:`map` or
+            :meth:`select`, whose results need not keep the key: call it
+            before them. When iterated, if a result has something else under
+            ``key``, such as its own id under ``"id"``.
         """
+        found = False
 
         def apply(node: Node[Any]) -> Node[Any]:
+            nonlocal found
             if isinstance(node, Mapped) and not node.keeps_keys:
                 raise ConfigurationError(
                     "with_parent() cannot follow map() or select(): their results need not "
@@ -1505,14 +1525,23 @@ class Query(Generic[T]):
                         "with_parent() cannot be used on this step: it fetches the items of "
                         "many parents in one request. Its items usually name their parent."
                     )
-                return replace(node, parent_key=key)
+                if node.key is not None:
+                    found = True
+                    return replace(node, parent_key=key)
             if isinstance(node, (Limited, Ending, Mapped, Filtered)):
                 return replace(node, node=apply(node.node))
             if isinstance(node, Concat):
                 return replace(node, nodes=[apply(inner) for inner in node.nodes])
             return node
 
-        return self._copy(apply(self._node))
+        node = apply(self._node)
+        if not found:
+            raise ConfigurationError(
+                "with_parent() goes after a step that follows from another one, such as "
+                "comments() in posts().comments().with_parent(). The items of this query come "
+                "from no other item."
+            )
+        return self._copy(node)
 
     def where(self, keep: Callable[[T], bool]) -> Self:
         """Only the items that ``keep`` returns true for.

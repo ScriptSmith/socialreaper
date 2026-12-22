@@ -47,6 +47,11 @@ is final. The old names are gone without aliases.
   `ConfigurationError` after the first. One that declares it and does not pass
   it to the connection raises `SchemaError`. Both used to give the first page
   twice and end as if they were complete.
+- `with_parent()` and `--with-parent` raise `ConfigurationError` on a query with
+  no parents to name, such as `posts().with_parent("post_id").comments()`, where
+  they did nothing. They also raise it when an item already has something else
+  under the key, which they used to replace. On Tumblr, `post_id` is such a key
+  for the notes of a post, since a reblog has a `post_id` of its own.
 - An OpenAPI description that cannot be read raises `ConfigurationError` or
   `ResponseError`, and a web page sent in its place is no longer cached.
 - `client.stats.retries` counts requests sent again after a throttle.
