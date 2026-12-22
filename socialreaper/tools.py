@@ -28,7 +28,7 @@ from typing import IO, TYPE_CHECKING, Any
 import httpx
 
 from .exceptions import ConfigurationError, NetworkError
-from .files import replacing
+from .files import ends_a_line, replacing
 from .http import Request
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
@@ -130,6 +130,9 @@ class LateFile:
         return self._file
 
     def write(self, text: str) -> None:
+        first = self._file is None and self._append
+        if first and not ends_a_line(self._path, self._encoding):
+            text = "\n" + text
         self._open().write(text)
 
     def flush(self) -> None:
@@ -383,6 +386,8 @@ class CsvWriter:
             with self.path.open(
                 "a", encoding=self._encoding, errors="backslashreplace", newline=""
             ) as file:
+                if self.count and not ends_a_line(self.path, self._encoding):
+                    file.write("\n")
                 self._writer(file, old_fields).writerows(rows)
             return
 

@@ -1,7 +1,8 @@
-"""Replacing a file on disk all at once, for everything in the package that writes one."""
+"""Replacing files and adding to them, for everything in the package that writes one."""
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import errno
 import os
@@ -13,7 +14,7 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
-__all__ = ["replacing"]
+__all__ = ["ends_a_line", "replacing"]
 
 #: Why a file that can be written may still not be replaced: its directory
 #: takes no new files, or it is mounted by itself, as into a container.
@@ -104,3 +105,19 @@ def _replace(target: Path, temporary: Path) -> None:
             shutil.copyfileobj(new, file)
             file.truncate()
         temporary.unlink()
+
+
+def ends_a_line(path: Path, encoding: str) -> bool:
+    """Whether text added to ``path`` starts a line, as it does after a newline or in a new file."""
+    encoder = codecs.getincrementalencoder(encoding)()
+    # What comes first in a file can have a byte order mark before it.
+    encoder.encode("\n")
+    newline = encoder.encode("\n")
+    try:
+        with path.open("rb") as file:
+            size = file.seek(0, os.SEEK_END)
+            file.seek(-min(size, len(newline)), os.SEEK_END)
+            return size == 0 or file.read() == newline
+    except OSError:
+        # There is no file, or one that can be added to and not read.
+        return True

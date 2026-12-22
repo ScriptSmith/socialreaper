@@ -277,6 +277,9 @@ is final. The old names are gone without aliases.
   points to is written. The link used to become a file of its own.
 - A file that you can write is written over in a directory where you cannot
   make a new one. Replacing it used to be an error.
+- Items added to a CSV or JSON Lines file whose last line has no newline, as
+  after saving it by hand, start a line of their own. The first of them used to
+  end up in that last line.
 
 ### Fixed: other
 

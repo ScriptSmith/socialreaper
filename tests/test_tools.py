@@ -296,6 +296,37 @@ def test_append_with_the_same_columns_adds_rows(tmp_path):
     assert path.read_text() == "a,b\n1,2\n3,4\n"
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-be", "cp1252"])
+@pytest.mark.parametrize("end", ["", "\n", "\r\n"])
+def test_append_starts_a_line_whether_or_not_the_file_ends_with_one(tmp_path, encoding, end):
+    def read() -> list[str]:
+        return path.read_text(encoding=encoding).splitlines()
+
+    # A file saved by hand can end without a newline.
+    path = tmp_path / "data.csv"
+    path.write_text(f"id,text\n1,é{end}", encoding=encoding, newline="")
+    write_csv([], path, append=True, encoding=encoding)
+    assert read() == ["id,text", "1,é"]
+    write_csv([{"id": 2, "text": "b"}], path, append=True, encoding=encoding)
+    assert read() == ["id,text", "1,é", "2,b"]
+
+    path = tmp_path / "data.jsonl"
+    path.write_text(f'{{"id": 1}}{end}', encoding=encoding, newline="")
+    with JsonlWriter(path, append=True, encoding=encoding) as out:
+        out.write({"id": 2})
+        out.write({"id": 3})
+    assert read() == ['{"id": 1}', '{"id": 2}', '{"id": 3}']
+
+
+def test_append_to_a_file_that_cannot_be_read(tmp_path):
+    path = tmp_path / "log.jsonl"
+    path.write_text('{"id": 1}\n')
+    path.chmod(0o200)
+    write_jsonl([{"id": 2}], path, append=True)
+    path.chmod(0o600)
+    assert path.read_text() == '{"id": 1}\n{"id": 2}\n'
+
+
 def test_append_with_new_columns_rewrites_the_file(tmp_path):
     path = tmp_path / "data.csv"
     write_csv([{"a": 1, "b": 2}], path)
