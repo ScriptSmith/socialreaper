@@ -27,7 +27,7 @@ from typing import IO, TYPE_CHECKING, Any
 import httpx
 
 from .exceptions import ConfigurationError, NetworkError
-from .files import check_writable, ends_a_line, is_special, replacing
+from .files import check_writable, end_of, is_special, replacing
 from .http import Request
 from .query import AsyncQueryIterator, Query, QueryIterator
 from .util import get
@@ -119,9 +119,10 @@ class LateFile:
         return self._file
 
     def write(self, text: str) -> None:
-        first = self._file is None and self._append
-        if first and not ends_a_line(self._path, self._encoding):
-            text = "\n" + text
+        if self._file is None and self._append:
+            self._encoding, starts_a_line = end_of(self._path, self._encoding)
+            if not starts_a_line:
+                text = "\n" + text
         self._open().write(text)
 
     def flush(self) -> None:
@@ -384,10 +385,11 @@ class CsvWriter:
         rows = (json.loads(line) for line in spool)
 
         if old_fields is not None and set(new_fields) <= set(old_fields):
+            encoding, starts_a_line = end_of(self.path, self._encoding)
             with self.path.open(
-                "a", encoding=self._encoding, errors="backslashreplace", newline=""
+                "a", encoding=encoding, errors="backslashreplace", newline=""
             ) as file:
-                if self.count and not ends_a_line(self.path, self._encoding):
+                if self.count and not starts_a_line:
                     file.write("\n")
                 self._writer(file, old_fields).writerows(rows)
             return

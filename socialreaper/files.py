@@ -14,11 +14,18 @@ from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
-__all__ = ["check_writable", "ends_a_line", "is_special", "replacing"]
+__all__ = ["check_writable", "end_of", "is_special", "replacing"]
 
 #: Why a file that can be written may still not be replaced: its directory
 #: takes no new files, or it is mounted by itself, as into a container.
 _ONLY_IN_PLACE = {errno.EACCES, errno.EPERM, errno.EROFS, errno.EBUSY, errno.EXDEV}
+
+#: The encodings that start a file with a mark, and what each mark says the text after it is in.
+_MARKS = {
+    "utf-8-sig": {codecs.BOM_UTF8: "utf-8"},
+    "utf-16": {codecs.BOM_UTF16_LE: "utf-16-le", codecs.BOM_UTF16_BE: "utf-16-be"},
+    "utf-32": {codecs.BOM_UTF32_LE: "utf-32-le", codecs.BOM_UTF32_BE: "utf-32-be"},
+}
 
 
 def is_special(path: Path) -> bool:
@@ -136,17 +143,25 @@ def _replace(target: Path, temporary: Path) -> None:
         temporary.unlink()
 
 
-def ends_a_line(path: Path, encoding: str) -> bool:
-    """Whether text added to ``path`` starts a line, as it does after a newline or in a new file."""
-    encoder = codecs.getincrementalencoder(encoding)()
-    # What comes first in a file can have a byte order mark before it.
-    encoder.encode("\n")
-    newline = encoder.encode("\n")
+def end_of(path: Path, encoding: str) -> tuple[str, bool]:
+    """The encoding for text added to ``path``, and whether that text starts a line.
+
+    A byte order mark at the start of the file says what the rest of it is
+    in, which need not be what ``encoding`` gives a new file. The text starts
+    a line after a newline, after nothing but a mark, and in a new file.
+    """
+    marks = _MARKS.get(codecs.lookup(encoding).name, {})
     try:
         with path.open("rb") as file:
+            start = file.read(4)
+            mark = next((mark for mark in marks if start.startswith(mark)), b"")
+            encoder = codecs.getincrementalencoder(marks.get(mark, encoding))()
+            # What comes first in a file can have a byte order mark before it.
+            encoder.encode("\n")
+            newline = encoder.encode("\n")
             size = file.seek(0, os.SEEK_END)
             file.seek(-min(size, len(newline)), os.SEEK_END)
-            return size == 0 or file.read() == newline
+            return marks.get(mark, encoding), size == len(mark) or file.read() == newline
     except OSError:
         # There is no file, or one that can be added to and not read.
-        return True
+        return encoding, True

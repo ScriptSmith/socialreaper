@@ -8,6 +8,7 @@ import http.server
 import json
 import logging
 import os
+import sys
 import threading
 from pathlib import Path
 
@@ -316,6 +317,53 @@ def test_append_starts_a_line_whether_or_not_the_file_ends_with_one(tmp_path, en
         out.write({"id": 2})
         out.write({"id": 3})
     assert read() == ['{"id": 1}', '{"id": 2}', '{"id": 3}']
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+@pytest.mark.parametrize("order", ["-le", "-be"])
+@pytest.mark.parametrize("end", ["", "\n"])
+def test_append_follows_the_byte_order_mark_of_the_file(tmp_path, encoding, order, end):
+    def marked(text: str) -> bytes:
+        return f"\ufeff{text}".encode(encoding + order)
+
+    path = tmp_path / "data.csv"
+    path.write_bytes(marked(f"id,text\n1,é{end}"))
+    write_csv([{"id": 2, "text": "b"}], path, append=True, encoding=encoding)
+    write_csv([{"id": 3, "text": "c"}], path, append=True, encoding=encoding)
+    assert path.read_bytes() == marked("id,text\n1,é\n2,b\n3,c\n")
+    # A new column rewrites the whole file, in the order of a new one.
+    write_csv([{"id": 4, "more": "x"}], path, append=True, encoding=encoding)
+    text = "id,text,more\n1,é,\n2,b,\n3,c,\n4,,x\n"
+    assert path.read_bytes() == text.encode(encoding)
+
+    path = tmp_path / "data.jsonl"
+    path.write_bytes(marked(f'{{"id": 1}}{end}'))
+    with JsonlWriter(path, append=True, encoding=encoding) as out:
+        out.write({"id": 2})
+        out.write({"id": 3})
+    assert path.read_bytes() == marked('{"id": 1}\n{"id": 2}\n{"id": 3}\n')
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+def test_append_writes_one_byte_order_mark_and_no_empty_line(tmp_path, encoding):
+    path = tmp_path / "data.jsonl"
+    # There is no file, an empty one, and one that an editor saved without any text.
+    for before in (None, b"", "".encode(encoding)):
+        if before is not None:
+            path.write_bytes(before)
+        for number in (1, 2):
+            with JsonlWriter(path, append=True, encoding=encoding) as out:
+                out.write({"id": number})
+        assert path.read_bytes() == '{"id": 1}\n{"id": 2}\n'.encode(encoding), before
+
+
+def test_append_to_a_file_without_the_byte_order_mark_of_its_encoding(tmp_path):
+    path = tmp_path / "data.jsonl"
+    native = "utf-16-le" if sys.byteorder == "little" else "utf-16-be"
+    path.write_bytes('{"id": 1}\n'.encode(native))
+    with JsonlWriter(path, append=True, encoding="utf-16") as out:
+        out.write({"id": 2})
+    assert path.read_bytes() == '{"id": 1}\n{"id": 2}\n'.encode(native)
 
 
 def test_append_to_a_file_that_cannot_be_read(tmp_path):

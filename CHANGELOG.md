@@ -394,6 +394,9 @@ is final. The old names are gone without aliases.
 - Items added to a CSV or JSON Lines file whose last line has no newline, as
   after saving it by hand, start a line of their own. The first of them used to
   end up in that last line.
+- Items added to a CSV or JSON Lines file with `encoding="utf-16"` or `"utf-32"`
+  are in the byte order of the file. Those added to a big-endian file, as some
+  editors save one, could not be read on most computers.
 
 ### Fixed: other
 
