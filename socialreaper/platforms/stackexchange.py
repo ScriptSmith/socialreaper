@@ -48,7 +48,20 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, Order, When, compact, epoch, listify, segment, takes_dates, unique
+from ..util import (
+    UNIX_TIME,
+    Order,
+    When,
+    compact,
+    epoch,
+    filled,
+    filled_list,
+    listify,
+    refuse_empty,
+    segment,
+    takes_dates,
+    unique,
+)
 
 __all__ = ["StackExchange"]
 
@@ -423,7 +436,7 @@ def _flag(value: bool | None) -> str | None:
 
 def _vector(values: Any) -> str | None:
     """Several values as the API takes them: joined with semicolons."""
-    items = listify(values)
+    items = filled_list(values)
     return ";".join(str(item) for item in items) if items else None
 
 
@@ -476,7 +489,7 @@ class StackExchange(Client):
         # documentation now asks for raises the quota but leaves the limit of
         # 25 pages in place (seen in December 2026).
         super().__init__(QueryAuth("key", key) if key else None, **options)
-        self.site = site
+        self.site = filled(site, "site")
         self.filter = filter
         #: The day's allowance of requests, from the latest response.
         self.quota_max: int | None = None
@@ -573,6 +586,10 @@ class StackExchange(Client):
 
     # -- building blocks -----------------------------------------------------
 
+    def _site_for(self, site: str | None) -> str:
+        """The site a method asks: the one it was given, or else the client's."""
+        return self.site if site is None else filled(site, "site")
+
     def _method(self, request: Request) -> str:
         """The API method a request calls, ids left out: ``questions/{}/answers``.
 
@@ -659,7 +676,7 @@ class StackExchange(Client):
         site: str | None,
         params: dict[str, Any],
     ) -> Questions:
-        site = site or self.site
+        site = self._site_for(site)
         options = {"tagged": _vector(tagged), **window, **params}
         return self._start(Questions, self._list(path, limit, site, options), site)
 
@@ -705,7 +722,7 @@ class StackExchange(Client):
             raise ConfigurationError("tagged does not apply to questions fetched by id")
         options = {**window, **params}
         return self._by_ids(
-            Questions, "questions/{ids}", "question_id", ids, limit, site or self.site, options
+            Questions, "questions/{ids}", "question_id", ids, limit, self._site_for(site), options
         )
 
     def question(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Questions:
@@ -717,7 +734,7 @@ class StackExchange(Client):
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such question.
         """
-        site = site or self.site
+        site = self._site_for(site)
         node = self._one(f"questions/{_segment(id)}", "question", site, params)
         return self._start(Questions, node, site, "question_id", [id])
 
@@ -842,7 +859,7 @@ class StackExchange(Client):
         :param limit: Most answers to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
+        site = self._site_for(site)
         options = {**_window(sort, order, since, until, min, max), **params}
         if ids is None:
             return self._start(Answers, self._list("answers", limit, site, options), site)
@@ -855,7 +872,7 @@ class StackExchange(Client):
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such answer.
         """
-        site = site or self.site
+        site = self._site_for(site)
         node = self._one(f"answers/{_segment(id)}", "answer", site, params)
         return self._start(Answers, node, site, "answer_id", [id])
 
@@ -889,9 +906,10 @@ class StackExchange(Client):
         :param limit: Most users to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
+        site = self._site_for(site)
         options = {**_window(sort, order, since, until, min, max), **params}
         if ids is None:
+            refuse_empty(inname=inname)
             options = {"inname": inname, **options}
             return self._start(Users, self._list("users", limit, site, options), site)
         if inname is not None:
@@ -906,7 +924,7 @@ class StackExchange(Client):
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        site = site or self.site
+        site = self._site_for(site)
         node = self._one(f"users/{_segment(id)}", "user", site, params)
         return self._start(Users, node, site, "user_id", [id])
 
@@ -936,12 +954,13 @@ class StackExchange(Client):
         :param limit: Most tags to return.
         :param site: The site to ask instead of the client's.
         """
+        refuse_empty(inname=inname)
         options = {
             "inname": inname,
             **_window(sort, order, since, until, min, max),
             **params,
         }
-        return Query(self, self._list("tags", limit, site or self.site, options))
+        return Query(self, self._list("tags", limit, self._site_for(site), options))
 
     def search(
         self,
@@ -991,7 +1010,8 @@ class StackExchange(Client):
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
+        site = self._site_for(site)
+        refuse_empty(user=user)
         if sort is None:
             sort = "relevance" if query else "activity"
         options = {
@@ -1034,7 +1054,7 @@ class StackExchange(Client):
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
+        site = self._site_for(site)
         options = {
             "title": title,
             "tagged": _vector(tagged),

@@ -51,7 +51,17 @@ from ..query import (
     _check_limit,
 )
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, When, listify, rfc3339, segment, unique
+from ..util import (
+    ISO_TIME,
+    When,
+    filled_list,
+    handle,
+    listify,
+    refuse_empty,
+    rfc3339,
+    segment,
+    unique,
+)
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
@@ -160,6 +170,7 @@ class Users(_Query):
         :param media_fields: Fields of media that an expansion includes.
         """
         client = self._client
+        refuse_empty(since_id=since_id, until_id=until_id)
         options = _options(
             {
                 # The API has kept the old word for reposts here.
@@ -319,10 +330,6 @@ def _next(request: Request, token: Any) -> Request | None:
     else:
         name, other = "pagination_token", "next_token"
     return request.with_params(**{other: None, name: str(token)})
-
-
-def _name(username: str) -> str:
-    return username.strip().removeprefix("@")
 
 
 def _left(remaining: Any) -> bool:
@@ -575,7 +582,7 @@ class X(Client):
         if (username is None) == (id is None):
             raise ConfigurationError("give a username or an id")
         if username is not None:
-            path = f"users/by/username/{segment(_name(username))}"
+            path = f"users/by/username/{segment(handle(username))}"
         else:
             path = f"users/{segment(id)}"
         options = _options(_user_options(fields, expansions), params)
@@ -602,8 +609,8 @@ class X(Client):
             arrive under the user's ``includes`` key, and X bills each one.
         """
         options = _options(_user_options(fields, expansions), params)
-        names = unique(_name(name) for name in listify(usernames))
-        numbers = unique(str(number) for number in listify(ids))
+        names = unique(handle(name) for name in listify(usernames))
+        numbers = unique(str(number) for number in filled_list(ids))
         return Users(
             self,
             Concat(
@@ -664,7 +671,7 @@ class X(Client):
         :param media_fields: Fields of media that an expansion includes.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        numbers = unique(str(number) for number in listify(ids))
+        numbers = unique(str(number) for number in filled_list(ids))
         return Posts(self, self._lookup("tweets", "ids", numbers, options))
 
     def search(
@@ -715,6 +722,7 @@ class X(Client):
         :param media_fields: Fields of media that an expansion includes.
         """
         _check_limit(limit)
+        refuse_empty(since_id=since_id, until_id=until_id)
         options = _options(
             {
                 "query": query,

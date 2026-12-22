@@ -42,7 +42,7 @@ from ..query import (
     Query,
     Skippable,
 )
-from ..util import chunks, listify, unique
+from ..util import chunks, filled, filled_list, refuse_empty, unique
 
 __all__ = ["Kick"]
 
@@ -147,7 +147,7 @@ class Categories(_Query):
         :param language: Only livestreams in this language or these, as codes such as ``en``.
         """
         client = self._client
-        filters = {"language_code": listify(language) or None, **params}
+        filters = {"language_code": filled_list(language) or None, **params}
         return self._each(
             lambda category: client._list(
                 LIVESTREAMS, limit, {"category_id": self._key(category), **filters}
@@ -338,6 +338,7 @@ class Kick(Client):
         """
         if (slug is None) == (id is None):
             raise ConfigurationError("give a slug or an id")
+        refuse_empty(slug=slug, id=id)
         selector = {"slug": slug} if slug is not None else {"broadcaster_user_id": id}
         node = self._one(CHANNELS, "channel", {**selector, **params})
         known = None if id is None else Fixed([{"broadcaster_user_id": id}])
@@ -352,8 +353,8 @@ class Kick(Client):
         :param ids: Broadcaster user ids.
         """
         nodes = [
-            self._lookup(CHANNELS, "slug", listify(slugs), CHANNEL_BATCH, params),
-            self._lookup(CHANNELS, "broadcaster_user_id", listify(ids), CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "slug", filled_list(slugs), CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "broadcaster_user_id", filled_list(ids), CHANNEL_BATCH, params),
         ]
         return Channels(self, Concat(nodes))
 
@@ -367,7 +368,7 @@ class Kick(Client):
         :param id: The numeric user id.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        node = self._one(USERS, "user", {"id": id, **params})
+        node = self._one(USERS, "user", {"id": filled(id), **params})
         return Users(self, node, known=Fixed([{"user_id": id}]))
 
     def users(self, ids: Ids, /, **params: Any) -> Users:
@@ -375,7 +376,7 @@ class Kick(Client):
 
         :param ids: Numeric user ids.
         """
-        return Users(self, self._lookup(USERS, "id", listify(ids), USER_BATCH, params))
+        return Users(self, self._lookup(USERS, "id", filled_list(ids), USER_BATCH, params))
 
     def category(self, id: int | str, /, **params: Any) -> Categories:
         """One category by id.
@@ -384,7 +385,7 @@ class Kick(Client):
             name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
-        node = self._one(CATEGORIES, "category", {"id": id, **params})
+        node = self._one(CATEGORIES, "category", {"id": filled(id), **params})
         return Categories(self, node, known=Fixed([{"id": id}]))
 
     def categories(
@@ -409,11 +410,11 @@ class Kick(Client):
             out. Cannot be combined with ``name``.
         :param limit: Most categories to return.
         """
-        names = listify(name)
+        names = filled_list(name)
         if ids is not None:
             if names:
                 raise ConfigurationError("ids cannot be combined with name")
-            node = self._lookup(CATEGORIES, "id", listify(ids), CATEGORY_BATCH, params)
+            node = self._lookup(CATEGORIES, "id", filled_list(ids), CATEGORY_BATCH, params)
             return Categories(self, Limited(node, limit))
         filters = {"name": names or None, **params}
         return Categories(self, self._list(CATEGORIES, limit, filters))
@@ -444,14 +445,18 @@ class Kick(Client):
         :param broadcaster_user_id: Only the livestreams of these users. Cannot
             be combined with ``category_id`` or ``language``.
         """
-        categories, languages = listify(category_id), listify(language)
+        categories, languages = filled_list(category_id), filled_list(language)
         if broadcaster_user_id is not None:
             if categories or languages:
                 raise ConfigurationError(
                     "broadcaster_user_id cannot be combined with category_id or language"
                 )
             node = self._lookup(
-                USER_LIVESTREAMS, "user_id", listify(broadcaster_user_id), LIVESTREAM_BATCH, params
+                USER_LIVESTREAMS,
+                "user_id",
+                filled_list(broadcaster_user_id),
+                LIVESTREAM_BATCH,
+                params,
             )
             return Livestreams(self, Limited(node, limit))
         filters = {"language_code": languages or None, **params}

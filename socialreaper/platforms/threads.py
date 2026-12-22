@@ -55,7 +55,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, When, compact, listify
+from ..util import Order, When, compact, filled, handle, listify
 from ._graph import graph_time, without_tokens
 
 __all__ = ["Threads"]
@@ -610,7 +610,7 @@ class Threads(Client):
         :raises NotFoundError: When iterated, if there is no such post or the
             token may not see it. The API does not tell the two apart.
         """
-        media_id = str(id)
+        media_id = str(filled(id))
         if not media_id.isdigit():
             raise ConfigurationError(
                 f"{id!r} is not a media id: the Threads API takes the numeric id of a post, "
@@ -658,7 +658,7 @@ class Threads(Client):
             "search_type": type.upper(),
             "search_mode": mode.upper(),
             "media_type": media_type.upper() if media_type else None,
-            "author_username": author.lstrip("@") if author else None,
+            "author_username": None if author is None else handle(author),
             "since": graph_time(since),
             "until": graph_time(until),
         }
@@ -680,7 +680,7 @@ class Threads(Client):
         :param username: The exact username, with or without the ``@``.
         :raises NotFoundError: When iterated, if the API returns no profile.
         """
-        name = username.lstrip("@")
+        name = handle(username)
 
         def parse(response: Response) -> Page[Item]:
             body = response.json()
@@ -711,7 +711,12 @@ class Threads(Client):
         :param theme: ``light``, ``dark`` or ``auto``.
         :raises NotFoundError: When iterated, if there is nothing public at the address.
         """
-        options = {"url": url, "maxwidth": max_width, "theme": theme, **params}
+        options = {
+            "url": filled(url, "the address"),
+            "maxwidth": max_width,
+            "theme": theme,
+            **params,
+        }
         return Query(self, Skippable(Paged(Request("GET", "oembed", options), self._page)))
 
     # -- the token -----------------------------------------------------------

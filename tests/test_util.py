@@ -15,6 +15,7 @@ from socialreaper import (
     Facebook,
     GitHub,
     HackerNews,
+    Kick,
     Mastodon,
     Pinterest,
     Query,
@@ -35,8 +36,10 @@ from socialreaper.util import (
     chunks,
     compact,
     epoch,
+    handle,
     link_header,
     listify,
+    refuse_empty,
     rfc3339,
     segment,
     segments,
@@ -258,6 +261,176 @@ def test_what_cannot_be_an_id_is_refused_before_any_request(start, typed):
     with pytest.raises(ConfigurationError):
         start(typed, transport=transport)
     assert transport.requests == []
+
+
+#: Every argument that names something and goes into a parameter, also as one of several.
+NAMED = {
+    "bluesky profile": lambda typed, **kw: Bluesky(**kw).profile(typed),
+    "bluesky profiles": lambda typed, **kw: Bluesky(**kw).profiles(["a.test", typed]),
+    "bluesky post": lambda typed, **kw: Bluesky(**kw).post(typed),
+    "bluesky posts": lambda typed, **kw: Bluesky(**kw).posts([typed]),
+    "bluesky feed": lambda typed, **kw: Bluesky(**kw).feed(typed),
+    "bluesky list": lambda typed, **kw: Bluesky(**kw).list(typed),
+    "bluesky author": lambda typed, **kw: Bluesky(**kw).search("x", author=typed),
+    "bluesky mentions": lambda typed, **kw: Bluesky(**kw).search("x", mentions=typed),
+    "bluesky language": lambda typed, **kw: Bluesky(**kw).search("x", language=typed),
+    "bluesky domain": lambda typed, **kw: Bluesky(**kw).search("x", domain=typed),
+    "bluesky url": lambda typed, **kw: Bluesky(**kw).search("x", url=typed),
+    "bluesky tag": lambda typed, **kw: Bluesky(**kw).search("x", tag=typed),
+    "bluesky tags": lambda typed, **kw: Bluesky(**kw).search("x", tag=["a", typed]),
+    "github labels": lambda typed, **kw: GitHub(**kw).repo("o/r").issues(labels=typed),
+    "github label": lambda typed, **kw: GitHub(**kw).repo("o/r").issues(labels=["a", typed]),
+    "github creator": lambda typed, **kw: GitHub(**kw).repo("o/r").issues(creator=typed),
+    "github head": lambda typed, **kw: GitHub(**kw).repo("o/r").pulls(head=typed),
+    "github base": lambda typed, **kw: GitHub(**kw).repo("o/r").pulls(base=typed),
+    "github sha": lambda typed, **kw: GitHub(**kw).repo("o/r").commits(sha=typed),
+    "github path": lambda typed, **kw: GitHub(**kw).repo("o/r").commits(path=typed),
+    "github author": lambda typed, **kw: GitHub(**kw).repo("o/r").commits(author=typed),
+    "hackernews author": lambda typed, **kw: HackerNews(**kw).search(author=typed),
+    "hackernews story": lambda typed, **kw: HackerNews(**kw).search(story=typed),
+    "hackernews tags": lambda typed, **kw: HackerNews(**kw).search(tags=typed),
+    "hackernews tag": lambda typed, **kw: HackerNews(**kw).search(tags=["story", typed]),
+    "kick channel": lambda typed, **kw: Kick("i", "s", **kw).channel(typed),
+    "kick channel by id": lambda typed, **kw: Kick("i", "s", **kw).channel(id=typed),
+    "kick channels": lambda typed, **kw: Kick("i", "s", **kw).channels(["a", typed]),
+    "kick channels by id": lambda typed, **kw: Kick("i", "s", **kw).channels(ids=[typed]),
+    "kick user": lambda typed, **kw: Kick("i", "s", **kw).user(typed),
+    "kick users": lambda typed, **kw: Kick("i", "s", **kw).users(typed),
+    "kick category": lambda typed, **kw: Kick("i", "s", **kw).category(typed),
+    "kick categories": lambda typed, **kw: Kick("i", "s", **kw).categories(typed),
+    "kick categories by id": lambda typed, **kw: Kick("i", "s", **kw).categories(ids=[typed]),
+    "kick streams category": lambda typed, **kw: Kick("i", "s", **kw).livestreams(
+        category_id=typed
+    ),
+    "kick streams language": lambda typed, **kw: Kick("i", "s", **kw).livestreams(language=typed),
+    "kick streams user": lambda typed, **kw: Kick("i", "s", **kw).livestreams(
+        broadcaster_user_id=typed
+    ),
+    "kick category language": lambda typed, **kw: (
+        Kick("i", "s", **kw).category(1).livestreams(language=[typed])
+    ),
+    "mastodon account": lambda typed, **kw: Mastodon("m.test", **kw).account(typed),
+    "mastodon any": lambda typed, **kw: Mastodon("m.test", **kw).hashtag("a", any=typed),
+    "mastodon none": lambda typed, **kw: Mastodon("m.test", **kw).hashtag("a", none=["b", typed]),
+    "mastodon tagged": lambda typed, **kw: (
+        Mastodon("m.test", **kw).account(id="1").statuses(tagged=typed)
+    ),
+    "mastodon search account": lambda typed, **kw: Mastodon("m.test", **kw).search_statuses(
+        "x", account_id=typed
+    ),
+    "stackexchange site": lambda typed, **kw: StackExchange(site=typed, **kw).questions(),
+    "stackexchange question site": lambda typed, **kw: StackExchange(**kw).question(1, site=typed),
+    "stackexchange tagged": lambda typed, **kw: StackExchange(**kw).questions(tagged=typed),
+    "stackexchange nottagged": lambda typed, **kw: StackExchange(**kw).search(
+        nottagged=["a", typed]
+    ),
+    "stackexchange search user": lambda typed, **kw: StackExchange(**kw).search(user=typed),
+    "stackexchange user name": lambda typed, **kw: StackExchange(**kw).users(inname=typed),
+    "stackexchange tag name": lambda typed, **kw: StackExchange(**kw).tags(inname=typed),
+    "threads post": lambda typed, **kw: Threads("t", **kw).post(typed),
+    "threads profile": lambda typed, **kw: Threads("t", **kw).profile(typed),
+    "threads author": lambda typed, **kw: Threads("t", **kw).search("x", author=typed),
+    "threads oembed": lambda typed, **kw: Threads("t", **kw).oembed(typed),
+    "tumblr post": lambda typed, **kw: Tumblr("t", **kw).post("staff", typed),
+    "tumblr tagged": lambda typed, **kw: Tumblr("t", **kw).tagged(typed),
+    "tumblr tag": lambda typed, **kw: Tumblr("t", **kw).blog("staff").posts(tag=["a", typed]),
+    "twitch user": lambda typed, **kw: Twitch("i", "s", **kw).user(typed),
+    "twitch user by id": lambda typed, **kw: Twitch("i", "s", **kw).user(id=typed),
+    "twitch users": lambda typed, **kw: Twitch("i", "s", **kw).users(["a", typed]),
+    "twitch users by id": lambda typed, **kw: Twitch("i", "s", **kw).users(ids=typed),
+    "twitch game": lambda typed, **kw: Twitch("i", "s", **kw).game(typed),
+    "twitch game by id": lambda typed, **kw: Twitch("i", "s", **kw).game(id=typed),
+    "twitch game by igdb_id": lambda typed, **kw: Twitch("i", "s", **kw).game(igdb_id=typed),
+    "twitch games": lambda typed, **kw: Twitch("i", "s", **kw).games([typed]),
+    "twitch games by id": lambda typed, **kw: Twitch("i", "s", **kw).games(ids=[typed]),
+    "twitch streams game": lambda typed, **kw: Twitch("i", "s", **kw).streams(game_id=typed),
+    "twitch streams user": lambda typed, **kw: Twitch("i", "s", **kw).streams(user_id=["1", typed]),
+    "twitch streams login": lambda typed, **kw: Twitch("i", "s", **kw).streams(user_login=typed),
+    "twitch streams language": lambda typed, **kw: Twitch("i", "s", **kw).streams(language=typed),
+    "twitch video": lambda typed, **kw: Twitch("i", "s", **kw).video(typed),
+    "twitch videos": lambda typed, **kw: Twitch("i", "s", **kw).videos([typed]),
+    "twitch videos language": lambda typed, **kw: (
+        Twitch("i", "s", **kw).user(id="1").videos(language=typed)
+    ),
+    "twitch game videos language": lambda typed, **kw: (
+        Twitch("i", "s", **kw).game(id="1").videos(language=typed)
+    ),
+    "twitch game streams language": lambda typed, **kw: (
+        Twitch("i", "s", **kw).game(id="1").streams(language=typed)
+    ),
+    "twitch clip": lambda typed, **kw: Twitch("i", "s", **kw).clip(typed),
+    "twitch clips": lambda typed, **kw: Twitch("i", "s", **kw).clips(["a", typed]),
+    "twitch team": lambda typed, **kw: Twitch("i", "s", **kw).team(typed),
+    "twitch team by id": lambda typed, **kw: Twitch("i", "s", **kw).team(id=typed),
+    "x users": lambda typed, **kw: X("t", **kw).users(["a", typed]),
+    "x users by id": lambda typed, **kw: X("t", **kw).users(ids=[1, typed]),
+    "x posts": lambda typed, **kw: X("t", **kw).posts(typed),
+    "x since_id": lambda typed, **kw: X("t", **kw).search("x", limit=1, since_id=typed),
+    "x until_id": lambda typed, **kw: X("t", **kw).search("x", limit=1, until_id=typed),
+    "x posts since_id": lambda typed, **kw: X("t", **kw).user("a").posts(limit=1, since_id=typed),
+    "x posts until_id": lambda typed, **kw: X("t", **kw).user("a").posts(limit=1, until_id=typed),
+    "youtube channel": lambda typed, **kw: YouTube("k", **kw).channel(typed),
+    "youtube username": lambda typed, **kw: YouTube("k", **kw).channel(username=typed),
+    "youtube video": lambda typed, **kw: YouTube("k", **kw).video(typed),
+    "youtube videos": lambda typed, **kw: YouTube("k", **kw).videos([typed]),
+    "youtube playlist": lambda typed, **kw: YouTube("k", **kw).playlist(typed),
+    "youtube thread": lambda typed, **kw: YouTube("k", **kw).comment_thread(typed),
+    "youtube popular region": lambda typed, **kw: YouTube("k", **kw).popular(region_code=typed),
+    "youtube popular category": lambda typed, **kw: YouTube("k", **kw).popular(category_id=typed),
+    "youtube search channel": lambda typed, **kw: YouTube("k", **kw).search("x", channel_id=typed),
+    "youtube search region": lambda typed, **kw: YouTube("k", **kw).search("x", region_code=typed),
+    "youtube search language": lambda typed, **kw: YouTube("k", **kw).search(
+        "x", relevance_language=typed
+    ),
+    "youtube search category": lambda typed, **kw: YouTube("k", **kw).search(
+        "x", video_category_id=typed
+    ),
+    "youtube search topic": lambda typed, **kw: YouTube("k", **kw).search("x", topic_id=typed),
+}
+
+
+@pytest.mark.parametrize("typed", ["", " "])
+@pytest.mark.parametrize("name", [*STARTS, *NAMED])
+def test_an_empty_name_is_refused_before_any_request(name, typed):
+    # In a parameter it could get an empty list, or everything that the filter should have cut.
+    transport = MockTransport([])
+    message = "is empty; check that the variable|is not a repository name like|does not name a blog"
+    with pytest.raises(ConfigurationError, match=message):
+        {**STARTS, **NAMED}[name](typed, transport=transport)
+    assert transport.requests == []
+
+
+def test_an_optional_argument_that_is_empty_is_named():
+    with pytest.raises(ConfigurationError, match=r"^author is empty; check that the"):
+        HackerNews().search(author="")
+    refuse_empty(author=None, story=0)
+
+
+@pytest.mark.parametrize(
+    "start",
+    [
+        lambda **kw: Bluesky(**kw).posts([]),
+        lambda **kw: Kick("i", "s", **kw).users([]),
+        lambda **kw: Twitch("i", "s", **kw).videos([]),
+        lambda **kw: X("t", **kw).users([]),
+        lambda **kw: YouTube("k", **kw).videos([]),
+    ],
+)
+def test_an_empty_list_of_names_has_no_items_and_makes_no_request(start):
+    transport = MockTransport([])
+    assert start(transport=transport).collect() == []
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize(("typed", "name"), [("@ann", "ann"), (" ann ", "ann"), (12, "12")])
+def test_a_handle_can_have_its_at_sign(typed, name):
+    assert handle(typed) == name
+
+
+@pytest.mark.parametrize("typed", ["", "@", " @ ", None])
+def test_a_handle_without_a_name_is_refused(typed):
+    with pytest.raises(ConfigurationError, match="is empty; check that the variable"):
+        handle(typed)
 
 
 def test_listify_chunks_unique_compact():

@@ -752,8 +752,10 @@ def test_blogs_can_be_named_in_several_ways():
         client.blog(given).collect()
     urls = [sent.url for sent in transport.requests]
     assert urls == [f"https://api.tumblr.com/v2/blog/{name}/info" for name in names.values()]
-    for nothing in ("", "  ", "https://www.tumblr.com/", "@"):
-        with pytest.raises(ConfigurationError, match="does not name a blog"):
+    with pytest.raises(ConfigurationError, match="does not name a blog"):
+        client.blog("https://www.tumblr.com/")
+    for nothing in ("", "  ", "@"):
+        with pytest.raises(ConfigurationError, match="a name is empty"):
             client.blog(nothing)
 
 

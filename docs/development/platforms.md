@@ -144,6 +144,11 @@ twitch.top_games(limit=5).streams(limit=20).users()
   `socialreaper/util.py`, as in `f"boards/{segment(id)}/pins"`. It quotes the
   value and refuses an empty one, `.` and `..`, which would make the path that
   of another endpoint.
+- Refuse an empty id or name in a parameter too: `filled(id)` for one that is
+  required, `filled_list(ids)` for one or several, and `refuse_empty(author=author)`
+  for one that can be left out. An unset variable in a shell gives empty text,
+  which many APIs take for a filter that was not given. `handle(name)` does the
+  same for the name of an account and drops the `@` in front of it.
 - Edges are built with `self._each(child, QueryClass)`. Use
   `skip=(SomeError,)` for failures that are normal for that edge (comments
   turned off, an optional resource that is absent).

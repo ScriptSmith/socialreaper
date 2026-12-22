@@ -45,7 +45,16 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, When, compact, listify, rfc3339, unique
+from ..util import (
+    ISO_TIME,
+    When,
+    compact,
+    filled,
+    filled_list,
+    refuse_empty,
+    rfc3339,
+    unique,
+)
 
 __all__ = ["Twitch"]
 
@@ -109,6 +118,7 @@ class Users(_Query):
         :param language: Only videos in this language, as an ISO 639-1 code.
         """
         client = self._client
+        refuse_empty(language=language)
         options = compact({"type": type, "sort": sort, "period": period, "language": language})
         return self._each(
             lambda user: client._list(
@@ -224,12 +234,9 @@ class Games(_Query):
         :param language: Only streams in this language or these, as ISO 639-1 codes.
         """
         client = self._client
+        filters = {"language": filled_list(language), **params}
         return self._each(
-            lambda game: client._list(
-                "streams",
-                limit,
-                {"game_id": self._key(game), "language": listify(language), **params},
-            ),
+            lambda game: client._list("streams", limit, {"game_id": self._key(game), **filters}),
             Streams,
         )
 
@@ -253,6 +260,7 @@ class Games(_Query):
         :param language: Only videos in this language, as an ISO 639-1 code.
         """
         client = self._client
+        refuse_empty(language=language)
         options = compact({"type": type, "sort": sort, "period": period, "language": language})
         return self._each(
             lambda game: client._list(
@@ -540,7 +548,7 @@ class Twitch(Client):
         """
         if (login is None) == (id is None):
             raise ConfigurationError("give a login or an id")
-        selector = {"login": login} if login is not None else {"id": id}
+        selector = {"login": filled(login)} if login is not None else {"id": filled(id)}
         known = None if id is None else Fixed([{"id": str(id)}])
         return Users(self, self._one("users", "user", {**selector, **params}), known=known)
 
@@ -551,8 +559,8 @@ class Twitch(Client):
         :param ids: Numeric user ids.
         """
         nodes = [
-            self._lookup("users", "login", listify(logins), params),
-            self._lookup("users", "id", listify(ids), params),
+            self._lookup("users", "login", filled_list(logins), params),
+            self._lookup("users", "id", filled_list(ids), params),
         ]
         return Users(self, Concat(nodes))
 
@@ -571,6 +579,7 @@ class Twitch(Client):
         :param igdb_id: Its id on IGDB, instead of a name.
         :raises NotFoundError: When iterated, if there is no such game.
         """
+        refuse_empty(name=name, id=id, igdb_id=igdb_id)
         selector = compact({"name": name, "id": id, "igdb_id": igdb_id})
         if len(selector) != 1:
             raise ConfigurationError("give exactly one of name, id and igdb_id")
@@ -587,8 +596,8 @@ class Twitch(Client):
             self,
             Concat(
                 [
-                    self._lookup("games", "name", listify(names), params),
-                    self._lookup("games", "id", listify(ids), params),
+                    self._lookup("games", "name", filled_list(names), params),
+                    self._lookup("games", "id", filled_list(ids), params),
                 ]
             ),
         )
@@ -625,10 +634,10 @@ class Twitch(Client):
         :param type: ``live`` or ``all``.
         """
         filters: dict[str, Any] = {
-            "game_id": listify(game_id),
-            "user_id": listify(user_id),
-            "user_login": listify(user_login),
-            "language": listify(language),
+            "game_id": filled_list(game_id),
+            "user_id": filled_list(user_id),
+            "user_login": filled_list(user_login),
+            "language": filled_list(language),
             "type": type,
         }
         return Streams(self, self._list("streams", limit, {**filters, **params}))
@@ -640,14 +649,14 @@ class Twitch(Client):
             ``twitch.tv/videos/<id>``.
         :raises NotFoundError: When iterated, if there is no such video.
         """
-        return Videos(self, self._one("videos", "video", {"id": id, **params}))
+        return Videos(self, self._one("videos", "video", {"id": filled(id), **params}))
 
     def videos(self, ids: Many, /, **params: Any) -> Videos:
         """Several videos by id. Unknown ones are left out.
 
         :param ids: Video ids.
         """
-        return Videos(self, self._lookup("videos", "id", listify(ids), params))
+        return Videos(self, self._lookup("videos", "id", filled_list(ids), params))
 
     def clip(self, id: str, /, **params: Any) -> Clips:
         """One clip by id.
@@ -656,14 +665,14 @@ class Twitch(Client):
             ``clips.twitch.tv/<id>``.
         :raises NotFoundError: When iterated, if there is no such clip.
         """
-        return Clips(self, self._one("clips", "clip", {"id": id, **params}))
+        return Clips(self, self._one("clips", "clip", {"id": filled(id), **params}))
 
     def clips(self, ids: Many, /, **params: Any) -> Clips:
         """Several clips by id. Unknown ones are left out.
 
         :param ids: Clip ids.
         """
-        return Clips(self, self._lookup("clips", "id", listify(ids), params))
+        return Clips(self, self._lookup("clips", "id", filled_list(ids), params))
 
     def team(self, name: str | None = None, *, id: str | None = None, **params: Any) -> Teams:
         """One team, by name or by id, with its members listed under ``users``.
@@ -675,7 +684,7 @@ class Twitch(Client):
         """
         if (name is None) == (id is None):
             raise ConfigurationError("give a name or an id")
-        selector = {"name": name} if name is not None else {"id": id}
+        selector = {"name": filled(name)} if name is not None else {"id": filled(id)}
         return Teams(self, self._one("teams", "team", {**selector, **params}))
 
     def search_channels(

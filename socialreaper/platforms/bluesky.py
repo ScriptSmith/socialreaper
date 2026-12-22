@@ -61,7 +61,18 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..transport import TransportError
-from ..util import When, chunks, compact, listify, rfc3339, unique
+from ..util import (
+    When,
+    chunks,
+    compact,
+    filled,
+    filled_list,
+    handle,
+    listify,
+    refuse_empty,
+    rfc3339,
+    unique,
+)
 
 __all__ = ["Bluesky"]
 
@@ -295,20 +306,20 @@ class _Located(Node[Item]):
 
 def _actor(value: str) -> str:
     """A handle or DID, from either, ``@handle``, a bsky.app profile URL or an ``at://`` URI."""
-    text = value.strip()
+    text = handle(value)
     if text.startswith("at://"):
-        return text[5:].split("/", 1)[0]
+        return filled(text[5:].split("/", 1)[0])
     if "://" in text:
         parts = urlsplit(text).path.strip("/").split("/")
         if len(parts) < 2 or parts[0] != "profile":
             raise ConfigurationError(f"{value!r} is not a Bluesky profile URL")
         return unquote(parts[1])
-    return text.removeprefix("@")
+    return text
 
 
 def _record(value: str, collection: str) -> tuple[str, str]:
     """The account and record key of a record given as a bsky.app URL or an ``at://`` URI."""
-    text = value.strip()
+    text = filled(value).strip()
     parts: list[str] = []
     if text.startswith("at://"):
         parts = text[5:].split("/")
@@ -920,17 +931,18 @@ class Bluesky(Client):
         :param tag: Only posts with this hashtag, or with all of these,
             written without the ``#``.
         """
+        refuse_empty(language=language, domain=domain, url=url)
         filters: dict[str, Any] = {
             "q": query,
             "sort": sort,
             "since": rfc3339(since),
             "until": rfc3339(until),
-            "author": _actor(author) if author else None,
-            "mentions": _actor(mentions) if mentions else None,
+            "author": None if author is None else _actor(author),
+            "mentions": None if mentions is None else _actor(mentions),
             "lang": language,
             "domain": domain,
             "url": url,
-            "tag": listify(tag) or None,
+            "tag": filled_list(tag) or None,
             **params,
         }
         return Posts(self, self._list("app.bsky.feed.searchPosts", "posts", limit, filters))

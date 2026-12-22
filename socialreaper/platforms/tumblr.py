@@ -42,7 +42,18 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import UNIX_TIME, Order, When, compact, epoch, listify, segment
+from ..util import (
+    UNIX_TIME,
+    Order,
+    When,
+    compact,
+    epoch,
+    filled,
+    filled_list,
+    handle,
+    listify,
+    segment,
+)
 
 __all__ = ["Tumblr"]
 
@@ -334,7 +345,7 @@ def _path(value: Any) -> str:
 
 def _blog_name(blog: str) -> str:
     """A blog identifier from a name, a hostname, a ``t:`` UUID or the blog's URL."""
-    text = blog.strip()
+    text = handle(blog)
     if "://" in text:
         parts = urlsplit(text)
         host = parts.netloc.lower()
@@ -354,7 +365,7 @@ def _blog_name(blog: str) -> str:
 
 def _indexed(name: str, values: Any) -> dict[str, Any]:
     """Tumblr reads a list as ``name[0]=a&name[1]=b``, not as a repeated parameter."""
-    items = listify(values)
+    items = filled_list(values)
     if len(items) == 1:
         return {name: items[0]}
     return {f"{name}[{number}]": item for number, item in enumerate(items)}
@@ -622,7 +633,11 @@ class Tumblr(Client):
         :raises NotFoundError: When iterated, if there is no such post.
         """
         identifier = _blog_name(blog)
-        options = {"id": id, **_post_options(npf, notes_info, reblog_info, filter), **params}
+        options = {
+            "id": filled(id),
+            **_post_options(npf, notes_info, reblog_info, filter),
+            **params,
+        }
         request = Request("GET", f"blog/{_path(identifier)}/posts", options)
         known = Fixed([{"blog_name": identifier, "id_string": str(id)}])
         return Posts(self, Skippable(Paged(request, self._post_page)), known=known)
@@ -654,7 +669,7 @@ class Tumblr(Client):
             (as the author typed it) instead of HTML.
         """
         options = {
-            "tag": tag,
+            "tag": filled(tag),
             "before": epoch(until),
             "limit": self._page_size(limit, PAGE),
             **_post_options(npf, filter=filter),

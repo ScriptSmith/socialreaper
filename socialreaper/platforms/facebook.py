@@ -64,7 +64,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import When, listify, segment, segments, takes_dates
+from ..util import When, filled, listify, segment, segments, takes_dates
 from ._graph import SECRETS, graph_time, without_tokens
 
 __all__ = ["Facebook"]
@@ -842,7 +842,7 @@ class Facebook(Client):
 
     def _one(self, id: str, cls: type[Q], fields: Fields, params: dict[str, Any]) -> Q:
         """A query for one object. Its edges go straight to their own requests."""
-        id = str(id).strip("/")
+        id = str(filled(id)).strip("/")
         if "://" in id:
             raise ConfigurationError("give an id or a username, not a URL")
         request = Request("GET", segment(id), {"fields": _fields(fields), **params})

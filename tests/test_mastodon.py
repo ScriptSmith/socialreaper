@@ -400,6 +400,8 @@ def test_account_arguments():
     with pytest.raises(ConfigurationError, match="not the address of a profile"):
         client.account("https://example.social/about")
     with pytest.raises(ConfigurationError, match="not an account name"):
+        client.account("@@")
+    with pytest.raises(ConfigurationError, match="a name is empty"):
         client.account("@")
 
 

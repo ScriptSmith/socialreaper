@@ -32,9 +32,12 @@ __all__ = [
     "compact",
     "epoch",
     "filled",
+    "filled_list",
     "get",
+    "handle",
     "link_header",
     "listify",
+    "refuse_empty",
     "rfc3339",
     "segment",
     "segments",
@@ -163,6 +166,32 @@ def filled(value: T, what: str = "an id or a name") -> T:
     return value
 
 
+def filled_list(value: Any) -> list[Any]:
+    """What :func:`listify` gives, if there is something in each of the values.
+
+    :raises ConfigurationError: As :func:`filled` does, for any of them.
+    """
+    return [filled(one) for one in listify(value)]
+
+
+def refuse_empty(**arguments: Any) -> None:
+    """Refuse empty text in arguments that can be left out. ``None`` is one that was.
+
+    :raises ConfigurationError: As :func:`filled` does, naming the argument.
+    """
+    for name, value in arguments.items():
+        if value is not None:
+            filled(value, name)
+
+
+def handle(value: Any) -> str:
+    """The name of an account from ``name`` or ``@name``.
+
+    :raises ConfigurationError: As :func:`filled` does, also for ``@`` alone.
+    """
+    return filled(str(filled(value)).strip().removeprefix("@"))
+
+
 def segment(value: Any, safe: str = "") -> str:
     """An id or a name as one segment of a URL path, so that what is typed cannot change the path.
 
@@ -183,7 +212,7 @@ def segments(value: Any) -> str:
 
     :raises ConfigurationError: As :func:`segment` does, for any of them.
     """
-    return "/".join(segment(part) for part in str(value).strip("/").split("/"))
+    return "/".join(segment(part) for part in str(filled(value)).strip("/").split("/"))
 
 
 def listify(value: Any) -> list[Any]:

@@ -54,7 +54,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import link_header, listify, segment
+from ..util import filled, filled_list, handle, link_header, refuse_empty, segment
 
 __all__ = ["Mastodon"]
 
@@ -113,7 +113,7 @@ class Accounts(_Query):
                 only_media=only_media,
                 pinned=pinned,
             ),
-            "tagged": tagged.lstrip("#") if tagged else None,
+            "tagged": None if tagged is None else _tag(tagged),
             **params,
         }
         return self._each(
@@ -323,12 +323,17 @@ def _timeline_options(local: bool, remote: bool, only_media: bool) -> dict[str, 
     return _flags(local=local, remote=remote, only_media=only_media)
 
 
+def _tag(tag: Any) -> str:
+    """The name of a hashtag, with or without its ``#``."""
+    return filled(str(filled(tag)).strip().lstrip("#"))
+
+
 def _tag_options(
     local: bool, remote: bool, only_media: bool, any: Many, all: Many, none: Many
 ) -> dict[str, Any]:
     options = _timeline_options(local, remote, only_media)
     for name, tags in (("any[]", any), ("all[]", all), ("none[]", none)):
-        names = [str(tag).lstrip("#") for tag in listify(tags)]
+        names = [_tag(tag) for tag in filled_list(tags)]
         if names:
             options[name] = names
     return options
@@ -490,8 +495,8 @@ class Mastodon(Client):
         return Skippable(Paged(Request("GET", path, params), self._page))
 
     def _tagged(self, tag: Any, limit: int | None, options: dict[str, Any]) -> Node[Item]:
-        name = str(tag).lstrip("#")
-        return self._list(f"api/v1/timelines/tag/{segment(name)}", limit, STATUSES, options)
+        path = f"api/v1/timelines/tag/{segment(_tag(tag))}"
+        return self._list(path, limit, STATUSES, options)
 
     def _thread(
         self,
@@ -557,7 +562,7 @@ class Mastodon(Client):
 
     def _acct(self, account: str) -> str:
         """The ``acct`` to look up for a name, an address or a profile URL."""
-        text = account.strip()
+        text = handle(account)
         if text.startswith(("http://", "https://")):
             parts = urlsplit(text)
             segments = [segment for segment in parts.path.split("/") if segment]
@@ -620,7 +625,7 @@ class Mastodon(Client):
         :raises NotFoundError: When iterated, if there is no such status or
             it is not public.
         """
-        text = str(status).strip()
+        text = str(filled(status)).strip()
         status_id: str | None = text
         if text.startswith(("http://", "https://")):
             parts = urlsplit(text)
@@ -724,6 +729,7 @@ class Mastodon(Client):
         :param limit: Most statuses to return.
         :param account_id: Only statuses by the account with this id.
         """
+        refuse_empty(account_id=account_id)
         options = {"account_id": account_id, **params}
         return Statuses(self, self._search("statuses", query, limit, options))
 

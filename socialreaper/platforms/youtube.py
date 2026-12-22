@@ -63,7 +63,17 @@ from ..query import (
     State,
     _ungiven,
 )
-from ..util import ISO_TIME, When, compact, listify, rfc3339, unique
+from ..util import (
+    ISO_TIME,
+    When,
+    compact,
+    filled,
+    handle,
+    listify,
+    refuse_empty,
+    rfc3339,
+    unique,
+)
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
@@ -544,7 +554,7 @@ def _url(text: str) -> tuple[str, list[str], dict[str, list[str]]]:
 
 def _channel_selector(channel: str) -> dict[str, str]:
     """The ``channels.list`` filter for a channel given as an id, a handle or a URL."""
-    text = channel.strip()
+    text = filled(channel).strip()
     if "/" in text:
         _, segments, _ = _url(text)
         if len(segments) >= 2 and segments[0] == "channel":
@@ -560,12 +570,12 @@ def _channel_selector(channel: str) -> dict[str, str]:
         )
     if _CHANNEL_ID.fullmatch(text):
         return {"id": text}
-    return {"forHandle": text if text.startswith("@") else f"@{text}"}
+    return {"forHandle": f"@{handle(text)}"}
 
 
 def _video_id(video: str) -> str:
     """A video id, from the id itself or from a watch, short, live, embed or youtu.be URL."""
-    text = video.strip()
+    text = filled(video).strip()
     if "/" not in text:
         return text
     host, segments, query = _url(text)
@@ -580,7 +590,7 @@ def _video_id(video: str) -> str:
 
 def _playlist_id(playlist: str) -> str:
     """A playlist id, from the id itself or from a URL with ``list=``."""
-    text = playlist.strip()
+    text = filled(playlist).strip()
     if "/" not in text:
         return text
     _, _, query = _url(text)
@@ -729,7 +739,7 @@ class YouTube(Client):
         if (channel is None) == (username is None):
             raise ConfigurationError("give a channel or a username")
         if username is not None:
-            selector = {"forUsername": username}
+            selector = {"forUsername": filled(username)}
         else:
             selector = _channel_selector(channel or "")
         part = _parts(parts, CHANNEL_PARTS)
@@ -784,6 +794,7 @@ class YouTube(Client):
             endpoint lists them.
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
+        refuse_empty(region_code=region_code, category_id=category_id)
         options = compact(
             {
                 "part": _parts(parts, VIDEO_PARTS),
@@ -823,7 +834,7 @@ class YouTube(Client):
             each comment's ``textDisplay``.
         :raises NotFoundError: When iterated, if there is no such thread.
         """
-        options = compact({"part": THREAD_PARTS, "id": thread, "textFormat": text_format})
+        options = compact({"part": THREAD_PARTS, "id": filled(thread), "textFormat": text_format})
         node = self._one("commentThreads", "comment thread", {**options, **params})
         query = CommentThreads(self, node, known=Fixed([{"id": thread}]))
         query._text_format = params.get("textFormat", text_format)
@@ -887,6 +898,13 @@ class YouTube(Client):
         :param location_radius: How near, such as ``"10km"`` or ``"5mi"``.
         :param topic_id: Only results about this topic, by its Freebase id.
         """
+        refuse_empty(
+            channel_id=channel_id,
+            region_code=region_code,
+            relevance_language=relevance_language,
+            video_category_id=video_category_id,
+            topic_id=topic_id,
+        )
         options = _search_options(
             q=query,
             type=type,

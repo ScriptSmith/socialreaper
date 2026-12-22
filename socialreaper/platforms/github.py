@@ -48,7 +48,18 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, When, compact, link_header, listify, rfc3339, segment, segments
+from ..util import (
+    Order,
+    When,
+    compact,
+    filled,
+    filled_list,
+    link_header,
+    refuse_empty,
+    rfc3339,
+    segment,
+    segments,
+)
 
 __all__ = ["GitHub"]
 
@@ -318,10 +329,11 @@ class Repos(_Query):
             issues. It cannot leave them out, so even without this they are
             fetched, and then dropped.
         """
+        refuse_empty(creator=creator)
         options = compact(
             {
                 "state": state,
-                "labels": ",".join(listify(labels)) or None,
+                "labels": ",".join(filled_list(labels)) or None,
                 "creator": creator,
                 "since": rfc3339(since),
                 "sort": sort,
@@ -366,6 +378,7 @@ class Repos(_Query):
         :param order: ``asc`` or ``desc``. GitHub's default is ``desc``
             when sorting by ``created`` and ``asc`` otherwise.
         """
+        refuse_empty(head=head, base=base)
         options = compact(
             {"state": state, "head": head, "base": base, "sort": sort, "direction": order}
         )
@@ -415,6 +428,7 @@ class Repos(_Query):
         :param since: Only commits at or after this time.
         :param until: Only commits at or before this time.
         """
+        refuse_empty(sha=sha, path=path, author=author)
         options = compact(
             {
                 "sha": sha,
@@ -883,7 +897,7 @@ class GitHub(Client):
             ``python/cpython``.
         :raises NotFoundError: When iterated, if the repository is missing or private.
         """
-        owner, _, name = full_name.strip("/").partition("/")
+        owner, _, name = filled(full_name).strip("/").partition("/")
         if not owner or not name or "/" in name:
             raise ConfigurationError(f"{full_name!r} is not a repository name like 'owner/name'")
         full_name = f"{owner}/{name}"

@@ -402,6 +402,9 @@ is final. The old names are gone without aliases.
   `x.user(id="..").posts()` used to ask another endpoint. The same goes for the
   path parameters of `call()`, so read the root folder of a repository with
   `github.paginate("repos/cli/cli/contents")`.
+- So does an empty id or name in a parameter, alone or among several, as in
+  `twitch.users(["twitchdev", ""])`. `hackernews.search(author="")` used to
+  search the posts of everybody.
 - An empty `since` or `until` raises `ConfigurationError` on every platform.
   `--since "$START"` with an unset variable used to send an empty date, which
   some APIs refuse and others take for no filter at all.

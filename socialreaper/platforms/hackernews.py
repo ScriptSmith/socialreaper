@@ -41,7 +41,7 @@ from ..query import (
     Skippable,
     _fits,
 )
-from ..util import When, epoch, listify, segment, unique
+from ..util import When, epoch, filled_list, listify, refuse_empty, segment, unique
 
 if TYPE_CHECKING:
     from ..query import Flow, State
@@ -596,8 +596,9 @@ class HackerNews(Client):
         """
         if sort not in ("relevance", "date"):
             raise ConfigurationError('sort must be "relevance" or "date"')
-        labels = [tags] if isinstance(tags, str) else list(tags or ())
-        if author:
+        refuse_empty(author=author, story=story)
+        labels = filled_list(tags)
+        if author is not None:
             labels.append(f"author_{author}")
         if story is not None:
             labels.append(f"story_{story}")
