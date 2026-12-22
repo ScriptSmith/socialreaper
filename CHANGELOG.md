@@ -235,6 +235,11 @@ is final. The old names are gone without aliases.
 - JSON on a terminal shows every control character in the text of an item as an
   escape. Those from U+007F to U+009F went through as they were, and some
   terminals act on them.
+- Error messages, warnings, the log of `-v` and the line about paths of
+  `--select` show control characters as escapes on a terminal too. The text of
+  an API could change the colours there or write over what was on the screen.
+- `-o /dev/tty` writes as to a terminal: JSON is indented and coloured, and
+  control characters are escapes, also in a CSV.
 - Errors no longer repeat a credential from the line, such as the value in
   `--token=...` before the platform.
 - A run that fails after some items names `--skip-errors`, if that would have

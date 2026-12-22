@@ -29,6 +29,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import sys
 import tempfile
 import textwrap
@@ -1561,8 +1562,9 @@ class _CsvText:
     characters, also those inside a cell, so that is turned off.
     """
 
-    def __init__(self, stream: IO[str]) -> None:
+    def __init__(self, stream: IO[str], *, close: bool = False) -> None:
         self._stream = stream
+        self._close = close
         self._encoding = getattr(stream, "encoding", None) or "utf-8"
         self._terminal = _is_terminal(stream)
         if isinstance(stream, io.TextIOWrapper) and not self._terminal:
@@ -1570,12 +1572,41 @@ class _CsvText:
 
     def write(self, text: str) -> None:
         if self._terminal:
-            text = _CONTROL.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
+            text = _escaped(text)
         held = text.encode(self._encoding, errors="backslashreplace")
         self._stream.write(held.decode(self._encoding))
 
     def close(self) -> None:
-        self._stream.flush()
+        if self._close:
+            self._stream.close()
+        else:
+            self._stream.flush()
+
+
+class _CsvFile(CsvWriter):
+    """Writes items to a CSV file, which can be a terminal, such as ``/dev/tty``."""
+
+    def _open_special(self) -> IO[str] | None:
+        file = super()._open_special()
+        if file is None or not _is_terminal(file):
+            return file
+        return cast("IO[str]", _CsvText(file, close=True))
+
+
+def _escaped(text: str) -> str:
+    """``text`` as a terminal can show it, with its control characters as escapes."""
+    return _CONTROL.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
+
+
+def _names_a_terminal(path: str) -> bool:
+    """Whether what is at ``path`` is a terminal, as ``/dev/tty`` is."""
+    try:
+        if not stat.S_ISCHR(os.stat(path).st_mode):
+            return False
+        with open(path, "w", encoding="utf-8") as file:
+            return file.isatty()
+    except OSError:
+        return False
 
 
 def _is_terminal(stream: IO[str] | LateFile) -> bool:
@@ -1621,13 +1652,14 @@ def _writer(
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
         try:
-            return CsvWriter(output, append=append, fields=fields)
+            return _CsvFile(output, append=append, fields=fields)
         except ConfigurationError as exc:
             advice = "give the encoding that it is in as encoding="
             raise UsageError(str(exc).replace(advice, "give -o another file")) from exc
     if fmt == "json" and append:
         raise UsageError("a JSON array cannot be added to; use jsonl or csv")
-    if fmt == "jsonl" and settings.pretty != "always" and settings.color != "always":
+    styled = "always" in (settings.pretty, settings.color) or _names_a_terminal(output)
+    if fmt == "jsonl" and not styled:
         return JsonlWriter(output, append=append)
     stream = LateFile(Path(output), append=append, encoding="utf-8")
     indent, color = _style(settings, stream)
@@ -2516,10 +2548,12 @@ class _ProgressLine:
             ]
         # When the line is too long for the terminal, the activity gives way.
         columns.append(Activity(table_column=Column(overflow="ellipsis")))
+        if isinstance(stderr, _Messages):
+            stderr = stderr.styled()
         self._console = Console(file=stderr)
         self._progress = Progress(*columns, console=self._console, refresh_per_second=8)
         self._task = self._progress.add_task(
-            label, total=total, completed=before, state="", before=before
+            _escaped(label), total=total, completed=before, state="", before=before
         )
         self._handler = log_handler
         self._log_stream: Any = None
@@ -2546,6 +2580,8 @@ class _ConsoleLines:
 
     def write(self, text: str) -> None:
         text = text.rstrip("\n")
+        if _is_terminal(self._console.file):
+            text = _escaped(text)
         if text:
             self._console.print(text, markup=False, highlight=False, soft_wrap=True)
 
@@ -2573,14 +2609,22 @@ class _Messages:
 
     Writing fails once the terminal is closed, or after what read a pipe has
     gone. That must not keep the output and the checkpoint from being saved.
+
+    Messages repeat what an API sent, so on a terminal their control characters
+    are escapes, as in :class:`_CsvText`.
     """
 
-    def __init__(self, stream: IO[str]) -> None:
+    def __init__(self, stream: IO[str], *, escape: bool = True) -> None:
         self._stream = stream
+        self._escape = escape and _is_terminal(stream)
+
+    def styled(self) -> IO[str]:
+        """The same stream for a writer that has control characters of its own."""
+        return cast("IO[str]", _Messages(self._stream, escape=False))
 
     def write(self, text: str) -> int:
         with contextlib.suppress(OSError):
-            self._stream.write(text)
+            self._stream.write(_escaped(text) if self._escape else text)
         return len(text)
 
     def flush(self) -> None:
@@ -2843,10 +2887,13 @@ def _main(
         settings = words.settings
         if settings.output in STANDARD_OUTPUT:
             settings.output = None
-        if settings.verbose:
+        if settings.verbose or not log.hasHandlers():
+            # Without one, Python writes warnings to standard error itself, past err.
             handler = logging.StreamHandler(err)
+            handler.setLevel(logging.NOTSET if settings.verbose else logging.WARNING)
             handler.setFormatter(logging.Formatter("%(message)s"))
             log.addHandler(handler)
+        if settings.verbose:
             log.setLevel(logging.DEBUG if settings.verbose > 1 else logging.INFO)
         elif settings.quiet:
             log.addFilter(_is_no_retry)

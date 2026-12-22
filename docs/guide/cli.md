@@ -93,8 +93,10 @@ socialreaper twitch top-games --limit 100 -f csv | gzip > games.csv.gz
 
 On a terminal, control characters in the text of an item are shown as escapes,
 so that they cannot do anything there: `\x9b` in a CSV, and `\u009b` in JSON,
-which any JSON reader turns back into the character. Files and pipes get the
-text as it came, also with `--color always` or `--pretty always`.
+which any JSON reader turns back into the character. An error message, which can
+repeat what the API answered, has them as in a CSV. Files and pipes get the
+text as it came, also with `--color always` or `--pretty always`. A terminal
+that `-o` names, such as `/dev/tty`, is treated as one.
 
 When the items go to a file or a pipe, or are CSV, a progress line on the
 terminal shows how many have come and how fast, the requests sent, how many

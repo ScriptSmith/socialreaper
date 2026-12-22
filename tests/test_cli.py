@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import select
 import shlex
 import signal
 import subprocess
@@ -3307,6 +3308,93 @@ def test_csv_on_a_terminal_holds_no_control_characters(monkeypatch):
     monkeypatch.setattr(CliToy, "on_create", unkind)
     out = run_on_terminal("toy", "posts", "--total=1", "-f", "csv")
     assert out == 'id,title\np0,"\\x1b[2Jgone\\x0d\\x9b\ttab"\n'
+
+
+UNKIND_TEXT = "\x1b[2Jgone\r\x9bbye"
+KIND_TEXT = r"\x1b[2Jgone\x0d\x9bbye"
+
+
+@pytest.fixture
+def unkind_answers(monkeypatch):
+    """Answers with control characters in them, which come before those of the made-up API."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    answers: dict[str, int] = {}
+
+    def on_create(client: CliToy) -> None:
+        server = client.server
+        server.posts[-1] = {"id": "p4", UNKIND_TEXT: 1}
+
+        def handle(request: Request):
+            status = answers.pop(request.url.removeprefix(f"{client.base_url}/"), None)
+            return json_response({"error": UNKIND_TEXT}, status) if status else server(request)
+
+        client._transport._handler = handle
+
+    monkeypatch.setattr(CliToy, "on_create", on_create)
+    return answers
+
+
+@pytest.mark.parametrize(
+    ("words", "answers", "said"),
+    [
+        ("posts", {"posts": 400}, "error: toy: {} (HTTP 400, code {})"),
+        ("fetch posts", {"posts": 400}, "error: toy: {} (HTTP 400, code {})"),
+        ("posts", {"posts": 500}, "toy: {}; retrying in 1.0s\n"),
+        ("posts -v", {"posts": 500}, "toy: {}; retrying in 1.0s\n"),
+        ("posts comments --skip-errors", {"posts/p1/comments": 404}, "skipping after error: toy: {}"),
+        ("posts --select nope", {}, "The last one had: id, {}\n"),
+    ],
+)  # fmt: skip
+def test_messages_on_a_terminal_hold_no_control_characters(
+    monkeypatch, unkind_answers, words, answers, said
+):
+    # As outside the tests, where nothing handles the log.
+    monkeypatch.setattr(logging.getLogger("socialreaper"), "propagate", False)
+    monkeypatch.setattr(logging.getLogger("socialreaper"), "handlers", [])
+
+    def shown(err: io.StringIO, *more: str) -> str:
+        unkind_answers.update(answers)
+        argv = ["toy", *words.split(), *more]
+        main(argv, platforms={"toy": CliToy}, stdout=io.StringIO(), stderr=err)
+        assert unkind_answers == {}
+        return err.getvalue()
+
+    assert said.format(*[KIND_TEXT] * 2) in shown(Terminal(), "--progress", "never")
+    # The progress line keeps its colours, and lines above it hold none of the text's.
+    text = shown(Terminal(), "--progress", "always")
+    assert said.format(*[KIND_TEXT] * 2) in plain(text)
+    assert UNKIND_TEXT[:4] not in text
+    assert "\x9b" not in text
+    assert ("\x1b[" in text) == (words != "fetch posts")
+    # A file or a pipe gets the text as it came.
+    assert said.format(*[UNKIND_TEXT] * 2) in shown(io.StringIO())
+
+
+@pytest.mark.skipif(not hasattr(os, "openpty"), reason="needs a terminal")
+@pytest.mark.usefixtures("unkind_answers")
+@pytest.mark.parametrize(
+    ("options", "text"),
+    [
+        ("", r'"\u001b[2Jgone\r\u009bbye": 1'),
+        ("-f json", r'"\u001b[2Jgone\r\u009bbye": 1'),
+        ("--pretty never", r'"\u001b[2Jgone\r\u009bbye": 1'),
+        ("-f csv", rf'id,title,"{KIND_TEXT}"'),
+    ],
+)
+def test_a_terminal_that_the_output_option_names_is_one_too(options, text):
+    ours, theirs = os.openpty()
+    try:
+        path = os.ttyname(theirs)
+        argv = ["toy", "posts", "-o", path, *options.split()]
+        assert run(*argv) == (0, "", f"wrote 5 items to {path}\n")
+        shown = b""
+        while select.select([ours], [], [], 0.2)[0]:
+            shown += os.read(ours, 65536)
+    finally:
+        os.close(ours)
+        os.close(theirs)
+    assert text in plain(shown.decode())
+    assert "\x9b" not in shown.decode()
 
 
 def test_progress_shows_for_csv_on_a_terminal_since_it_comes_at_the_end(monkeypatch):
