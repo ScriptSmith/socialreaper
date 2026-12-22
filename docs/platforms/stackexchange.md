@@ -114,9 +114,16 @@ Every starting point except `sites()` takes `site=` to ask a site other than
 the client's, and edges ask the site their parents came from. Times
 (`since`, `until`, and `min` and `max` when `sort` is `activity`,
 `creation` or `modified`) are a `datetime`, a `date`, an ISO 8601 string or
-seconds since 1970. `since` and `until` are both inclusive. On a user's `tags()`
-they go by when a question or an answer was posted, later edits do not count,
-and `until` itself is left out.
+seconds since 1970. On a user's `tags()`, `since` and `until` go by when a question
+or an answer was posted, and later edits do not count.
+
+`since` is included and `until` is left out. Stack Exchange's
+[documentation](https://api.stackoverflowteams.com/docs/min-max) says that both are
+included, but on 22 December 2026 a question posted in the very second of `until`
+was left out of the three lists that were tried: `questions()`, and a user's
+`questions()` and `tags()`. Those `tags()` also showed that `since` is included. The
+other lists were not tried. To include what was posted in the second of `until`,
+give a time one second later.
 
 `question(id)`, `answer(id)` and `user(id)`, and the lookups by `ids`, skip
 their own request when only their edges are used. A lookup by `ids` with
@@ -206,7 +213,8 @@ with `"unsafe": "true"` returns it raw.
 
 On 17 December 2026 the module was run against the live API. That covers
 questions by tag, search and id, answers and comments, users and what follows
-from them, tags, sites, `similar()`, and resuming.
+from them, tags, sites, `similar()`, and resuming. On 22 December 2026 the ends of
+a date range were tried on three lists, as [Methods](#methods) says.
 
 ## Reference
 

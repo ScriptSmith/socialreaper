@@ -79,8 +79,9 @@ is final. The old names are gone without aliases.
   `end_time` on X, `started_at` and `ended_at` on Twitch, `published_after` and
   `published_before` on YouTube, and `after` and `before` on Tumblr. Which of
   them are inclusive has not changed, and the documentation now says so for
-  each platform. A date argument under a name that the method does not have
-  gives a warning.
+  each platform. On Stack Exchange `until` leaves out the second that it names,
+  though Stack Exchange's own documentation says that it is included. A date
+  argument under a name that the method does not have gives a warning.
 - Date arguments take the same values on every platform: a `datetime`, a `date`,
   a string with either, or seconds since 1970 as a number or a string. Eight
   digits in a string, such as `"20260101"`, are a date, where some platforms read

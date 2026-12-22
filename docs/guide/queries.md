@@ -130,9 +130,9 @@ milliseconds raise `ConfigurationError` everywhere.
 
 The APIs differ on whether something from exactly that time is included, and
 socialreaper does not shift the times to make them agree. Most include
-`since` and leave out `until`. GitHub and Stack Exchange include both, and
-Tumblr leaves out both. Each argument's description says which it is, except
-on `insights()` of Facebook and Threads, where it is not known.
+`since` and leave out `until`. GitHub includes both, and Tumblr leaves out both.
+Each argument's description says which it is, except on `insights()` of Facebook
+and Threads, where it is not known.
 
 ## Sorting
 

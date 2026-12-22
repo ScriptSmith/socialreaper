@@ -171,7 +171,7 @@ class Questions(_Query):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only answers posted at or after this time.
-        :param until: Only answers posted at or before this time.
+        :param until: Only answers posted before this time.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "questions/{ids}/answers", Answers, limit, options)
@@ -195,7 +195,7 @@ class Questions(_Query):
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only comments posted at or after this time.
-        :param until: Only comments posted at or before this time.
+        :param until: Only comments posted before this time.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "questions/{ids}/comments", Comments, limit, options)
@@ -212,7 +212,7 @@ class Questions(_Query):
 
         :param limit: Most revisions per question.
         :param since: Only revisions made at or after this time.
-        :param until: Only revisions made at or before this time.
+        :param until: Only revisions made before this time.
         """
         return _revisions(self, limit, since, until, params)
 
@@ -256,7 +256,7 @@ class Answers(_Query):
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only comments posted at or after this time.
-        :param until: Only comments posted at or before this time.
+        :param until: Only comments posted before this time.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "answers/{ids}/comments", Comments, limit, options)
@@ -273,7 +273,7 @@ class Answers(_Query):
 
         :param limit: Most revisions per answer.
         :param since: Only revisions made at or after this time.
-        :param until: Only revisions made at or before this time.
+        :param until: Only revisions made before this time.
         """
         return _revisions(self, limit, since, until, params)
 
@@ -315,7 +315,7 @@ class Users(_Query):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/questions", Questions, limit, options)
@@ -339,7 +339,7 @@ class Users(_Query):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only answers posted at or after this time.
-        :param until: Only answers posted at or before this time.
+        :param until: Only answers posted before this time.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/answers", Answers, limit, options)
@@ -363,7 +363,7 @@ class Users(_Query):
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only comments posted at or after this time.
-        :param until: Only comments posted at or before this time.
+        :param until: Only comments posted before this time.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/comments", Comments, limit, options)
@@ -388,8 +388,8 @@ class Users(_Query):
         :param order: ``desc`` or ``asc``.
         :param since: Only badges earned at or after this time, when sorting by
             ``awarded``.
-        :param until: Only badges earned at or before this time, when sorting
-            by ``awarded``.
+        :param until: Only badges earned before this time, when sorting by
+            ``awarded``.
         """
         options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/badges", Query, limit, options)
@@ -808,7 +808,7 @@ class StackExchange(Client):
         :param sort: ``activity``, ``creation``, ``votes``, ``hot``, ``week`` or ``month``.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names: a score for
             ``votes``, a time for ``activity`` and ``creation``.
         :param max: Greatest value of that field.
@@ -863,7 +863,7 @@ class StackExchange(Client):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names: a score for
             ``votes``, a time for ``activity`` and ``creation``.
         :param max: Greatest value of that field.
@@ -894,7 +894,7 @@ class StackExchange(Client):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names: a score for
             ``votes``, a time for ``activity`` and ``creation``.
         :param max: Greatest value of that field.
@@ -925,7 +925,7 @@ class StackExchange(Client):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names: a score for
             ``votes``, a time for ``activity`` and ``creation``.
         :param max: Greatest value of that field.
@@ -957,7 +957,7 @@ class StackExchange(Client):
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only answers posted at or after this time.
-        :param until: Only answers posted at or before this time.
+        :param until: Only answers posted before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most answers to return.
@@ -1007,7 +1007,7 @@ class StackExchange(Client):
         :param sort: ``reputation``, ``creation``, ``name`` or ``modified``.
         :param order: ``desc`` or ``asc``.
         :param since: Only users who joined at or after this time.
-        :param until: Only users who joined at or before this time.
+        :param until: Only users who joined before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most users to return.
@@ -1058,7 +1058,7 @@ class StackExchange(Client):
         :param sort: ``popular``, ``activity`` or ``name``.
         :param order: ``desc`` or ``asc``.
         :param since: Only tags created at or after this time.
-        :param until: Only tags created at or before this time.
+        :param until: Only tags created before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most tags to return.
@@ -1114,7 +1114,7 @@ class StackExchange(Client):
             ``activity`` when there is not.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names. Not with ``relevance``.
         :param max: Greatest value of that field. Not with ``relevance``.
         :param limit: Most questions to return.
@@ -1163,7 +1163,7 @@ class StackExchange(Client):
         :param sort: ``relevance``, ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only questions asked at or after this time.
-        :param until: Only questions asked at or before this time.
+        :param until: Only questions asked before this time.
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
