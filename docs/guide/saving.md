@@ -104,7 +104,7 @@ loop or a loop that also does other work needs:
 ```python
 from socialreaper.tools import CsvWriter, JsonlWriter
 
-with JsonlWriter("items.jsonl", append=True) as out:
+with JsonlWriter("items.jsonl") as out:
     async for item in query:
         out.write(item)
 ```
@@ -129,12 +129,15 @@ saved once the CSV is written:
 ```python
 query = query.resumable("items.progress")
 iterator = aiter(query)
-with CsvWriter("items.csv", append=True, progress=iterator) as out:
+with CsvWriter("items.csv", append=query.continuing, progress=iterator) as out:
     async for item in iterator:
         out.write(item)
 ```
 
-`write_csv` does this by itself, and `JsonlWriter` needs nothing of the kind.
+{attr}`~socialreaper.Query.continuing` is false on the first run, which
+replaces a file already there, and true once an earlier run has given items
+for the next to add to. `JsonlWriter` needs `append=query.continuing` as well,
+but no `progress`. `write_csv` and `write_jsonl` do all this by themselves.
 
 ## Flattening yourself
 

@@ -233,12 +233,14 @@ class CsvWriter:
     the CSV does not have them. Pass the query's iterator as ``progress``
     and its progress is saved only once the CSV is written::
 
-        iterator = iter(query.resumable("posts.progress"))
-        with CsvWriter("posts.csv", append=True, progress=iterator) as out:
+        query = query.resumable("posts.progress")
+        iterator = iter(query)
+        with CsvWriter("posts.csv", append=query.continuing, progress=iterator) as out:
             for post in iterator:
                 out.write(post)
 
-    :func:`write_csv` does this by itself.
+    The first run then replaces a file already at ``path``, and later runs add
+    to it. :func:`write_csv` does all this by itself.
 
     :param path: The file to write.
     :param fields: The columns, in order, each a key of the item or a path

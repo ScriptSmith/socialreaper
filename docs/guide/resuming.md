@@ -62,13 +62,16 @@ once the CSV is written:
 ```python
 from socialreaper.tools import CsvWriter
 
-iterator = iter(query.resumable("comments.progress"))
-with CsvWriter("comments.csv", append=True, progress=iterator) as out:
+query = query.resumable("comments.progress")
+iterator = iter(query)
+with CsvWriter("comments.csv", append=query.continuing, progress=iterator) as out:
     for comment in iterator:
         out.write(comment)
 ```
 
-`write_csv` does this by itself.
+With `append=query.continuing`, a first run replaces a file left by some
+earlier collection, and later runs add to it. `write_csv` does all this by
+itself.
 
 The writers can only tell that a query is continuing when they are given the
 query itself. Wrapped in a generator expression, or in a progress bar such as

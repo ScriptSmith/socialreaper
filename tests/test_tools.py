@@ -553,10 +553,13 @@ def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
     server.broken.add("p1")
     progress = tmp_path / "progress.json"
     path = tmp_path / "items.csv"
+    # From another collection, so the first run replaces it.
+    path.write_text("id\nold\n")
 
     def copy() -> None:
-        iterator = iter(client.posts().comments().resumable(progress))
-        with CsvWriter(path, append=True, progress=iterator) as out:
+        query = client.posts().comments().resumable(progress)
+        iterator = iter(query)
+        with CsvWriter(path, append=query.continuing, progress=iterator) as out:
             for item in iterator:
                 out.write(item)
 
