@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import unquote_plus
 
-from ..util import When, _number, epoch
+from ..util import When, _number, epoch, filled
 
 __all__ = ["SECRETS", "graph_time", "without_tokens"]
 
@@ -18,9 +18,11 @@ def graph_time(value: When) -> int | str | None:
 
     They read dates such as ``2026-01-31`` and words such as ``yesterday``
     themselves, so a string that is not a number goes through unchanged.
+
+    :raises ConfigurationError: As :func:`~socialreaper.util.epoch` does.
     """
     if isinstance(value, str) and _number(value) is None:
-        return value
+        return filled(value, "a date")
     return epoch(value)
 
 

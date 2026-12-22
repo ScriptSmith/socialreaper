@@ -80,9 +80,9 @@ two ranges still meet where one's `until` is the other's `since`.
 
 A string that is none of these goes to the API as it is, except on Hacker News,
 where it raises `ConfigurationError`. Facebook and Threads read words such as
-`"yesterday"` themselves, and dates such as `"2026-11-01"` too. Eight digits that
-are no date, a year alone such as `"2026"` and a time in milliseconds raise
-`ConfigurationError` everywhere.
+`"yesterday"` themselves, and dates such as `"2026-11-01"` too. An empty string,
+eight digits that are no date, a year alone such as `"2026"` and a time in
+milliseconds raise `ConfigurationError` everywhere.
 
 The APIs differ on whether something from exactly that time is included, and
 socialreaper does not shift the times to make them agree. Most include

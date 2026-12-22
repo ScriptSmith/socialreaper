@@ -402,6 +402,9 @@ is final. The old names are gone without aliases.
   `x.user(id="..").posts()` used to ask another endpoint. The same goes for the
   path parameters of `call()`, so read the root folder of a repository with
   `github.paginate("repos/cli/cli/contents")`.
+- An empty `since` or `until` raises `ConfigurationError` on every platform.
+  `--since "$START"` with an unset variable used to send an empty date, which
+  some APIs refuse and others take for no filter at all.
 - X takes `exclude="reposts,replies"` as one string.
 - Stack Exchange takes floats, such as `time.time()`, for `min` and `max` when
   sorting by date.

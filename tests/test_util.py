@@ -88,7 +88,7 @@ def test_a_time_can_be_given_in_many_ways(value, seconds):
     assert rfc3339(value) == text
 
 
-@pytest.mark.parametrize("words", ["", "yesterday", "-3 days", "2026-01", "2026_01_01"])
+@pytest.mark.parametrize("words", ["yesterday", "-3 days", "2026-01", "2026_01_01"])
 def test_words_that_are_no_time_go_through_unchanged(words):
     assert epoch(words) == words
     assert rfc3339(words) == words
@@ -97,6 +97,8 @@ def test_words_that_are_no_time_go_through_unchanged(words):
 @pytest.mark.parametrize(
     ("value", "message"),
     [
+        ("", "a date is empty; check that the variable it comes from is set"),
+        (" ", "a date is empty"),
         ("20261399", "there is no such date as '20261399'"),
         ("2026-02-30", "there is no such date as '2026-02-30'"),
         ("2026", "'2026' is not a time; for that year, give 2026-01-01"),
@@ -162,6 +164,16 @@ def test_every_platform_refuses_a_date_that_does_not_exist(name):
     assert transport.requests == []
 
 
+@pytest.mark.parametrize("end", ["since", "until"])
+@pytest.mark.parametrize("typed", ["", " \n"])
+@pytest.mark.parametrize("name", RANGES)
+def test_every_platform_refuses_an_empty_date(name, typed, end):
+    transport = MockTransport([])
+    with pytest.raises(ConfigurationError, match="a date is empty; check that the variable"):
+        RANGES[name]({"since": "2026-01-01", end: typed}, transport=transport)
+    assert transport.requests == []
+
+
 @pytest.mark.parametrize("name", ["facebook", "threads"])
 @pytest.mark.parametrize("text", ["2026-01-31", "yesterday", "2026-01-31T10:00:00+1000"])
 def test_the_graph_apis_read_dates_and_words_themselves(name, text):
@@ -200,7 +212,7 @@ def test_a_dot_segment_is_refused(typed):
         segments(f"a/{typed}/b")
 
 
-@pytest.mark.parametrize("typed", ["", None])
+@pytest.mark.parametrize("typed", ["", " ", None])
 def test_an_empty_segment_is_refused(typed):
     with pytest.raises(ConfigurationError, match="is empty; check that the variable"):
         segment(typed)

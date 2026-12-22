@@ -31,6 +31,7 @@ __all__ = [
     "chunks",
     "compact",
     "epoch",
+    "filled",
     "get",
     "link_header",
     "listify",
@@ -78,9 +79,9 @@ def rfc3339(value: When) -> str | None:
     The time is cut to the second, whichever end of a range it is. Two ranges
     then still meet where one's end is the other's start.
 
-    :raises ConfigurationError: For a date that does not exist, a year alone, a
-        number that is no time, such as one in milliseconds, or a value of
-        another type.
+    :raises ConfigurationError: For empty or blank text, a date that does not
+        exist, a year alone, a number that is no time, such as one in
+        milliseconds, or a value of another type.
     """
     if value is None:
         return None
@@ -104,6 +105,7 @@ def epoch(value: When) -> int | str | None:
 def _moment(value: datetime | date | float | str) -> datetime | None:
     """``value`` as a time in UTC, cut to the second, or ``None`` for a string that is no time."""
     found: datetime | date | float | None
+    filled(value, "a date")
     if not isinstance(value, str):
         found = value
     elif _YEAR.fullmatch(value.strip()):
@@ -147,18 +149,28 @@ def _number(text: str) -> float | None:
         return None
 
 
+def filled(value: T, what: str = "an id or a name") -> T:
+    """``value`` as it is, if there is anything in it.
+
+    An unset variable in a shell gives empty text. An API can take that for a
+    filter that was not given, and then answers with everything.
+
+    :param what: What the message calls the value.
+    :raises ConfigurationError: For ``None``, and for text that is empty or blank.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ConfigurationError(f"{what} is empty; check that the variable it comes from is set")
+    return value
+
+
 def segment(value: Any, safe: str = "") -> str:
     """An id or a name as one segment of a URL path, so that what is typed cannot change the path.
 
     :param safe: Characters to leave as they are, besides letters, digits and ``_.-~``.
-    :raises ConfigurationError: For ``None``, an empty string, ``.`` and
+    :raises ConfigurationError: For ``None``, empty or blank text, ``.`` and
         ``..``, which would make it the path of another endpoint.
     """
-    text = "" if value is None else str(value)
-    if not text:
-        raise ConfigurationError(
-            "an id or a name is empty; check that the variable it comes from is set"
-        )
+    text = str(filled(value))
     if text in (".", ".."):
         raise ConfigurationError(f"{text!r} is not an id or a name")
     return quote(text, safe=safe)
