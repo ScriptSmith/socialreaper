@@ -522,6 +522,7 @@ class Twitch(Client):
 
     TOKEN_URL: ClassVar[str] = "https://id.twitch.tv/oauth2/token"
     _date_params: ClassVar[Mapping[str, str]] = {"started_at": ISO_TIME, "ended_at": ISO_TIME}
+    _page_size_param: ClassVar[str | None] = "first"
 
     def __init__(
         self,

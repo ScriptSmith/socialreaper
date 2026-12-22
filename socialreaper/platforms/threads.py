@@ -471,6 +471,7 @@ class Threads(Client):
     title: ClassVar[str] = "Threads"
     base_url: ClassVar[str] = "https://graph.threads.com"
     env: ClassVar[tuple[str, ...]] = ("access_token",)
+    _page_size_param: ClassVar[str | None] = "limit"
 
     def __init__(
         self,

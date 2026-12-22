@@ -563,11 +563,15 @@ class Paged(Node[T]):
         given: list[Any] = []
         carry = self.carry
         refused: str | None = None
+        size: str | None = None
         if state:
             if "request" in state:
                 request = _restored(state["request"], self.request)
             given, carry = list(state["given"]), state.get("carry", carry)
             refused = state.get("refused")
+            size = request.params.get(client._page_size_param or "")
+            if not given and refused is None:
+                request = self._sized(client, request, size)
         sent: set[str] = set()
         before: Counter[Any] | None = None
         same = 0
@@ -593,6 +597,8 @@ class Paged(Node[T]):
                     stop, problem = mark, client._failure(response, SchemaError, message=_CIRCLE)
                 elif ends:
                     following = None
+            if following is not None:
+                following = self._sized(client, following, size)
             after = DONE if following is None else self._place(following, moved, page.carry)
             for position, (item, name) in enumerate(items, 1):
                 given = [*given, name]
@@ -606,6 +612,19 @@ class Paged(Node[T]):
                 yield Place(after)
             given, request, carry, refused = moved, following, page.carry, None
         return None
+
+    def _sized(self, client: Client, request: Request, size: str | None) -> Request:
+        """``request`` in the page size of this run, if it has the ``size`` of the one before.
+
+        A page that the earlier run stopped in is asked for as it was, and only
+        those after it in another size. A size that the API put into its link
+        stays as it is.
+        """
+        name = client._page_size_param
+        new = self.request.params.get(name) if name else None
+        if name is None or new is None or size is None or request.params.get(name) != size:
+            return request
+        return request.with_params(**{name: new})
 
     def _place(
         self, request: Request, given: list[Any], carry: Any, refused: str | None = None

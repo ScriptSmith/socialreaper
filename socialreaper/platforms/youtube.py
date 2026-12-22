@@ -622,6 +622,7 @@ class YouTube(Client):
     title: ClassVar[str] = "YouTube"
     base_url: ClassVar[str] = "https://www.googleapis.com/youtube/v3"
     env: ClassVar[tuple[str, ...]] = ("api_key",)
+    _page_size_param: ClassVar[str | None] = "maxResults"
     _date_params: ClassVar[Mapping[str, str]] = {
         "publishedAfter": ISO_TIME,
         "publishedBefore": ISO_TIME,

@@ -211,6 +211,10 @@ class Client:
     # them, each with a pattern for the values it takes. The methods that have those
     # arguments pass such a keyword on without a warning.
     _date_params: ClassVar[Mapping[str, str]] = {}
+    #: What the API calls the number of items for a page. A query that continues then
+    #: asks for the pages after its place in the size of the new run. Only for an API
+    #: whose cursors point to an item: a page number means another place in another size.
+    _page_size_param: ClassVar[str | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

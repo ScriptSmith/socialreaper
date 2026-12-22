@@ -89,6 +89,12 @@ endpoint that refuses small pages. Methods have no `page_size` keyword of
 their own. Several APIs call their page-size parameter `limit`, which would
 clash with socialreaper's own `limit` anyway.
 
+`_page_size_param` on the class names that parameter. A query that continues with
+a higher limit then asks for larger pages after its place, where it would keep
+those of the first run. Set it only for an API whose cursors point to an item.
+Leave it out if any list of the API has numbered pages of a size that a request
+can set, since page 4 is another place in another size.
+
 ## Friendly methods and queries
 
 Methods on the client name a starting point or a search and return a typed

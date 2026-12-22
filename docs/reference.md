@@ -34,6 +34,7 @@ The hooks a platform overrides, for platforms of your own
 .. automethod:: socialreaper.Client._exchange
 .. automethod:: socialreaper.Client._follow
 .. automethod:: socialreaper.Client._page_size
+.. autoattribute:: socialreaper.Client._page_size_param
 .. automethod:: socialreaper.Client._until
 
 .. autoclass:: socialreaper.RateLimit

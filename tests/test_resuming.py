@@ -20,10 +20,13 @@ from socialreaper import (
     GitHub,
     HackerNews,
     Item,
+    Kick,
+    Mastodon,
     Query,
     Request,
     Response,
     Retry,
+    Threads,
     Tumblr,
     Twitch,
     X,
@@ -31,6 +34,7 @@ from socialreaper import (
 )
 from socialreaper.cli import main
 from socialreaper.exceptions import ApiError, ConfigurationError, NotFoundError, SchemaError
+from socialreaper.platforms import all_platforms
 from socialreaper.platforms import hackernews as hackernews_module
 from socialreaper.query import Concat, Fixed, Limited, Lookup, Nested, Node, Page, Paged, TakeWhile
 from socialreaper.testing import MockTransport, instant, json_response
@@ -191,8 +195,14 @@ class Reader(Client):
         return Things(self, Concat([self._list(f"comments/{post}", limit) for post in posts]))
 
 
-def reader(library: Library, page_size: int | None = 2) -> Reader:
-    client = Reader(transport=MockTransport(library), page_size=page_size)
+class Sized(Reader):
+    """Asks for pages of its own size when it continues."""
+
+    _page_size_param = "size"
+
+
+def reader(library: Library, page_size: int | None = 2, cls: type[Reader] = Reader) -> Reader:
+    client = cls(transport=MockTransport(library), page_size=page_size)
     instant(client)
     return client
 
@@ -252,6 +262,7 @@ def stopped(query: Query[Item], taken: int) -> tuple[list[str], Any]:
     return first, json.loads(json.dumps(iterator.checkpoint))
 
 
+@pytest.mark.parametrize("cls", [Reader, Sized])
 @pytest.mark.parametrize("chain", {**CHAINS, **ENDED})
 @pytest.mark.parametrize(
     ("before", "after"),
@@ -265,11 +276,11 @@ def stopped(query: Query[Item], taken: int) -> tuple[list[str], Any]:
         ({"page_size": None, "limit": 4}, {"page_size": 1, "limit": 6}),
     ],
 )
-def test_two_runs_give_what_one_gives(chain, before, after):
+def test_two_runs_give_what_one_gives(chain, before, after, cls):
     library = Library()
 
     def query(page_size: int | None = 2, limit: int | None = None) -> Things:
-        return {**CHAINS, **ENDED}[chain](reader(library, page_size), limit)
+        return {**CHAINS, **ENDED}[chain](reader(library, page_size, cls), limit)
 
     want = names(query(**after))
     for taken in range(len(names(query(**before))) + 2):
@@ -279,6 +290,46 @@ def test_two_runs_give_what_one_gives(chain, before, after):
             assert sorted(got) == sorted(want), taken
         else:
             assert got == want, taken
+
+
+@pytest.mark.parametrize("size", [1, 2, 5, None])
+def test_items_without_an_id_come_once_in_pages_of_another_size(size):
+    library = Library()
+    library.posts = [{"at": post["at"]} for post in library.posts]
+
+    def posts(page_size: int | None) -> Query[Item]:
+        client = reader(library, page_size, Sized)
+        return Query(client, client._list("posts"))
+
+    for taken in range(8):
+        iterator = iter(posts(3))
+        first = list(itertools.islice(iterator, taken))
+        assert first + posts(size).resume(iterator.checkpoint).collect() == library.posts, taken
+
+
+def test_a_circle_is_not_followed_again_in_pages_of_another_size():
+    pages: dict[str, Any] = {
+        "start": (["p0"], "b"),
+        "b": (["p1"], "c"),
+        "c": ([], "b"),
+    }
+
+    def answer(request: Request) -> Response:
+        found, following = pages[request.params.get("cursor", "start")]
+        return json_response({"items": [{"id": name} for name in found], "next": following})
+
+    def posts(page_size: int) -> Things:
+        client = Sized(transport=MockTransport(answer), page_size=page_size)
+        instant(client)
+        return client.posts()
+
+    iterator = iter(posts(2))
+    assert names(itertools.islice(iterator, 2)) == ["p0", "p1"]
+    with pytest.raises(SchemaError, match="never end"):
+        next(iterator)
+    iterator = iter(posts(5).resume(iterator.checkpoint))
+    with pytest.raises(SchemaError, match="never end"):
+        next(iterator)
 
 
 #: Chains whose steps take limits, by name.
@@ -1063,6 +1114,143 @@ OWN: dict[str, tuple[Callable[..., Response], Callable[[Any, int | None], Query[
         ),
     ),
 }
+
+
+def cursors(size: str, cursor: str, answer: Callable[..., Any]) -> Callable[[Request], Response]:
+    """An API with 30 items, which ``answer`` puts into the form of a platform with the cursor."""
+
+    def page(request: Request) -> Response:
+        items, following = paged([{"id": str(n)} for n in range(30)], request, size, cursor)
+        made = answer(items, following, request)
+        return made if isinstance(made, Response) else json_response(made)
+
+    return page
+
+
+def linked(items: list[Item], after: str, request: Request) -> Response:
+    size = request.params["limit"]
+    link = f'<https://toot.example/api/v1/any?limit={size}&max_id={after}>; rel="next"'
+    return json_response(items, headers={"link": link} if after else {})
+
+
+def graph(items: list[Item], after: str, request: Request) -> Item:
+    paging = {"cursors": {"after": after}, "next": "https://graph.facebook.com/next"}
+    return {"data": items, **({"paging": paging} if after else {})}
+
+
+#: The platforms whose cursors point to an item, with what each calls the size of a page.
+PLACED: dict[str, tuple[str, Callable[..., Response], Callable[[Any, int | None], Any]]] = {
+    "bluesky": (
+        "limit",
+        cursors("limit", "cursor", lambda items, after, _: {"follows": items, "cursor": after}),
+        lambda transport, limit: (
+            Bluesky(transport=transport).profile("did:plc:a").following(limit=limit)
+        ),
+    ),
+    "facebook": (
+        "limit",
+        cursors("limit", "after", graph),
+        lambda transport, limit: Facebook("t", transport=transport).page("p").posts(limit=limit),
+    ),
+    "kick": (
+        "limit",
+        cursors(
+            "limit",
+            "cursor",
+            lambda items, after, _: {"data": items, "pagination": {"next_cursor": after}},
+        ),
+        lambda transport, limit: Kick(access_token="t", transport=transport).categories(
+            limit=limit
+        ),
+    ),
+    "mastodon": (
+        "limit",
+        cursors("limit", "max_id", linked),
+        lambda transport, limit: (
+            Mastodon("https://toot.example", transport=transport)
+            .account(id="1")
+            .statuses(limit=limit)
+        ),
+    ),
+    "threads": (
+        "limit",
+        cursors("limit", "after", graph),
+        lambda transport, limit: Threads("t", transport=transport).me().posts(limit=limit),
+    ),
+    "twitch": (
+        "first",
+        cursors(
+            "first",
+            "after",
+            lambda items, after, _: {"data": items, "pagination": {"cursor": after}},
+        ),
+        lambda transport, limit: Twitch("i", access_token="t", transport=transport).top_games(
+            limit=limit
+        ),
+    ),
+    "youtube": (
+        "maxResults",
+        cursors(
+            "maxResults",
+            "pageToken",
+            lambda items, after, _: {
+                "items": items,
+                **({"nextPageToken": after} if after else {}),
+            },
+        ),
+        lambda transport, limit: YouTube("k", transport=transport).playlist("p").items(limit=limit),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", PLACED)
+def test_a_raised_limit_asks_for_pages_of_its_own_size(name):
+    size, answer, build = PLACED[name]
+
+    def query(limit: int | None) -> Query[Item]:
+        made = build(MockTransport(answer), limit)
+        instant(made._client)
+        return made
+
+    def sizes(query: Query[Item]) -> list[str]:
+        return [request.params[size] for request in query._client._transport.requests]
+
+    fresh = query(28)
+    want = own_names(fresh)
+    largest = sizes(fresh)[0]
+    assert int(largest) > 5
+    # A run that its limit stopped has used up its page.
+    first, checkpoint = stopped(query(5), 6)
+    later = query(28)
+    assert first + own_names(later.resume(checkpoint)) == want
+    assert set(sizes(later)) == {largest}
+    # One that stopped within a page asks for that page again as it was.
+    first, checkpoint = stopped(query(5), 3)
+    later = query(28)
+    assert first + own_names(later.resume(checkpoint)) == want
+    assert sizes(later)[0] == "5"
+    assert set(sizes(later)[1:]) == {largest}
+
+
+def test_platforms_that_count_by_page_keep_the_size_of_the_first_run():
+    named = {name: cls._page_size_param for name, cls in all_platforms().items()}
+    # X works out the size of each page by itself, and it is not known what a cursor of
+    # Pinterest's or Tumblr's points to. The others have numbered pages.
+    others = dict.fromkeys(["github", "hackernews", "pinterest", "stackexchange", "tumblr", "x"])
+    assert named == {**{name: PLACED[name][0] for name in PLACED}, **others}
+
+    def answer(request: Request) -> Response:
+        size, page = int(request.params["per_page"]), int(request.params.get("page", 1))
+        items = [{"id": str(n)} for n in range(30)][size * (page - 1) : size * page]
+        url = f"https://api.github.com/user/1/repos?per_page={size}&page={page + 1}"
+        return json_response(items, headers={"link": f'<{url}>; rel="next"'} if items else {})
+
+    def repos(limit: int | None) -> Query[Item]:
+        client = GitHub("the-token", transport=MockTransport(answer))
+        return client.user("a").repos(limit=limit)
+
+    first, checkpoint = stopped(repos(5), 6)
+    assert first + names(repos(None).resume(checkpoint)) == [str(n) for n in range(30)]
 
 
 def own_names(items: Any) -> list[str]:

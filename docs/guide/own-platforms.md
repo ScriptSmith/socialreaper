@@ -82,8 +82,13 @@ under its own heading. [](../reference.md) describes each of them.
 
 Set on the class: `name`, `title`, `base_url`, `env`, `min_interval` (the least
 seconds between requests), `openapi_url` (where the API publishes an OpenAPI
-description, for `call()` and `operations()`) and `tls_session_tickets`
-(`False` for a server that drops connections offering them).
+description, for `call()` and `operations()`), `tls_session_tickets`
+(`False` for a server that drops connections offering them) and
+`_page_size_param` (what the API calls the number of items for a page, such as
+`"limit"`). With the last one, a query that continues with a higher limit asks
+for larger pages than the run before. Set it only if a cursor points to an item,
+as an id, a time or a number of items does. With numbered pages, page 4 is
+another place in another size.
 
 Override on the client:
 

@@ -619,6 +619,7 @@ class Bluesky(Client):
     base_url: ClassVar[str] = "https://public.api.bsky.app/xrpc"
     env: ClassVar[tuple[str, ...]] = ("identifier", "app_password", "session")
     openapi_url: ClassVar[str | None] = "https://endpoints.bsky.app/openapi.bluesky-app.json"
+    _page_size_param: ClassVar[str | None] = "limit"
 
     def __init__(
         self,

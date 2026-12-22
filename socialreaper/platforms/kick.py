@@ -264,6 +264,7 @@ class Kick(Client):
     # Kick does not publish its rate limits or report them in headers.
     min_interval: ClassVar[float] = 1.0
     openapi_url: ClassVar[str | None] = "https://api.kick.com/swagger/doc.json"
+    _page_size_param: ClassVar[str | None] = "limit"
 
     TOKEN_URL: ClassVar[str] = "https://id.kick.com/oauth/token"
 

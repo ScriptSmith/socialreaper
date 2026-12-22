@@ -118,6 +118,16 @@ limit collects nothing more with the same limit, and a higher one continues
 from where it stopped. That goes for `.limit()`, for the limit of the first
 step, and for `x.user("NASA").posts(limit=500)`, which has one user.
 
+A run asks for pages as large as its own limits and the client's `page_size`
+allow. After a trial with `limit=5`, the same query with `limit=1000` asks for
+the page it stopped in again as it was, if there was anything left on it, and
+for full pages after that. It does not do so where another page size would mean
+another place in the list, or could: on GitHub, Pinterest, Stack Exchange and
+Tumblr, and in searches on Hacker News. There it goes on with pages of 5, which
+takes many more requests. For a trial on one of these, put `.limit(5)` at the end
+of the query, or `--total 5` on the command line. That does not change the size of
+the pages, and the number can go up later.
+
 A limit on a later step counts for each parent, as in
 `channel.videos().comments(limit=20)`. A query does not go back to a video it
 has finished with, so a higher limit could not get the rest of that video's

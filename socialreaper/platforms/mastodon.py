@@ -409,6 +409,7 @@ class Mastodon(Client):
     env: ClassVar[tuple[str, ...]] = ("instance_url", "access_token")
     # An instance allows 300 requests in 5 minutes.
     min_interval: ClassVar[float] = 1.0
+    _page_size_param: ClassVar[str | None] = "limit"
 
     def __init__(
         self,

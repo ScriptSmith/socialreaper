@@ -1392,7 +1392,7 @@ def test_the_guide_promises_only_names_that_exist():
     assert {"_key", "_each", "_look_up"} <= set(dir(Query))
     attributes = client.partition("Set on the class:")[2].partition("Override on the client:")[0]
     named = re.findall(r"`([a-z_]+)`", attributes)
-    assert len(named) == 7
+    assert len(named) == 8
     assert [name for name in named if name not in vars(Client)] == []
 
     _, own, effects, *_ = re.split(r"^- ", rest.partition("- everything in")[2], flags=re.MULTILINE)

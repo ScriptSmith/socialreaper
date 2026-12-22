@@ -645,6 +645,7 @@ class Facebook(Client):
     title: ClassVar[str] = "Facebook"
     base_url: ClassVar[str] = "https://graph.facebook.com"
     env: ClassVar[tuple[str, ...]] = ("access_token", "app_secret")
+    _page_size_param: ClassVar[str | None] = "limit"
 
     def __init__(
         self,

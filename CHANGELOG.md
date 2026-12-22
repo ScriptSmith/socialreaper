@@ -288,6 +288,11 @@ is final. The old names are gone without aliases.
   one cut off. It used to go on with the videos after that and then say that
   the query was finished. `.limit()`, the first step's limit and `--total` can
   still go up. The command line has the same rule.
+- A query that continues with a higher limit asks for pages of the size that it
+  needs. After a trial with `limit=5` it used to ask for 5 items at a time, which
+  on YouTube used up the daily quota. Lists with numbered pages keep the size of
+  the first run, and so do Pinterest and Tumblr. The guide says how to try a query
+  on those.
 - Pinterest `trending_keywords()` and Hacker News `comments(limit=0)` continue
   when a later run has a higher limit.
 - Closing an old iterator no longer overwrites newer progress.
@@ -477,6 +482,9 @@ is final. The old names are gone without aliases.
 
 ### For platforms of your own
 
+- `_page_size_param` on a client class says what the API calls the number of items
+  for a page. A query that continues then asks for pages as large as the new run
+  needs.
 - `Client._fail` is now `Client._failure`. It makes an error and returns it, so
   `self._fail(response, NotFoundError)` without `raise` did nothing, though it
   read as if it raised.
