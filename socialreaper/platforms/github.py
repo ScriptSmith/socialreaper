@@ -51,9 +51,11 @@ from ..ratelimit import RateLimit
 from ..util import (
     Order,
     When,
+    address,
     compact,
     filled,
     filled_list,
+    handle,
     link_header,
     refuse_empty,
     rfc3339,
@@ -89,6 +91,49 @@ PAGE = 100
 SEARCH_CAP = 1000
 #: Most weeks of star history in one page.
 HISTORY_PAGE = 30
+
+# What the addresses of GitHub's other pages start with, where an account's has the login name.
+_PAGES = frozenset(
+    {
+        "about",
+        "account",
+        "apps",
+        "collections",
+        "contact",
+        "customer-stories",
+        "dashboard",
+        "enterprise",
+        "enterprises",
+        "events",
+        "explore",
+        "features",
+        "issues",
+        "join",
+        "login",
+        "logout",
+        "marketplace",
+        "new",
+        "notifications",
+        "organizations",
+        "orgs",
+        "pricing",
+        "pulls",
+        "readme",
+        "search",
+        "security",
+        "sessions",
+        "settings",
+        "signup",
+        "site",
+        "sponsors",
+        "stars",
+        "team",
+        "topics",
+        "trending",
+        "users",
+        "watching",
+    }
+)
 
 _STAR = {"Accept": "application/vnd.github.star+json"}
 # "Abuse detection" is what GitHub called secondary limits until 2021.
@@ -335,7 +380,7 @@ class Repos(_Query):
             {
                 "state": state,
                 "labels": ",".join(filled_list(labels)) or None,
-                "creator": creator,
+                "creator": None if creator is None else self._client._login(creator),
                 "since": rfc3339(since),
                 "sort": sort,
                 "direction": order,
@@ -434,7 +479,7 @@ class Repos(_Query):
             {
                 "sha": sha,
                 "path": path,
-                "author": author,
+                "author": None if author is None else self._client._login(author),
                 "since": rfc3339(since),
                 "until": rfc3339(until),
             }
@@ -844,6 +889,48 @@ class GitHub(Client):
 
     # -- building blocks -----------------------------------------------------
 
+    @property
+    def _site(self) -> str:
+        """The host of the website that belongs to the API."""
+        host = urlsplit(self._base_url).hostname or ""
+        if self._base_url.endswith("/api/v3"):
+            return host
+        # A company on GitHub's own servers has its pages at NAME.ghe.com and its API at api.NAME.
+        return host.removeprefix("api.") if host.endswith(".ghe.com") else "github.com"
+
+    def _login(self, value: Any) -> str:
+        """The login name in ``name``, ``@name`` or the address of an account."""
+        found = address(value, self._site)
+        if found is None:
+            return handle(value)
+        parts = found.parts
+        if len(parts) > 1 and parts[0] == "orgs":
+            return handle(parts[1])
+        if len(parts) != 1 or parts[0].lower() in _PAGES:
+            raise ConfigurationError(
+                f"{value!r} is not the address of an account on {self._site}: "
+                f"give a login name, or an address like https://{self._site}/login"
+            )
+        return handle(parts[0])
+
+    def _full_name(self, value: Any) -> str:
+        """The ``owner/name`` of a repository, from that or from its address."""
+        found = address(value, self._site)
+        if found is None:
+            parts = tuple(str(filled(value)).strip("/").split("/"))
+            named = len(parts) == 2 and all(parts)
+        else:
+            # Up to one of its tabs, such as /issues. An issue or a file has a longer path.
+            parts = found.parts
+            named = len(parts) in (2, 3) and parts[0].lower() not in _PAGES
+        if not named:
+            raise ConfigurationError(
+                f"{value!r} is not a repository name like 'owner/name', "
+                f"nor an address like https://{self._site}/owner/name"
+            )
+        owner, name = parts[:2]
+        return f"{owner}/{name if found is None else name.removesuffix('.git')}"
+
     def _list(
         self,
         path: str,
@@ -875,33 +962,34 @@ class GitHub(Client):
         Its edges, such as ``.repos()``, go straight to their own request
         without looking the user up first.
 
-        :param login: The account's login name, as in ``github.com/<login>``.
+        :param login: The account's login name, with or without an ``@``, or
+            the address of its page, ``https://github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such user.
         """
+        login = self._login(login)
         node = self._one(f"users/{segment(login)}", params)
         return Users(self, node, known=Fixed([{"login": login}]))
 
     def org(self, login: str, /, **params: Any) -> Orgs:
         """One organisation by login name.
 
-        :param login: The organisation's login name, as in
-            ``github.com/<login>``.
+        :param login: The organisation's login name, with or without an ``@``,
+            or the address of its page, ``https://github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such organisation.
         """
+        login = self._login(login)
         node = self._one(f"orgs/{segment(login)}", params)
         return Orgs(self, node, known=Fixed([{"login": login}]))
 
     def repo(self, full_name: str, /, **params: Any) -> Repos:
-        """One repository by its full name.
+        """One repository, by its full name or its address.
 
         :param full_name: The names of its owner and of the repository, such as
-            ``python/cpython``.
+            ``python/cpython``, or its address, such as
+            ``https://github.com/python/cpython``.
         :raises NotFoundError: When iterated, if the repository is missing or private.
         """
-        owner, _, name = filled(full_name).strip("/").partition("/")
-        if not owner or not name or "/" in name:
-            raise ConfigurationError(f"{full_name!r} is not a repository name like 'owner/name'")
-        full_name = f"{owner}/{name}"
+        full_name = self._full_name(full_name)
         node = self._one(f"repos/{segments(full_name)}", params)
         return Repos(self, node, known=Fixed([{"full_name": full_name}]))
 

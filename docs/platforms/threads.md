@@ -138,6 +138,9 @@ for metric in threads.post("17890000000000001").insights():
 | posts | `replies(order="desc")`, `conversation(order="desc")`, `insights()` |
 | profiles | `posts()` |
 
+A profile is named by its username, with or without the `@`, or by its address,
+`https://www.threads.com/@<username>`. A post is named by its id only.
+
 `me()` and `profile(username)` skip their own request when only an edge is
 used, and so does `post(id)`. For that reason `with_parent()` on an edge of
 `me()` adds `"me"`, not the user's numeric id, which the API sends only when

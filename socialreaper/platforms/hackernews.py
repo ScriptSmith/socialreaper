@@ -41,7 +41,18 @@ from ..query import (
     Skippable,
     _fits,
 )
-from ..util import When, epoch, filled_list, refuse_empty, segment, split_list, unique
+from ..util import (
+    When,
+    address,
+    epoch,
+    filled,
+    filled_list,
+    handle,
+    refuse_empty,
+    segment,
+    split_list,
+    unique,
+)
 
 if TYPE_CHECKING:
     from ..query import Flow, State
@@ -50,6 +61,10 @@ __all__ = ["HackerNews"]
 
 Ids = int | str | Iterable[int | str]
 
+#: The host of Hacker News itself.
+SITE = "news.ycombinator.com"
+# Its pages that have a username as their ``id``.
+_USER_PAGES = (("user",), ("submitted",), ("threads",), ("favorites",))
 #: The search API.
 SEARCH_URL = "https://hn.algolia.com/api/v1"
 #: Most hits in one page of search results, and most hits one search returns in all.
@@ -242,6 +257,33 @@ def _item_id(item: Any) -> Any:
         return int(value)
     except (TypeError, ValueError):
         return value
+
+
+def _typed_id(value: Any) -> Any:
+    """The id of an item, from the id or the address of the item's page."""
+    found = address(value, SITE)
+    if found is None:
+        return filled(value)
+    id = found.query.get("id", "")
+    if found.parts != ("item",) or not id.isdigit():
+        raise ConfigurationError(
+            f"{value!r} is not the address of an item: "
+            f"give the item's id, or an address like https://{SITE}/item?id=8863"
+        )
+    return id
+
+
+def _username(value: Any) -> str:
+    """A username, from the name or the address of one of the user's pages."""
+    found = address(value, SITE)
+    if found is None:
+        return handle(value)
+    if found.parts not in _USER_PAGES or not found.query.get("id"):
+        raise ConfigurationError(
+            f"{value!r} is not the address of a user: "
+            f"give a username, or an address like https://{SITE}/user?id=pg"
+        )
+    return found.query["id"]
 
 
 def _author(item: Any) -> str | None:
@@ -507,23 +549,23 @@ class HackerNews(Client):
         return self._listing("jobstories", limit, params)
 
     def item(self, id: int | str, /, **params: Any) -> Items:
-        """One item by id: a story, comment, job, poll or poll option.
+        """One item, by id or by its address: a story, comment, job, poll or poll option.
 
         A dead or deleted item comes as the API returns it, with ``dead`` or
         ``deleted`` set to true.
 
-        :param id: The item's id, the number in its address:
-            ``news.ycombinator.com/item?id=<id>``.
+        :param id: The item's id, or its address,
+            ``https://news.ycombinator.com/item?id=<id>``.
         :raises NotFoundError: When iterated, if there is no such item.
         """
-        return Items(self, self._one(f"item/{segment(id)}.json", "item", params))
+        return Items(self, self._one(f"item/{segment(_typed_id(id))}.json", "item", params))
 
     def items(self, ids: Ids, /, **params: Any) -> Items:
-        """Several items by id, one request each. Ids with no item are left out.
+        """Several items, by id or by address, one request each. Ids with no item are left out.
 
-        :param ids: Item ids.
+        :param ids: Item ids, or the addresses of items.
         """
-        ids = unique(split_list(ids))
+        ids = unique(_typed_id(id) for id in split_list(ids))
         for id in ids:
             segment(id)  # Refuses a bad one before the first request.
         return Items(self, self._items(Fixed(ids), None, params))
@@ -533,10 +575,11 @@ class HackerNews(Client):
 
         Only users who have posted something have a profile.
 
-        :param name: The username. Upper and lower case count.
+        :param name: The username, or the address of the user's page. Upper and
+            lower case count.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        return Users(self, self._one(f"user/{segment(name)}.json", "user", params))
+        return Users(self, self._one(f"user/{segment(_username(name))}.json", "user", params))
 
     def search(
         self,
@@ -577,8 +620,9 @@ class HackerNews(Client):
             ``poll``, ``pollopt``, ``job``, ``ask_hn``, ``show_hn`` or
             ``front_page``. One value goes to the API as it is, so
             ``"(story,poll)"`` means either.
-        :param author: Only items posted by this user.
-        :param story: Only items under the story with this id: its comments.
+        :param author: Only items posted by this user, given as for :meth:`user`.
+        :param story: Only items under this story, its comments. Given as for
+            :meth:`item`.
         :param since: Only items posted at or after this time.
         :param until: Only items posted before this time.
         :param min_points: Only items with at least this many points.
@@ -592,9 +636,9 @@ class HackerNews(Client):
         refuse_empty(author=author, story=story)
         labels = filled_list(tags)
         if author is not None:
-            labels.append(f"author_{author}")
+            labels.append(f"author_{_username(author)}")
         if story is not None:
-            labels.append(f"story_{story}")
+            labels.append(f"story_{_typed_id(story)}")
         conditions = split_list(numeric_filters)
         for name, operator, value in (
             ("created_at_i", ">=", _seconds(since)),

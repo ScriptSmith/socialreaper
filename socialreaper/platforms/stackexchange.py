@@ -52,6 +52,7 @@ from ..util import (
     UNIX_TIME,
     Order,
     When,
+    address,
     compact,
     epoch,
     filled,
@@ -115,6 +116,7 @@ _DATE_SORTS = frozenset({"activity", "creation", "modified", "awarded"})
 #: Parameters that leave out some of the objects asked for by id.
 _NARROWING = ("fromdate", "todate", "min", "max")
 
+_ID = re.compile(r"-?\d+")
 _IDS = re.compile(r"-?\d+(;-?\d+)*")
 _SECONDS = re.compile(r"(\d+) seconds?")
 
@@ -440,6 +442,47 @@ def _vector(values: Any) -> str | None:
     return ";".join(str(item) for item in items) if items else None
 
 
+def _site_name(site: str) -> str:
+    """``site`` in one form, whether it is an API name, a domain or the host of an address."""
+    name = site.strip().lower().removeprefix("www.")
+    for end in (".stackexchange.com", ".com", ".net"):
+        if name.endswith(end):
+            return name.removesuffix(end)
+    return name
+
+
+def _typed_id(value: Any, what: str, site: str) -> Any:
+    """The id of a ``question``, an ``answer`` or a ``user``, from the id or its address on ``site``.
+
+    :raises ConfigurationError: For an address of something else or on another
+        site, where the same id is something else.
+    """
+    found = address(value)
+    if found is None:
+        return value
+    parts = (*found.parts, "", "", "", "")
+    if what == "question":
+        id = parts[1] if parts[0] in ("questions", "q") else ""
+    elif what == "user":
+        id = parts[1] if parts[0] == "users" else ""
+    elif parts[0] == "a":
+        id = parts[1]
+    else:
+        # /questions/<question>/<title>/<answer>#<answer>
+        id = (parts[3] or found.fragment) if parts[0] == "questions" else ""
+    if not _ID.fullmatch(id):
+        path = {"question": "questions", "answer": "a", "user": "users"}[what]
+        raise ConfigurationError(
+            f"{value!r} does not name one {what}: "
+            f"give an id, or an address like https://stackoverflow.com/{path}/id"
+        )
+    if _site_name(found.host) != _site_name(site):
+        raise ConfigurationError(
+            f"{value!r} is on {found.host}, and this asks {site}: give site={found.host!r} too"
+        )
+    return id
+
+
 def _segment(ids: Any) -> str:
     """Ids as one segment of a path, joined with semicolons. Text can hold several: ``"1;2;3"``."""
     parts = [part for id in listify(ids) for part in str(id).split(";")]
@@ -656,7 +699,8 @@ class StackExchange(Client):
         site: str,
         params: dict[str, Any],
     ) -> S:
-        values = unique(split_list(ids))
+        what = key.removesuffix("_id")
+        values = unique(_typed_id(value, what, site) for value in split_list(ids))
         for value in values:
             _segment(value)  # Refuses a bad one before the first request.
         node = self._lookup(path, key, values, site, params)
@@ -698,12 +742,12 @@ class StackExchange(Client):
         site: str | None = None,
         **params: Any,
     ) -> Questions:
-        """Questions on a site, or the questions with the given ids.
+        """Questions on a site, or those with the given ids or addresses.
 
         ``since`` and ``until`` take a date or a time.
 
-        :param ids: Fetch these questions instead of listing the site's.
-            Unknown ids are left out.
+        :param ids: Fetch these questions instead of listing the site's, by id
+            or by address. Unknown ids are left out.
         :param tagged: Only questions with this tag, or with all of these (five at most).
         :param sort: ``activity``, ``creation``, ``votes``, ``hot``, ``week`` or ``month``.
         :param order: ``desc`` or ``asc``.
@@ -726,15 +770,18 @@ class StackExchange(Client):
         )
 
     def question(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Questions:
-        """One question by id.
+        """One question, by id or by its address.
 
         Its edges, such as ``.answers()``, go straight to their own request.
 
-        :param id: The question's numeric id, which is also in its address.
+        :param id: The question's numeric id, or its address, such as
+            ``https://stackoverflow.com/questions/<id>``. An address on another
+            site than the one asked is refused.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such question.
         """
         site = self._site_for(site)
+        id = _typed_id(id, "question", site)
         node = self._one(f"questions/{_segment(id)}", "question", site, params)
         return self._start(Questions, node, site, "question_id", [id])
 
@@ -846,10 +893,10 @@ class StackExchange(Client):
         site: str | None = None,
         **params: Any,
     ) -> Answers:
-        """Answers on a site, or the answers with the given ids.
+        """Answers on a site, or those with the given ids or addresses.
 
-        :param ids: Fetch these answers instead of listing the site's.
-            Unknown ids are left out.
+        :param ids: Fetch these answers instead of listing the site's, by id
+            or by address. Unknown ids are left out.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
         :param since: Only answers posted at or after this time.
@@ -866,13 +913,15 @@ class StackExchange(Client):
         return self._by_ids(Answers, "answers/{ids}", "answer_id", ids, limit, site, options)
 
     def answer(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Answers:
-        """One answer by id.
+        """One answer, by id or by its address.
 
-        :param id: The answer's numeric id.
+        :param id: The answer's numeric id, or its address, such as
+            ``https://stackoverflow.com/a/<id>``.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such answer.
         """
         site = self._site_for(site)
+        id = _typed_id(id, "answer", site)
         node = self._one(f"answers/{_segment(id)}", "answer", site, params)
         return self._start(Answers, node, site, "answer_id", [id])
 
@@ -892,10 +941,10 @@ class StackExchange(Client):
         site: str | None = None,
         **params: Any,
     ) -> Users:
-        """Users of a site, or the users with the given ids.
+        """Users of a site, or those with the given ids or addresses.
 
-        :param ids: Fetch these users instead of listing the site's. Unknown
-            ids are left out.
+        :param ids: Fetch these users instead of listing the site's, by id or
+            by address. Unknown ids are left out.
         :param inname: Only users whose display name contains this.
         :param sort: ``reputation``, ``creation``, ``name`` or ``modified``.
         :param order: ``desc`` or ``asc``.
@@ -917,14 +966,16 @@ class StackExchange(Client):
         return self._by_ids(Users, "users/{ids}", "user_id", ids, limit, site, options)
 
     def user(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Users:
-        """One user by id.
+        """One user, by id or by the address of the profile.
 
-        :param id: The user's numeric id on the site. The Community account is
-            ``-1`` on every site.
+        :param id: The user's numeric id on the site, or the profile's address,
+            such as ``https://stackoverflow.com/users/<id>``. The Community
+            account is ``-1`` on every site.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such user.
         """
         site = self._site_for(site)
+        id = _typed_id(id, "user", site)
         node = self._one(f"users/{_segment(id)}", "user", site, params)
         return self._start(Users, node, site, "user_id", [id])
 
@@ -970,7 +1021,7 @@ class StackExchange(Client):
         nottagged: Many = None,
         title: str | None = None,
         body: str | None = None,
-        user: int | None = None,
+        user: int | str | None = None,
         accepted: bool | None = None,
         answers: int | None = None,
         closed: bool | None = None,
@@ -994,7 +1045,7 @@ class StackExchange(Client):
         :param nottagged: Only questions with none of these tags.
         :param title: Text that the title must contain.
         :param body: Text that the body must contain.
-        :param user: Only questions asked by the user with this id.
+        :param user: Only questions asked by this user, given as for :meth:`user`.
         :param accepted: Only questions with an accepted answer (true) or without one (false).
         :param answers: Only questions with at least this many answers.
         :param closed: Only closed questions (true) or only open ones (false).
@@ -1020,7 +1071,7 @@ class StackExchange(Client):
             "nottagged": _vector(nottagged),
             "title": title,
             "body": body,
-            "user": user,
+            "user": None if user is None else _typed_id(user, "user", site),
             "accepted": _flag(accepted),
             "answers": answers,
             "closed": _flag(closed),

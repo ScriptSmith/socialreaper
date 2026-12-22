@@ -105,6 +105,11 @@ for answer in user.answers(sort="votes", limit=10):
 | answers | `comments()`, `revisions()` |
 | users | `questions()`, `answers()`, `comments()`, `badges()`, `tags()` |
 
+Questions, answers and users are named by their ids or their addresses, such as
+`se.question("https://stackoverflow.com/q/11227809")`. An id belongs to one
+site, so an address on another site than the one asked raises
+`ConfigurationError`, which says what to give as `site=`.
+
 Every starting point except `sites()` takes `site=` to ask a site other than
 the client's, and edges ask the site their parents came from. Times
 (`since`, `until`, and `min` and `max` when `sort` is `activity`,

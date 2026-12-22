@@ -48,9 +48,11 @@ from ..ratelimit import RateLimit
 from ..util import (
     ISO_TIME,
     When,
+    address,
     compact,
     filled,
-    filled_list,
+    handle,
+    listify,
     refuse_empty,
     rfc3339,
     split_list,
@@ -70,6 +72,38 @@ BATCH = 100
 PAGE = 100
 #: Most broadcasts in one page of a schedule.
 SCHEDULE_PAGE = 25
+
+#: The hosts of Twitch's website and of its clips.
+SITE, CLIPS_SITE = "twitch.tv", "clips.twitch.tv"
+# What the addresses of its other pages start with, where a channel's has the login name.
+_PAGES = frozenset(
+    {
+        "clip",
+        "collections",
+        "directory",
+        "downloads",
+        "drops",
+        "embed",
+        "friends",
+        "inventory",
+        "jobs",
+        "login",
+        "logout",
+        "moderator",
+        "p",
+        "popout",
+        "prime",
+        "search",
+        "settings",
+        "signup",
+        "store",
+        "subscriptions",
+        "team",
+        "turbo",
+        "videos",
+        "wallet",
+    }
+)
 
 
 class _TokenAuth(Auth):
@@ -356,6 +390,80 @@ class Teams(_Query):
         return self._each(child, Users)
 
 
+def _login(value: Any) -> str:
+    """The login name in ``name``, ``@name`` or the address of a channel."""
+    found = address(value, SITE)
+    if found is None:
+        return handle(value)
+    parts = found.parts
+    # Up to one of its tabs, such as /videos. A video or a clip has more to it.
+    if len(parts) not in (1, 2) or parts[0].lower() in _PAGES:
+        raise ConfigurationError(
+            f"{value!r} is not the address of a channel on Twitch: "
+            f"give a login name, or an address like https://{SITE}/login"
+        )
+    return handle(parts[0])
+
+
+def _video_id(value: Any) -> Any:
+    """The id of a video, from the id or the address of the video."""
+    found = address(value, SITE)
+    if found is None:
+        return filled(value)
+    parts = found.parts
+    # /videos/<id>, /<login>/video/<id> and, from before 2017, /<login>/v/<id>
+    named = parts[:1] == ("videos",) or parts[1:2] in (("video",), ("v",))
+    if not named or not parts[-1].isdigit():
+        raise ConfigurationError(
+            f"{value!r} is not the address of a video on Twitch: "
+            f"give the video's id, or an address like https://{SITE}/videos/id"
+        )
+    return parts[-1]
+
+
+def _clip_id(value: Any) -> Any:
+    """The id of a clip, from the id or the address of the clip."""
+    found = address(value, SITE, CLIPS_SITE)
+    if found is None:
+        return filled(value)
+    parts = found.parts
+    if found.host == CLIPS_SITE:
+        id = found.query.get("clip") if parts == ("embed",) else (parts or ("",))[-1]
+    else:
+        # /<login>/clip/<id> and, on phones, /clip/<id>
+        id = parts[-1] if parts[-2:-1] == ("clip",) else None
+    if not id:
+        raise ConfigurationError(
+            f"{value!r} is not the address of a clip on Twitch: "
+            f"give the clip's id, or an address like https://{CLIPS_SITE}/id"
+        )
+    return id
+
+
+def _team_name(value: Any) -> Any:
+    """The name of a team, from the name or the address of the team."""
+    found = address(value, SITE)
+    if found is None:
+        return filled(value)
+    if len(found.parts) != 2 or found.parts[0] != "team":
+        raise ConfigurationError(
+            f"{value!r} is not the address of a team on Twitch: "
+            f"give the team's name, or an address like https://{SITE}/team/name"
+        )
+    return found.parts[1]
+
+
+def _game_name(value: Any) -> Any:
+    """``value`` as it is, unless it is an address, which does not have the exact name."""
+    found = address(value)
+    if found is not None and found.host == SITE:
+        raise ConfigurationError(
+            f"{value!r} does not have the exact name of the category in it: "
+            "give the name as its page shows it, or find it with search_categories()"
+        )
+    return filled(value)
+
+
 def _users_of(query: _Query, field: str, params: dict[str, Any]) -> Users:
     return query._look_up(
         query._client._fetch("users", "id", params),
@@ -543,24 +651,25 @@ class Twitch(Client):
         With ``id``, edges such as ``.videos()`` skip the lookup and go
         straight to their own request.
 
-        :param login: The user's login name, as in ``twitch.tv/<login>``.
+        :param login: The user's login name, with or without an ``@``, or the
+            address of the channel, ``https://twitch.tv/<login>``.
         :param id: The numeric user id, instead of a login name.
         :raises NotFoundError: When iterated, if there is no such user.
         """
         if (login is None) == (id is None):
             raise ConfigurationError("give a login or an id")
-        selector = {"login": filled(login)} if login is not None else {"id": filled(id)}
+        selector = {"login": _login(login)} if login is not None else {"id": filled(id)}
         known = None if id is None else Fixed([{"id": str(id)}])
         return Users(self, self._one("users", "user", {**selector, **params}), known=known)
 
     def users(self, logins: Many = None, *, ids: Many = None, **params: Any) -> Users:
         """Several users, by login name or by id. Unknown ones are left out.
 
-        :param logins: Login names.
+        :param logins: Login names, or the addresses of channels.
         :param ids: Numeric user ids.
         """
         nodes = [
-            self._lookup("users", "login", split_list(logins), params),
+            self._lookup("users", "login", [_login(n) for n in split_list(logins)], params),
             self._lookup("users", "id", split_list(ids), params),
         ]
         return Users(self, Concat(nodes))
@@ -581,6 +690,7 @@ class Twitch(Client):
         :raises NotFoundError: When iterated, if there is no such game.
         """
         refuse_empty(name=name, id=id, igdb_id=igdb_id)
+        name = None if name is None else _game_name(name)
         selector = compact({"name": name, "id": id, "igdb_id": igdb_id})
         if len(selector) != 1:
             raise ConfigurationError("give exactly one of name, id and igdb_id")
@@ -597,7 +707,7 @@ class Twitch(Client):
             self,
             Concat(
                 [
-                    self._lookup("games", "name", filled_list(names), params),
+                    self._lookup("games", "name", [_game_name(n) for n in listify(names)], params),
                     self._lookup("games", "id", split_list(ids), params),
                 ]
             ),
@@ -630,62 +740,64 @@ class Twitch(Client):
         :param limit: Most streams to return.
         :param game_id: Only streams in these games.
         :param user_id: Only streams by these users.
-        :param user_login: Only streams by these users, by login name.
+        :param user_login: Only streams by these users, given as for :meth:`users`.
         :param language: Only streams in these languages, as ISO 639-1 codes.
         :param type: ``live`` or ``all``.
         """
         filters: dict[str, Any] = {
             "game_id": split_list(game_id),
             "user_id": split_list(user_id),
-            "user_login": split_list(user_login),
+            "user_login": [_login(name) for name in split_list(user_login)],
             "language": split_list(language),
             "type": type,
         }
         return Streams(self, self._list("streams", limit, {**filters, **params}))
 
     def video(self, id: str, /, **params: Any) -> Videos:
-        """One video by id.
+        """One video, by id or by its address.
 
-        :param id: The video's id, the number in its address:
-            ``twitch.tv/videos/<id>``.
+        :param id: The video's id, or its address, ``https://twitch.tv/videos/<id>``.
         :raises NotFoundError: When iterated, if there is no such video.
         """
-        return Videos(self, self._one("videos", "video", {"id": filled(id), **params}))
+        return Videos(self, self._one("videos", "video", {"id": _video_id(id), **params}))
 
     def videos(self, ids: Many, /, **params: Any) -> Videos:
-        """Several videos by id. Unknown ones are left out.
+        """Several videos, by id or by address. Unknown ones are left out.
 
-        :param ids: Video ids.
+        :param ids: Video ids, or the addresses of videos.
         """
-        return Videos(self, self._lookup("videos", "id", split_list(ids), params))
+        wanted = [_video_id(id) for id in split_list(ids)]
+        return Videos(self, self._lookup("videos", "id", wanted, params))
 
     def clip(self, id: str, /, **params: Any) -> Clips:
-        """One clip by id.
+        """One clip, by id or by its address.
 
-        :param id: The clip's id, the last part of its address:
-            ``clips.twitch.tv/<id>``.
+        :param id: The clip's id, or its address: ``https://clips.twitch.tv/<id>``
+            or ``https://twitch.tv/<login>/clip/<id>``.
         :raises NotFoundError: When iterated, if there is no such clip.
         """
-        return Clips(self, self._one("clips", "clip", {"id": filled(id), **params}))
+        return Clips(self, self._one("clips", "clip", {"id": _clip_id(id), **params}))
 
     def clips(self, ids: Many, /, **params: Any) -> Clips:
-        """Several clips by id. Unknown ones are left out.
+        """Several clips, by id or by address. Unknown ones are left out.
 
-        :param ids: Clip ids.
+        :param ids: Clip ids, or the addresses of clips.
         """
-        return Clips(self, self._lookup("clips", "id", split_list(ids), params))
+        wanted = [_clip_id(id) for id in split_list(ids)]
+        return Clips(self, self._lookup("clips", "id", wanted, params))
 
     def team(self, name: str | None = None, *, id: str | None = None, **params: Any) -> Teams:
         """One team, by name or by id, with its members listed under ``users``.
 
         :param name: The team's name, such as ``livecoders``, which can differ
-            from its display name.
+            from its display name, or the address of its page,
+            ``https://twitch.tv/team/<name>``.
         :param id: The team's id, instead of a name.
         :raises NotFoundError: When iterated, if there is no such team.
         """
         if (name is None) == (id is None):
             raise ConfigurationError("give a name or an id")
-        selector = {"name": filled(name)} if name is not None else {"id": filled(id)}
+        selector = {"name": _team_name(name)} if name is not None else {"id": filled(id)}
         return Teams(self, self._one("teams", "team", {**selector, **params}))
 
     def search_channels(

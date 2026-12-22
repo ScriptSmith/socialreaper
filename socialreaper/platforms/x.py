@@ -54,6 +54,8 @@ from ..ratelimit import RateLimit
 from ..util import (
     ISO_TIME,
     When,
+    address,
+    filled,
     handle,
     listify,
     refuse_empty,
@@ -113,6 +115,34 @@ BATCH = 100
 #: The rate-limit bucket of full-archive search.
 ARCHIVE = "tweets/search/all"
 
+#: The hosts of X's website.
+SITES = ("x.com", "twitter.com")
+# What the addresses of its other pages start with, where a profile's has the username.
+_PAGES = frozenset(
+    {
+        "about",
+        "compose",
+        "explore",
+        "hashtag",
+        "home",
+        "i",
+        "intent",
+        "jobs",
+        "login",
+        "logout",
+        "messages",
+        "notifications",
+        "privacy",
+        "search",
+        "settings",
+        "share",
+        "signup",
+        "tos",
+    }
+)
+# What comes before the id in the address of a post.
+_STATUS = ("status", "statuses")
+
 # Problem types that mean a quota or the money ran out, not a busy moment.
 _QUOTA = frozenset({"credits-depleted", "usage-capped", "spend-cap-reached"})
 # Problem types for something that exists but may not be seen.
@@ -160,8 +190,8 @@ class Users(_Query):
             the API's ``max_results`` a higher value, up to 100.
         :param since: Only posts made at or after this time.
         :param until: Only posts made before this time.
-        :param since_id: Only posts newer than the post with this id.
-        :param until_id: Only posts older than the post with this id.
+        :param since_id: Only posts newer than this one, by its id or its address.
+        :param until_id: Only posts older than this one, by its id or its address.
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each post, such as
             ``author_id`` or ``referenced_tweets.id``. They arrive under the
@@ -179,8 +209,8 @@ class Users(_Query):
                 ],
                 "start_time": rfc3339(since),
                 "end_time": rfc3339(until),
-                "since_id": since_id,
-                "until_id": until_id,
+                "since_id": None if since_id is None else _post_id(since_id),
+                "until_id": None if until_id is None else _post_id(until_id),
                 **_post_options(fields, expansions, user_fields, media_fields),
             },
             params,
@@ -325,6 +355,41 @@ def _next(request: Request, token: Any) -> Request | None:
     else:
         name, other = "pagination_token", "next_token"
     return request.with_params(**{other: None, name: str(token)})
+
+
+def _username(value: Any) -> str:
+    """The username in ``name``, ``@name`` or the address of a profile."""
+    if isinstance(value, int):
+        raise ConfigurationError(
+            f"{value} is a number, which could be an id or a username: "
+            "give an id as id= or ids=, and a username as text"
+        )
+    found = address(value, *SITES)
+    if found is None:
+        return handle(value)
+    parts = found.parts
+    # Up to one of its tabs, such as /with_replies. A post has more to it.
+    if len(parts) not in (1, 2) or parts[0].lower() in _PAGES:
+        raise ConfigurationError(
+            f"{value!r} is not the address of a profile on X: "
+            "give a username, or an address like https://x.com/username"
+        )
+    return handle(parts[0])
+
+
+def _post_id(value: Any) -> Any:
+    """The id of a post, from the id or the address of the post."""
+    found = address(value, *SITES)
+    if found is None:
+        return filled(value)
+    # /<username>/status/<id>, /i/web/status/<id>, /statuses/<id>
+    for word, id in zip(found.parts[:3], found.parts[1:], strict=False):
+        if word in _STATUS and id.isdigit():
+            return id
+    raise ConfigurationError(
+        f"{value!r} is not the address of a post on X: "
+        "give the post's id, or an address like https://x.com/username/status/id"
+    )
 
 
 def _left(remaining: Any) -> bool:
@@ -566,7 +631,8 @@ class X(Client):
         With ``id``, ``.posts()`` goes straight to its own request and the
         user is never looked up, which saves the price of a user.
 
-        :param username: The handle, with or without the ``@``.
+        :param username: The handle, with or without the ``@``, or the address
+            of the profile.
         :param id: The numeric user id.
         :param fields: User fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with the user, such as
@@ -577,7 +643,7 @@ class X(Client):
         if (username is None) == (id is None):
             raise ConfigurationError("give a username or an id")
         if username is not None:
-            path = f"users/by/username/{segment(handle(username))}"
+            path = f"users/by/username/{segment(_username(username))}"
         else:
             path = f"users/{segment(id)}"
         options = _options(_user_options(fields, expansions), params)
@@ -597,14 +663,15 @@ class X(Client):
 
         X bills each user it returns.
 
-        :param usernames: Handles, with or without the ``@``.
+        :param usernames: Handles, with or without the ``@``, or the addresses
+            of profiles.
         :param ids: Numeric user ids.
         :param fields: User fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each user. They
             arrive under the user's ``includes`` key, and X bills each one.
         """
         options = _options(_user_options(fields, expansions), params)
-        names = unique(handle(name) for name in split_list(usernames))
+        names = unique(_username(name) for name in split_list(usernames))
         numbers = unique(str(number) for number in split_list(ids))
         return Users(
             self,
@@ -627,10 +694,10 @@ class X(Client):
         media_fields: Many = None,
         **params: Any,
     ) -> Posts:
-        """One post by id.
+        """One post, by id or by its address.
 
-        :param id: The numeric post id, which is also at the end of the post's
-            address.
+        :param id: The numeric post id, or the post's address
+            (``https://x.com/XDevelopers/status/<id>``).
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with the post, such as
             ``author_id`` or ``attachments.media_keys``. They arrive under the
@@ -640,7 +707,7 @@ class X(Client):
         :raises NotFoundError: When iterated, if there is no such post.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        return Posts(self, self._one(f"tweets/{segment(id)}", "post", options))
+        return Posts(self, self._one(f"tweets/{segment(_post_id(id))}", "post", options))
 
     def posts(
         self,
@@ -653,11 +720,11 @@ class X(Client):
         media_fields: Many = None,
         **params: Any,
     ) -> Posts:
-        """Several posts by id. Unknown and deleted ones are left out.
+        """Several posts, by id or by their addresses. Unknown and deleted ones are left out.
 
         X bills each post it returns.
 
-        :param ids: Numeric post ids.
+        :param ids: Numeric post ids, or the addresses of posts.
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each post, such as
             ``author_id`` or ``attachments.media_keys``. They arrive under the
@@ -666,7 +733,7 @@ class X(Client):
         :param media_fields: Fields of media that an expansion includes.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        numbers = unique(str(number) for number in split_list(ids))
+        numbers = unique(str(_post_id(post)) for post in split_list(ids))
         return Posts(self, self._lookup("tweets", "ids", numbers, options))
 
     def search(
@@ -705,8 +772,8 @@ class X(Client):
             The client sends at most one such request a second.
         :param since: Only posts made at or after this time.
         :param until: Only posts made before this time.
-        :param since_id: Only posts newer than the post with this id.
-        :param until_id: Only posts older than the post with this id.
+        :param since_id: Only posts newer than this one, by its id or its address.
+        :param until_id: Only posts older than this one, by its id or its address.
         :param sort: ``recency`` (the default) or ``relevancy``, which
             does not return every match.
         :param fields: Post fields to ask for, instead of the default set.
@@ -723,8 +790,8 @@ class X(Client):
                 "query": query,
                 "start_time": rfc3339(since),
                 "end_time": rfc3339(until),
-                "since_id": since_id,
-                "until_id": until_id,
+                "since_id": None if since_id is None else _post_id(since_id),
+                "until_id": None if until_id is None else _post_id(until_id),
                 "sort_order": sort,
                 **_post_options(fields, expansions, user_fields, media_fields),
             },

@@ -145,10 +145,18 @@ twitch.top_games(limit=5).streams(limit=20).users()
   value and refuses an empty one, `.` and `..`, which would make the path that
   of another endpoint.
 - Refuse an empty id or name in a parameter too: `filled(id)` for one that is
-  required, `filled_list(ids)` for one or several, and `refuse_empty(author=author)`
-  for one that can be left out. An unset variable in a shell gives empty text,
-  which many APIs take for a filter that was not given. `handle(name)` does the
-  same for the name of an account and drops the `@` in front of it.
+  required, `filled_list(names)` for one or several, and
+  `refuse_empty(author=author)` for one that can be left out. An unset variable
+  in a shell gives empty text, which many APIs take for a filter that was not
+  given. `handle(name)` does the same for the name of an account and drops the
+  `@` in front of it.
+- Use `split_list(ids)` for ids, account names, codes and tags of which there
+  can be several. It takes `"a,b"` as well as a list. Titles can have commas in
+  them, so use `filled_list` for those.
+- Take the address of a page wherever a method takes what the page is about.
+  `address(value, "x.com")` returns `None` for a name or an id, and the parts of
+  an address otherwise. Refuse an address of something else with a
+  `ConfigurationError` that says what is expected.
 - Take a URL that somebody typed apart with `split_url(url)`, which raises
   `ConfigurationError` for a malformed one. `urlsplit` alone is for the URLs of
   requests, which the client has checked.

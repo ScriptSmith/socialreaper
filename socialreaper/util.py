@@ -11,10 +11,11 @@ import sys
 import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from types import FunctionType
 from typing import Any, Literal, TypeVar
-from urllib.parse import SplitResult, quote, urlsplit
+from urllib.parse import SplitResult, parse_qsl, quote, unquote, urlsplit
 
 from .exceptions import ConfigurationError
 from .http import redact_params, split_query, without_userinfo
@@ -25,8 +26,10 @@ if sys.version_info >= (3, 14):
 __all__ = [
     "ISO_TIME",
     "UNIX_TIME",
+    "Address",
     "Order",
     "When",
+    "address",
     "check_extra_keywords",
     "chunks",
     "compact",
@@ -68,6 +71,10 @@ _YEAR = re.compile(r"\d{4}", re.ASCII)
 _TIMESTAMP = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", re.IGNORECASE
 )
+# The start of an address without its https://, which no id and no name of an account looks like.
+_HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+/", re.IGNORECASE)
+# What the hosts of a site's pages for phones and computers can start with.
+_SUBDOMAIN = re.compile(r"^(www|m|mobile)\.")
 _LINK = re.compile(r"<([^>]*)>((?:\s*;\s*[^,;]+)*)")
 _REL = re.compile(r'rel\s*=\s*"?([^";,]+)"?')
 
@@ -254,6 +261,41 @@ def split_url(url: str, what: str | None = None) -> SplitResult:
     except ValueError:
         shown = what or repr(without_userinfo(split_query(url)[0]))
         raise ConfigurationError(f"{shown} is not a valid URL") from None
+
+
+@dataclass(frozen=True)
+class Address:
+    """The address of a web page, taken apart. See :func:`address`."""
+
+    #: In lower case, without ``www.``, ``m.`` or ``mobile.``.
+    host: str
+    #: The segments of the path, unquoted and without empty ones.
+    parts: tuple[str, ...]
+    query: Mapping[str, str]
+    fragment: str
+
+
+def address(value: Any, *hosts: str) -> Address | None:
+    """``value`` taken apart if it is the address of a web page, and ``None`` for a name or an id.
+
+    ``x.com/NASA`` counts as one too. With ``hosts``, an address anywhere else
+    has no ``parts``, so that it is found to name nothing.
+
+    :raises ConfigurationError: As :func:`split_url` does.
+    """
+    text = str(value).strip()
+    if "://" not in text:
+        if not _HOST.match(text):
+            return None
+        text = f"https://{text}"
+    url = split_url(text)
+    host = (url.hostname or "").lower()
+    if host not in hosts:
+        host = _SUBDOMAIN.sub("", host)
+    parts = tuple(unquote(part) for part in url.path.split("/") if part)
+    if url.scheme.lower() not in ("http", "https") or (hosts and host not in hosts):
+        parts = ()
+    return Address(host, parts, dict(parse_qsl(url.query)), url.fragment)
 
 
 def listify(value: Any) -> list[Any]:

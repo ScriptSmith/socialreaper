@@ -55,13 +55,15 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import Order, When, compact, filled, handle, listify, split_url
+from ..util import Order, When, address, compact, filled, handle, listify, split_url
 from ._graph import graph_time, without_tokens
 
 __all__ = ["Threads"]
 
 Fields = str | Iterable[str] | None
 
+#: The hosts of Threads itself.
+SITES = ("threads.com", "threads.net")
 #: Most items the API returns in one page.
 PAGE = 100
 
@@ -411,6 +413,21 @@ def _fields(value: Fields, default: tuple[str, ...]) -> str:
     return ",".join(listify(value) or default)
 
 
+def _username(value: Any) -> str:
+    """The username in ``name``, ``@name`` or the address of a profile."""
+    found = address(value, *SITES)
+    if found is None:
+        return handle(value)
+    parts = found.parts
+    # Up to one of its tabs, such as /replies. A post has more to it.
+    if len(parts) not in (1, 2) or not parts[0].startswith("@"):
+        raise ConfigurationError(
+            f"{value!r} is not the address of a profile on Threads: "
+            "give a username, or an address like https://www.threads.com/@username"
+        )
+    return handle(parts[0])
+
+
 def _regain(response: Response) -> float | None:
     """Seconds until calls are accepted again, when a usage header says.
 
@@ -647,7 +664,7 @@ class Threads(Client):
         :param type: ``top`` for the most popular posts or ``recent`` for the newest.
         :param mode: ``keyword`` or ``tag``.
         :param media_type: Only ``text``, ``image`` or ``video`` posts.
-        :param author: Only posts by this username.
+        :param author: Only posts by this user, given as for :meth:`profile`.
         :param since: Only posts made at or after this time. See :meth:`Users.posts`.
         :param until: Only posts made before this time.
         :param limit: Most posts to return.
@@ -658,7 +675,7 @@ class Threads(Client):
             "search_type": type.upper(),
             "search_mode": mode.upper(),
             "media_type": media_type.upper() if media_type else None,
-            "author_username": None if author is None else handle(author),
+            "author_username": None if author is None else _username(author),
             "since": graph_time(since),
             "until": graph_time(until),
         }
@@ -677,10 +694,11 @@ class Threads(Client):
         hours, counting the requests of ``.posts()``, which skips the
         profile request itself.
 
-        :param username: The exact username, with or without the ``@``.
+        :param username: The exact username, with or without the ``@``, or the
+            address of the profile, ``https://www.threads.com/@<username>``.
         :raises NotFoundError: When iterated, if the API returns no profile.
         """
-        name = handle(username)
+        name = _username(username)
 
         def parse(response: Response) -> Page[Item]:
             body = response.json()

@@ -42,7 +42,7 @@ from ..query import (
     Query,
     Skippable,
 )
-from ..util import chunks, filled, filled_list, refuse_empty, split_list, unique
+from ..util import address, chunks, filled, filled_list, handle, split_list, unique
 
 __all__ = ["Kick"]
 
@@ -68,6 +68,28 @@ CATEGORY_BATCH = 25
 CATEGORY_FILTER = 25
 #: The largest page of categories or livestreams.
 PAGE = 1000
+
+#: The host of Kick's website.
+SITE = "kick.com"
+# What the addresses of its other pages start with, where a channel's has the slug.
+_PAGES = frozenset(
+    {
+        "auth",
+        "browse",
+        "categories",
+        "category",
+        "community-guidelines",
+        "dashboard",
+        "following",
+        "login",
+        "privacy-policy",
+        "search",
+        "settings",
+        "signup",
+        "terms-of-service",
+        "video",
+    }
+)
 
 # A valid app token gets the same 401 on these as a bad token gets anywhere.
 _USER_TOKEN_ONLY = ("/v1/kicks/", "/v1/channels/rewards", "/v1/ads/")
@@ -154,6 +176,35 @@ class Categories(_Query):
             ),
             Livestreams,
         )
+
+
+def _slug(value: Any) -> str:
+    """The slug of a channel, from the slug or the address of the channel."""
+    found = address(value, SITE)
+    if found is None:
+        return handle(value)
+    parts = found.parts
+    # Up to one of its tabs, such as /videos. A video or a clip has more to it.
+    if len(parts) not in (1, 2) or parts[0].lower() in _PAGES or "clip" in found.query:
+        raise ConfigurationError(
+            f"{value!r} is not the address of a channel on Kick: "
+            f"give the channel's slug, or an address like https://{SITE}/slug"
+        )
+    return handle(parts[0])
+
+
+# What gets a user or a category whose address is all there is.
+_FROM_CHANNEL = "start from channel() and follow users()"
+_BY_NAME = "find the category by its name with categories()"
+
+
+def _number(value: Any, instead: str) -> Any:
+    """``value`` as it is, unless it is an address, which has no id in it."""
+    if address(value) is not None:
+        raise ConfigurationError(
+            f"{value!r} has no id in it, and Kick looks for ids here: {instead}"
+        )
+    return filled(value)
 
 
 def _user_id(item: Item) -> Any:
@@ -332,14 +383,15 @@ class Kick(Client):
         With ``id``, edges such as ``.livestreams()`` skip the lookup and go
         straight to their own request.
 
-        :param slug: The channel's slug.
+        :param slug: The channel's slug, or its address.
         :param id: The broadcaster's user id, instead of a slug.
         :raises NotFoundError: When iterated, if there is no such channel.
         """
         if (slug is None) == (id is None):
             raise ConfigurationError("give a slug or an id")
-        refuse_empty(slug=slug, id=id)
-        selector = {"slug": slug} if slug is not None else {"broadcaster_user_id": id}
+        selector = (
+            {"slug": _slug(slug)} if slug is not None else {"broadcaster_user_id": filled(id)}
+        )
         node = self._one(CHANNELS, "channel", {**selector, **params})
         known = None if id is None else Fixed([{"broadcaster_user_id": id}])
         return Channels(self, node, known=known)
@@ -349,11 +401,12 @@ class Kick(Client):
 
         Kick returns them in its own order, not the order asked for.
 
-        :param slugs: Channel slugs.
+        :param slugs: The slugs or the addresses of channels.
         :param ids: Broadcaster user ids.
         """
+        names = [_slug(slug) for slug in split_list(slugs)]
         nodes = [
-            self._lookup(CHANNELS, "slug", split_list(slugs), CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "slug", names, CHANNEL_BATCH, params),
             self._lookup(CHANNELS, "broadcaster_user_id", split_list(ids), CHANNEL_BATCH, params),
         ]
         return Channels(self, Concat(nodes))
@@ -368,7 +421,7 @@ class Kick(Client):
         :param id: The numeric user id.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        node = self._one(USERS, "user", {"id": filled(id), **params})
+        node = self._one(USERS, "user", {"id": _number(id, _FROM_CHANNEL), **params})
         return Users(self, node, known=Fixed([{"user_id": id}]))
 
     def users(self, ids: Ids, /, **params: Any) -> Users:
@@ -376,7 +429,8 @@ class Kick(Client):
 
         :param ids: Numeric user ids.
         """
-        return Users(self, self._lookup(USERS, "id", split_list(ids), USER_BATCH, params))
+        numbers = [_number(id, _FROM_CHANNEL) for id in split_list(ids)]
+        return Users(self, self._lookup(USERS, "id", numbers, USER_BATCH, params))
 
     def category(self, id: int | str, /, **params: Any) -> Categories:
         """One category by id.
@@ -385,7 +439,7 @@ class Kick(Client):
             name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
-        node = self._one(CATEGORIES, "category", {"id": filled(id), **params})
+        node = self._one(CATEGORIES, "category", {"id": _number(id, _BY_NAME), **params})
         return Categories(self, node, known=Fixed([{"id": id}]))
 
     def categories(

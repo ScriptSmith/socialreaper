@@ -136,12 +136,17 @@ async for post in query:
 | --- | --- |
 | users | `posts(limit=..., exclude=, since=, until=, since_id=, until_id=)` |
 
-A positional string is a username, with or without the `@`. `user(id=...)`
-skips the lookup request when only `.posts()` is used, which saves the price
-of a user.
+A user is named by the username, with or without the `@`, or by the address of
+the profile on x.com or twitter.com. `x.user(12)` is refused, because 12 could
+be the id of one user and the username of another: write `id=12` or `"12"`.
+`user(id=...)` skips the lookup request when only `.posts()` is used, which
+saves the price of a user.
+
+A post is named by its id or its address: `x.post("20")` and
+`x.post("https://x.com/jack/status/20")` are the same post.
 
 `since` and `until` are times, of which `since` is inclusive and `until` is
-not. `since_id` and `until_id` are ids of posts, and neither post is included.
+not. `since_id` and `until_id` are posts, and neither post is included.
 
 ### Fields and expansions
 

@@ -139,9 +139,11 @@ async for pin in pinterest.boards().pins(metrics=True):
 | boards | `pins(creative_types=None, metrics=False)`, `sections()` |
 | sections | `pins()` |
 
-Boards and pins are named by their numeric ids, as the API returns them. The
-name in a board's web address does not work. `board(id)` skips the lookup
-request when only its edges are used.
+Boards and pins are named by their numeric ids, as the API returns them. A pin
+can also be given as its address, `https://www.pinterest.com/pin/<id>/`, on the
+Pinterest of any country. A `pin.it` link and the address of a board have no id
+in them and are refused; `boards()` returns the ids of boards. `board(id)` skips
+the lookup request when only its edges are used.
 
 Pinterest describes a section with an `id` and a `name` only. Each section
 returned here also has a `board_id`, which the module adds because a

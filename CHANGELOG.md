@@ -35,6 +35,11 @@ is final. The old names are gone without aliases.
 - `python -m socialreaper` runs the command.
 - `socialreaper help`, `help twitch` and `twitch help` do what `--help` does, and
   the general help names `socialreaper platforms`.
+- Addresses and `@name` work wherever GitHub, Hacker News, Kick, Pinterest,
+  Stack Exchange, Threads, Twitch and X take an account, a post, a repository or
+  a question, as in `x.post("https://x.com/jack/status/20")`. They did already on
+  Bluesky, Mastodon, Tumblr and YouTube. An address on another site, or of
+  something else on the same one, raises `ConfigurationError`.
 
 ### Changed: library
 

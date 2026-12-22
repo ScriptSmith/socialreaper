@@ -97,6 +97,10 @@ ranked = sorted(kick.livestreams(), key=lambda stream: stream["viewer_count"], r
 | livestreams | `channels()`, `users()`, `categories()` |
 | categories | `livestreams(language=)` |
 
+A channel is named by its slug, with or without an `@`, or by its address,
+`https://kick.com/<slug>`. Users and categories are named by their ids, which
+are not in any address. `categories(name)` finds the id of a category.
+
 A channel and its user are two views of one account: a channel's
 `broadcaster_user_id` is its user's `user_id`. Ids are user ids throughout;
 `channel(id=...)` and `channels(ids=...)` take the broadcaster's. Users cannot

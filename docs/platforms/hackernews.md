@@ -102,6 +102,9 @@ and stop making requests when the limit is reached. `items()` and the lists leav
 that have no item. `item(id)` and `user(name)` raise `NotFoundError` for one
 that does not exist; usernames are case-sensitive.
 
+An item and a user can also be given as an address on news.ycombinator.com, such
+as `hn.item("https://news.ycombinator.com/item?id=8863")`.
+
 Items from the official API have the fields its documentation lists: `id`,
 `type`, `by`, `time` (seconds since 1970), `text` and `title` (HTML), `url`,
 `score`, `kids` (the ids of the replies), `parent`, `descendants` (the number
