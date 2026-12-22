@@ -28,7 +28,7 @@ from socialreaper import (
     YouTube,
 )
 from socialreaper.cli import main
-from socialreaper.exceptions import ApiError, ConfigurationError, NotFoundError
+from socialreaper.exceptions import ApiError, ConfigurationError, NotFoundError, SchemaError
 from socialreaper.platforms import hackernews as hackernews_module
 from socialreaper.query import Fixed, Limited, Lookup, Node, Page, Paged
 from socialreaper.testing import MockTransport, instant, json_response
@@ -274,6 +274,88 @@ def test_a_place_whose_parent_is_gone_is_not_used():
     drop(0)(library)
     # p6 has comments of its own, and none of them is passed over.
     assert names(query.resume(checkpoint)) == names(query)
+
+
+class Lossy(Reader):
+    """Cannot tell how to go on after some of the pages."""
+
+    lost: Callable[[Request], bool]
+
+    def _page(self, response: Response) -> Page[Item]:
+        page = super()._page(response)
+        if page.next is None or not self.lost(response.request):
+            return page
+        return Page(page.items, problem=SchemaError("no cursor"))
+
+
+def lossy(lost: Callable[[Request], bool]) -> Lossy:
+    client = Lossy(transport=MockTransport(Library()), page_size=2)
+    client.lost = lost
+    instant(client)
+    return client
+
+
+def first_posts(request: Request) -> bool:
+    return request.url == "posts"
+
+
+def second_posts(request: Request) -> bool:
+    return request.url == "posts" and "cursor" in request.params
+
+
+def children(request: Request) -> bool:
+    return request.url.startswith(("comments/", "tags/"))
+
+
+@pytest.mark.parametrize(
+    ("chain", "lost"),
+    [
+        ("list", first_posts),
+        ("list", second_posts),
+        ("edge", second_posts),
+        ("edge", children),
+        ("filtered edge", children),
+        ("lookup", second_posts),
+        ("batch", children),
+    ],
+)
+def test_a_page_with_no_way_on_gives_its_items_once_and_fails_in_every_run(chain, lost):
+    client = lossy(lost)
+
+    def query(total: int | None = None) -> Query[Item]:
+        # A limit counts even when there is none, so that it can change between runs.
+        made = CHAINS[chain](client, None)
+        return Query(client, Limited(made._node, total))
+
+    def fails(query: Query[Item]) -> list[str]:
+        got: list[str] = []
+        try:
+            for item in query:
+                got += names([item])
+        except SchemaError:
+            return got
+        pytest.fail("it ended without the error")
+
+    want = fails(query())
+    assert 0 < len(want) < len(names(CHAINS[chain](reader(Library()), None)))
+    for taken in range(len(want) + 1):
+        first, checkpoint = stopped(query(), taken)
+        assert first + fails(query().resume(checkpoint)) == want, taken
+        # A limit that is reached first keeps the error away, until a run with a higher one.
+        first, checkpoint = stopped(query(taken), taken + 1)
+        assert first == want[:taken]
+        assert first + fails(query(100).resume(checkpoint)) == want, taken
+
+
+def test_a_query_goes_on_once_the_way_to_the_next_page_is_back():
+    client = lossy(lambda request: True)
+    iterator = iter(client.posts())
+    assert names([next(iterator), next(iterator)]) == ["p7", "p6"]
+    for _ in range(2):
+        with pytest.raises(SchemaError):
+            next(iterator)
+    client.lost = lambda request: False
+    assert names(iterator) == ["p5", "p4", "p3", "p2", "p1"]
 
 
 def rare(library: Library) -> None:
@@ -582,6 +664,14 @@ def youtube(request: Request) -> Response:
     return json_response({"items": items, **({"nextPageToken": following} if following else {})})
 
 
+def graphql(request: Request) -> Response:
+    numbers = [{"id": str(n)} for n in range(9)]
+    start = int(request.json["variables"]["cursor"] or 0)
+    info = {"hasNextPage": start + 2 < len(numbers), "endCursor": str(start + 2)}
+    issues = {"nodes": numbers[start : start + 2], "pageInfo": info}
+    return json_response({"data": {"issues": issues}})
+
+
 #: A client, and a query of it that takes a limit, for each kind of step.
 OWN: dict[str, tuple[Callable[..., Response], Callable[[Any, int | None], Query[Item]]]] = {
     "comments on Hacker News": (
@@ -616,6 +706,14 @@ OWN: dict[str, tuple[Callable[..., Response], Callable[[Any, int | None], Query[
         github,
         lambda transport, limit: (
             GitHub("the-token", transport=transport).user("a").repos().commits(limit=limit)
+        ),
+    ),
+    "a GraphQL connection": (
+        graphql,
+        lambda transport, limit: GitHub("the-token", transport=transport).graphql(
+            "query($cursor: String) { issues(first: 2, after: $cursor) { ... } }",
+            path="issues",
+            limit=limit,
         ),
     ),
     "replies on YouTube": (

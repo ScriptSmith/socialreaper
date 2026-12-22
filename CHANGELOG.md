@@ -40,7 +40,9 @@ is final. The old names are gone without aliases.
   since Twitch ignores an end that has no start.
 - A GraphQL query that does not select both `hasNextPage` and `endCursor`
   raises `ConfigurationError`, and a page that promises another without a
-  cursor raises `SchemaError`. Both used to end the collection quietly.
+  cursor raises `SchemaError`. Both used to end the collection quietly. The
+  items of the page come before the error, and a query that has reached its
+  limit by then does not raise it.
 - An OpenAPI description that cannot be read raises `ConfigurationError` or
   `ResponseError`, and a web page sent in its place is no longer cached.
 - `client.stats.retries` counts requests sent again after a throttle.
@@ -165,6 +167,8 @@ is final. The old names are gone without aliases.
   `Query._look_up` for edges, and `Ending` ends a list at an error that means it
   is over. `Page.carry` hands data from one page to the next. A step can yield
   a `Place` to record that it got further without an item.
+- `Page.problem` is an error that stands in the way of the next page. It is
+  raised after the items of the page, and only if another page is needed.
 - `Query._key` raises `SchemaError` for an item without an `id`, before a
   request is sent. Query classes whose items keep their id elsewhere have to
   override it.

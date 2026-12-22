@@ -187,6 +187,8 @@ class Page(Generic[T]):
     next: Request | None = None
     #: What :attr:`Paged.parse` is given along with the next page.
     carry: Any = None
+    #: An error to raise when another page is needed. ``next`` is not followed then.
+    problem: Exception | None = None
 
 
 Flow: TypeAlias = Generator[Effect | Emit[T] | Place, Any, State | None]
@@ -349,6 +351,13 @@ class Paged(Node[T]):
     the :attr:`Page.carry` that it returned for the page before. Checkpoints
     keep it, so it has to be JSON data, and ``parse`` must not change it.
 
+    When a response has items but no way to get the page after it, such as
+    one that says there is another page and gives no cursor, ``parse``
+    returns the error as :attr:`Page.problem` instead of raising it. The
+    items of the page come first, and the error is raised after them, unless
+    a limit has stopped the query by then. A run that continues from there
+    asks for the same page again, to see whether the problem is still there.
+
     A checkpoint within a page holds the ids of the items given from it, so
     that a page that has gained or lost items by the time it is asked for
     again continues with those not given yet. An item given before that has
@@ -381,8 +390,10 @@ class Paged(Node[T]):
             after = DONE if following is None else self._place(following, moved, page.carry)
             for position, (item, name) in enumerate(items, 1):
                 given = [*given, name]
-                last = position == len(items)
+                last = position == len(items) and page.problem is None
                 yield Emit(item, after if last else self._place(request, given, carry))
+            if page.problem is not None:
+                raise page.problem
             if not items and following is not None:
                 yield Place(after)
             given, request, carry = moved, following, page.carry

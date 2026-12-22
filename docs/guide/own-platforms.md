@@ -208,6 +208,13 @@ running the generator again and dropping the items it gave before.
 A `Paged` step whose pages cannot be read on their own, such as a list that
 repeats items of the page before, can hand data from each page to the next
 with `carry`.
+
+When a page has items but no way to get the next one, such as a response that
+says there are more and gives no cursor, return the error with the items:
+`Page(items, problem=error)`. `Paged` gives the items and then raises the
+error, and a query whose limit is reached by then never sees it. An error
+raised while the page is read loses the items.
+
 {class}`~socialreaper.query.Limited` stops another step after a number of
 items, and {class}`~socialreaper.query.Ending` ends one at an error that means
 the list is over.

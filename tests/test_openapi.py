@@ -519,13 +519,11 @@ def test_graphql_a_missing_object_is_empty_and_bad_queries_are_explained():
 )
 def test_graphql_page_info_needs_both_fields(info):
     page = {"data": {"repo": {"issues": {"nodes": [{"n": 1}, {"n": 2}], "pageInfo": info}}}}
-    client, transport = graphql_client([page, page])
+    client, _ = graphql_client([page])
+    iterator = iter(Query(client, GraphQL("https://toy.test/graphql", QUERY, path="repo.issues")))
+    assert [next(iterator), next(iterator)] == [{"n": 1}, {"n": 2}]
     with pytest.raises(ConfigurationError, match="must select pageInfo"):
-        Query(client, GraphQL("https://toy.test/graphql", QUERY, path="repo.issues")).collect()
-    # One page is enough when the limit is reached on it.
-    node = GraphQL("https://toy.test/graphql", QUERY, path="repo.issues", limit=2)
-    assert Query(client, node).collect() == [{"n": 1}, {"n": 2}]
-    assert len(transport.requests) == 2
+        next(iterator)
 
 
 @pytest.mark.parametrize("cursor", [None, ""])
@@ -533,10 +531,43 @@ def test_graphql_another_page_without_a_cursor_is_a_schema_error(cursor):
     page = connection([1, 2], "c1")
     page["data"]["repo"]["issues"]["pageInfo"]["endCursor"] = cursor
     client, _ = graphql_client([page])
-    query = Query(client, GraphQL("https://toy.test/graphql", QUERY, path="repo.issues"))
+    iterator = iter(Query(client, GraphQL("https://toy.test/graphql", QUERY, path="repo.issues")))
+    assert [next(iterator), next(iterator)] == [{"n": 1}, {"n": 2}]
     with pytest.raises(SchemaError, match="has another page but no endCursor") as caught:
-        query.collect()
+        next(iterator)
     assert caught.value.response is not None
+    assert caught.value.checkpoint == iterator.checkpoint
+
+
+@pytest.mark.parametrize(
+    ("info", "error"),
+    [
+        ({"hasNextPage": True}, ConfigurationError),
+        ({"hasNextPage": True, "endCursor": None}, SchemaError),
+    ],
+)
+@pytest.mark.parametrize("total", [False, True], ids=["limit", "total"])
+def test_graphql_a_limit_reached_in_time_needs_no_next_page(collect, info, error, total):
+    pages = {None: connection([1, 2], "c1"), "c1": connection([3, 4], "c2")}
+    pages["c1"]["data"]["repo"]["issues"]["pageInfo"] = info
+    client = Toy(
+        transport=MockTransport(
+            lambda request: json_response(pages[request.json["variables"]["cursor"]])
+        )
+    )
+
+    def query(limit: int) -> Query[Any]:
+        node = GraphQL(
+            "https://toy.test/graphql", QUERY, path="repo.issues", limit=None if total else limit
+        )
+        return Query(client, node).limit(limit) if total else Query(client, node)
+
+    assert collect(query(4)) == [{"n": n} for n in range(1, 5)]
+    iterator = iter(query(4))
+    assert len(list(iterator)) == 4
+    # The list has not ended there, so a higher limit does not pass for the end of it.
+    with pytest.raises(error):
+        collect(query(5).resume(iterator.checkpoint))
 
 
 def test_graphql_can_yield_edges():

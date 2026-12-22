@@ -37,6 +37,7 @@ from socialreaper.query import (
     Mapped,
     Nested,
     Node,
+    Page,
     Paged,
     _fingerprint,
 )
@@ -355,6 +356,27 @@ def test_raise_errors_turns_off_an_edges_own_skipping(collect):
     assert ids(collect(lenient)) == ["p0c0", "p2c0"]
     with pytest.raises(NotFoundError):
         collect(lenient.raise_errors())
+
+
+def test_a_problem_with_the_next_page_ends_one_parent_after_its_items(collect):
+    client, _, _ = toy(ToyServer(posts=2, comments=3, page_size=2))
+    problem = NotFoundError("the rest is gone")
+
+    def comments(limit: int | None = None) -> Query[Any]:
+        def child(post: Any) -> Node[Any]:
+            def parse(response: Any) -> Page[Any]:
+                return Page(client._page(response).items, problem=problem)
+
+            return Limited(Paged(Request.get(f"posts/{post['id']}/comments"), parse), limit)
+
+        return client.posts()._each(child, Query)
+
+    with pytest.raises(NotFoundError, match="the rest is gone"):
+        collect(comments())
+    assert ids(collect(comments().limit(2))) == ["p0c0", "p0c1"]
+    assert ids(collect(comments().skip_errors())) == ["p0c0", "p0c1", "p1c0", "p1c1"]
+    # A step that reaches its own limit first goes on to the next parent.
+    assert ids(collect(comments(limit=2))) == ["p0c0", "p0c1", "p1c0", "p1c1"]
 
 
 def test_with_parent_reaches_through_a_total_limit(collect):

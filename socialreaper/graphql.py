@@ -119,20 +119,20 @@ class GraphQL(Node[Item]):
             )
         info = connection.get("pageInfo")
         if not (isinstance(info, dict) and "hasNextPage" in info and "endCursor" in info):
-            if self.limit is not None and len(nodes) >= self.limit:
-                return Page(nodes)
-            raise ConfigurationError(
+            problem: Exception = ConfigurationError(
                 f"to page through {self.path!r} the query must select "
                 "pageInfo { hasNextPage endCursor }"
             )
+            return Page(nodes, problem=problem)
         if not info["hasNextPage"]:
             return Page(nodes)
         if not info["endCursor"]:
-            raise client._fail(
+            problem = client._fail(
                 response,
                 SchemaError,
                 message=f"the connection at {self.path!r} has another page but no endCursor",
             )
+            return Page(nodes, problem=problem)
         return Page(nodes, self._request(str(info["endCursor"])))
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:

@@ -104,6 +104,11 @@ in a `$cursor` variable and select `pageInfo { hasNextPage endCursor }`
 there. A `cursor` among the variables starts the connection after it.
 Without `path` the query is sent once and its `data` is the only item.
 
+If the query or the response lacks what the next page needs, the items so far
+come first, and then a {class}`~socialreaper.ConfigurationError` or
+{class}`~socialreaper.SchemaError` that says what is missing. A `limit` that
+is reached before that needs no next page, so there is no error.
+
 Items are the connection's `nodes`, or the `node` of each of its `edges`.
 For fields that belong to the edge itself, such as when a repository was
 starred, pass `edges=True` to get the edges whole.
