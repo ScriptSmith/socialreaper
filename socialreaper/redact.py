@@ -25,6 +25,9 @@ from urllib.parse import quote, quote_plus, unquote, unquote_plus
 
 REDACTED = "REDACTED"
 
+#: What :meth:`Redactor.without_held` gives for a value of which nothing is left.
+TAKEN_OUT: Any = object()
+
 #: Endings of names whose values are credentials, such as ``X-Goog-Api-Key`` and
 #: ``my_api_key``. A plain ``_token`` is not one of them, since ``page_token`` and
 #: ``next_token`` say where a page is.
@@ -315,6 +318,40 @@ class Redactor:
             for value in values:
                 yield from self.credentials(value)
 
+    # -- in a request to another host -------------------------------------
+
+    def without_held(self, value: Any, under: str = "") -> Any:
+        """``value``, such as parameters or a body, without the credentials that the client holds.
+
+        They are taken out at any depth, under any name of a credential. What the client
+        does not hold is the caller's own and stays, and so does a value whose name says
+        nothing.
+
+        :param under: The name of a credential that ``value`` is under, if there is one.
+        """
+        if isinstance(value, Mapping):
+            fields = {
+                name: self.without_held(item, str(name) if self.named(name) else under)
+                for name, item in value.items()
+            }
+            return {name: item for name, item in fields.items() if item is not TAKEN_OUT}
+        if isinstance(value, (list, tuple)):
+            items = [self.without_held(item, under) for item in value]
+            kept = [item for item in items if item is not TAKEN_OUT]
+            return kept if kept or not items else TAKEN_OUT
+        if not under or value is None or isinstance(value, bool):
+            return value
+        text = str(value)
+        if self._can_be_cursor(under):
+            # The number of a page can be the same as a cookie that says little.
+            return TAKEN_OUT if len(text) >= 4 and self._holds(text) else value
+        return TAKEN_OUT if self._holds(text) or self.text(text) != text else value
+
+    def _can_be_cursor(self, name: Any) -> bool:
+        """Whether the parameter ``name``, that of a credential, can be one of a page cursor too."""
+        words = _words(name)
+        return words in _CURSOR_NAMES and words not in self.names
+
     # -- in a text --------------------------------------------------------
 
     def text(self, text: str, *more: Any) -> str:
@@ -423,16 +460,16 @@ class Redactor:
         same = value == first
         if not self.hides(name, value, header=part == "headers"):
             return same and isinstance(value, str) and self.text(value) != value
-        if part == "params":
-            words = _words(name)
-            ambiguous = words in _CURSOR_NAMES and words not in self.names
-        else:
-            ambiguous = part != "headers"
+        ambiguous = self._can_be_cursor(name) if part == "params" else part != "headers"
         return same or not ambiguous or self._holds(value)
 
     def _holds(self, value: Any) -> bool:
-        """Whether ``value`` is a credential of the client, in any of its forms."""
-        forms = {form for held in self._held() if isinstance(held, str) for form in _forms(held)}
+        """Whether ``value`` is a credential of the client, in any of its forms.
+
+        A ``+`` that an API puts into a link without encoding it reads as a space.
+        """
+        given = [held for held in self._held() if isinstance(held, str)]
+        forms = {form for held in given for form in (*_forms(held), unquote_plus(held))}
         return any(str(item) in forms for item in (value if isinstance(value, list) else [value]))
 
     # -- in the log of httpx ----------------------------------------------

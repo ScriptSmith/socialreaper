@@ -142,9 +142,10 @@ class Auth:
     def credential_params(self) -> tuple[str, ...]:
         """Names of the query parameters that :meth:`apply` puts credentials in.
 
-        The client hides their values, and keeps them out of checkpoints, also
-        where the API repeats them, such as in the link to the next page. The
-        usual names, such as ``api_key``, need no mention.
+        The client hides their values, and keeps them out of checkpoints and
+        away from hosts that may not receive credentials, also where the API
+        repeats them, such as in the link to the next page. The usual names,
+        such as ``api_key``, need no mention.
         """
         return ()
 

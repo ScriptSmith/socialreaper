@@ -329,8 +329,9 @@ class Signed(Auth):
         return ("proof",)
 ```
 
-APIs often repeat such parameters in the link to the next page, and without
-`credential_params` they would be in the checkpoint. The value alone does not
+APIs often repeat such parameters in the link to the next page. Without
+`credential_params` they would be in the checkpoint, and would go along if the link
+leads to a host that may not receive credentials. The value alone does not
 decide there, since a value that is not a credential can be the same as one by
 chance, such as the id of a user that is also in a cookie.
 

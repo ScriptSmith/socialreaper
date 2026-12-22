@@ -899,7 +899,10 @@ class Client:
         Headers that hold credentials, such as an ``Authorization`` the caller
         set, are dropped at a redirect to another origin that may not receive
         credentials. Parameters that the auth added are dropped from a
-        location that repeats them, and added again where they may go.
+        location that repeats them, and added again where they may go. A
+        request to a host that may not receive credentials goes without those
+        that this client holds, if the link that led there or the caller put
+        one into its parameters or its body.
 
         The response returned holds the request of the last step without
         credentials, and no ``Set-Cookie`` headers. Its ``credentials_sent``
@@ -908,7 +911,8 @@ class Client:
         :param ensure: Fetch credentials first if the auth is not ready.
             ``False`` sends the credentials held so far, which is how an
             auth's :meth:`~socialreaper.auth.Auth.acquire` sends requests
-            that the session it is starting should go along with.
+            that the session it is starting should go along with. What such a
+            request holds itself goes to the host that the auth sends it to.
         :param applied: Gets how many times credentials had been forgotten or
             fetched, each time they were added.
         """
@@ -930,6 +934,8 @@ class Client:
                     trusted = True
                     if applied is not None:
                         applied.append(self._renewals)
+                elif ensure and not self._credentials_for(request):
+                    outgoing = request = _without_held(self, request)
                 self.stats.requests += 1
             response: Response = yield Send(outgoing)
             if trusted:
@@ -1205,7 +1211,8 @@ def _onward(client: Client, following: Request, sent_to: str) -> Request:
     """``following``, which a server named, without the credentials that may not go there.
 
     Its headers are those of a request that went to ``sent_to``. The ones that
-    hold credentials are dropped at another origin that may not receive any.
+    hold credentials are dropped at another origin that may not receive any, and
+    so are the credentials of the client in its parameters and its body.
     A malformed URL stays as it is, and is refused when it is to be sent.
     """
     if not _readable(following.url):
@@ -1217,7 +1224,20 @@ def _onward(client: Client, following: Request, sent_to: str) -> Request:
     kept = {
         name: value for name, value in following.headers.items() if not named(name, header=True)
     }
-    return following.replace(headers=kept)
+    return _without_held(client, following.replace(headers=kept))
+
+
+def _without_held(client: Client, request: Request) -> Request:
+    """``request`` without the credentials of ``client`` in its parameters and its body.
+
+    An API can repeat the key that it was sent in a link to another host.
+    """
+    take_out = client._redactor.without_held
+    return request.replace(
+        params=take_out(request.params),
+        json=take_out(request.json),
+        data=take_out(request.data),
+    )
 
 
 def _without_added(following: Request, request: Request, outgoing: Request) -> Request:

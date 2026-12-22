@@ -390,7 +390,10 @@ is final. The old names are gone without aliases.
 - `Authorization`, `Cookie` and API key headers passed to `fetch`, `paginate`
   or `send` are dropped when a redirect leaves the platform's own hosts.
 - An API key sent as a parameter no longer goes to another host, or over plain
-  HTTP, when a redirect repeats it in its address.
+  HTTP, when a redirect or the link to the next page repeats it in its address. Nor
+  does any other credential that the client holds, in the parameters or the body of a
+  request, also if you put it there yourself. A key of your own that the client does
+  not hold goes where you send it.
 - `Authorization` and similar headers passed to GitHub's `paginate` are dropped
   when the link to the next page leads to another host.
 - With a base URL that names a port, credentials go only to that port.

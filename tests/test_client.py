@@ -1851,6 +1851,108 @@ def test_a_redirect_keeps_the_parameters_that_the_auth_did_not_add():
     }
 
 
+class Linked(Client):
+    """Its API gives the address of the next page."""
+
+    base_url = "https://api.test"
+
+    def _page(self, response):
+        body = response.json()
+        following = Request.from_url(body["next"]) if body.get("next") else None
+        return Page(body["items"], following)
+
+
+@pytest.mark.parametrize("arrives", ["next link", "redirect", "redirect of another host"])
+@pytest.mark.parametrize(
+    ("link", "sent"),
+    [
+        ("https://new.test/y?q=cats&app_key=s3cret%2Fa%2Bb", {"q": "cats"}),
+        ("https://new.test/y?q=cats&app_key=s3cret/a+b", {"q": "cats"}),
+        ("https://new.test/y?q=cats&App-Key=s3cret%252Fa%252Bb", {"q": "cats"}),
+        ("https://new.test/y?app_key=mine&app_key=s3cret%2Fa%2Bb", {"app_key": ["mine"]}),
+        ("https://new.test/y?token=s3cret%2Fa%2Bb&page_token=2", {"page_token": "2"}),
+        ("http://api.test/y?q=cats&app_key=s3cret%2Fa%2Bb", {"q": "cats"}),
+        (
+            "https://new.test/y?app_key=mine&token=2&key=a",
+            {"app_key": "mine", "token": "2", "key": "a"},
+        ),
+    ],
+)
+def test_a_link_that_repeats_the_key_does_not_take_it_to_another_host(collect, arrives, link, sent):
+    def handle(request: Request):
+        if request.url.endswith("/y"):
+            return json_response({"items": []})
+        if arrives == "next link":
+            return json_response({"items": [{"id": 1}], "next": link})
+        if arrives == "redirect" or request.url.endswith("/hop"):
+            return json_response(None, 302, {"Location": link})
+        return json_response(None, 307, {"Location": "https://new.test/hop"})
+
+    transport = MockTransport(handle)
+    auth = QueryAuth("app_key", "s3cret/a+b")
+    collect(Linked(auth, transport=transport).paginate("x"))
+    assert transport.requests[0].params == {"app_key": "s3cret/a+b"}
+    assert transport.requests[-1].url == link.partition("?")[0]
+    assert transport.requests[-1].params == sent
+
+
+@pytest.mark.parametrize("url", ["https://new.test/x", "http://api.test/x"])
+def test_what_the_client_holds_goes_to_no_other_host_wherever_the_caller_put_it(url):
+    transport = MockTransport(lambda request: json_response({}))
+    client = Linked(BearerAuth("s3cret-token"), transport=transport)
+    given = {
+        "params": {"access_token": "s3cret-token", "q": "s3cret-token"},
+        "json": {
+            "auth": [{"token": ["s3cret-token"], "id": 1}],
+            "secret": {"value": "s3cret-token"},
+        },
+        "data": {"api_key": "s3cret-token", "password": "mine", "secret": ["s3cret-token", "mine"]},
+    }
+    client.send(Request("POST", url, **given))
+    client.send(Request("POST", "x", **given))
+    other, own = transport.requests
+    assert (other.params, other.json, other.data) == (
+        {"q": "s3cret-token"},
+        {"auth": [{"id": 1}], "secret": {}},
+        {"password": "mine", "secret": ["mine"]},
+    )
+    assert (own.params, own.json, own.data) == tuple(given.values())
+
+
+def test_a_redirect_does_not_take_a_credential_in_a_body_to_another_host():
+    location = "https://new.test/x"
+    transport = MockTransport([json_response(None, 307, {"Location": location}), json_response({})])
+    client = Linked(QueryAuth("app_key", "s3cret-key"), transport=transport)
+    client.fetch("x", method="POST", json={"app_key": "s3cret-key", "q": "cats"})
+    first, then = transport.requests
+    assert (first.json, then.json) == ({"app_key": "s3cret-key", "q": "cats"}, {"q": "cats"})
+
+
+@pytest.mark.parametrize("credentials", [True, False])
+def test_an_auth_can_send_what_it_holds_to_another_host(credentials):
+    class Renewed(QueryAuth):
+        def ready(self, now):
+            return self.value == "new-key"
+
+        def acquire(self, client):
+            request = Request.get("https://login.test/renew", app_key=self.value)
+            response = yield from client._follow(request, credentials=credentials, ensure=False)
+            self.value = response.json()["key"]
+
+        def secrets(self):
+            return ("old-key", self.value)
+
+    away = {"Location": "https://new.test/x?app_key=old-key&step=2"}
+    answers = [json_response(None, 302, away), json_response({"key": "new-key"}), json_response({})]
+    transport = MockTransport(answers)
+    Linked(Renewed("app_key", "old-key"), transport=transport).fetch("x")
+    assert [(request.url, request.params) for request in transport.requests] == [
+        ("https://login.test/renew", {"app_key": "old-key"}),
+        ("https://new.test/x", {"step": "2"}),
+        ("https://api.test/x", {"app_key": "new-key"}),
+    ]
+
+
 def test_a_client_can_be_used_in_one_event_loop_after_another():
     with serve(Answer) as (address, _):
         client = Toy(base_url=address, retry=Retry(attempts=0))
