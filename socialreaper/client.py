@@ -53,7 +53,19 @@ from .http import (
     without_userinfo,
 )
 from .openapi import OpenAPI, Operation
-from .query import Flow, Item, Limited, Node, Page, Paged, Query, State, run_async, run_sync
+from .query import (
+    Flow,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    State,
+    _check_limit,
+    run_async,
+    run_sync,
+)
 from .ratelimit import RateLimit, RateLimiter
 from .retry import Retry, RetryPolicy
 from .transport import (
@@ -612,7 +624,10 @@ class Client:
 
         The endpoint's ``maximum``, cut to :attr:`page_size` if that is set,
         then to ``limit`` if there is one, and never below ``minimum``.
+
+        :raises ConfigurationError: If ``limit`` is not a whole number.
         """
+        _check_limit(limit)
         size = maximum if self.page_size is None else min(maximum, self.page_size)
         if limit is not None:
             size = min(size, limit)

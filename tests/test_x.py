@@ -388,7 +388,7 @@ def test_limit_has_no_default_where_every_item_is_billed():
         client.search("python")
     with pytest.raises(TypeError, match="limit"):
         client.user(id=1).posts()
-    with pytest.raises(ConfigurationError, match="limit must be a number"):
+    with pytest.raises(ConfigurationError, match="limit must be a whole number"):
         client.search("python", limit="all")
 
 

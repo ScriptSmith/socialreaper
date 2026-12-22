@@ -44,7 +44,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Custom, Fixed, Item, Limited, Mapped, Node, Page, Paged, Query
+from ..query import Custom, Fixed, Item, Limited, Mapped, Node, Page, Paged, Query, _check_limit
 from ..ratelimit import RateLimit
 from ..util import compact, listify, segment
 
@@ -393,6 +393,7 @@ class Pinterest(Client):
         :param trend_type: ``growing``, ``monthly``, ``yearly`` or ``seasonal``.
         :param limit: Most keywords to return. Pinterest gives 50 at most.
         """
+        _check_limit(limit)
         options = {} if limit is None else {"limit": max(1, min(limit, TRENDS_LIMIT))}
         path = f"trends/keywords/{segment(region)}/top/{segment(trend_type)}"
         request = Request("GET", path, {**options, **params})

@@ -1180,6 +1180,36 @@ def test_a_step_can_return_its_own_class_without_quotes(collect, monkeypatch):
     assert json.loads(out.getvalue()) == {"id": "a.1"}
 
 
+_UNRESOLVED = """
+from typing import TYPE_CHECKING
+
+from socialreaper import Client, Query
+from socialreaper.query import Fixed, Limited
+
+if TYPE_CHECKING:
+    from nowhere import Region
+
+
+class Unresolved(Client):
+    name = "unresolved"
+    base_url = "https://unresolved.test"
+
+    def posts(self, *, region: Region = None, limit: int | None = None) -> Query:
+        return Query(self, Limited(Fixed([{"id": 1}, {"id": 2}]), limit))
+"""
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="such a class cannot be made before 3.14")
+def test_a_step_can_name_a_type_that_only_a_type_checker_imports(collect, monkeypatch):
+    module = types.ModuleType("unresolved")
+    monkeypatch.setitem(sys.modules, "unresolved", module)
+    exec(compile(_UNRESOLVED, "unresolved.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+    client = module.Unresolved()
+    assert collect(client.posts(limit=1)) == [{"id": 1}]
+    with pytest.raises(ConfigurationError, match="limit must be a whole number"):
+        client.posts(limit="1")
+
+
 def test_flow_and_state_are_public_and_work_at_run_time():
     import socialreaper.query as query
 

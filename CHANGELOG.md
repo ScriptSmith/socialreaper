@@ -91,6 +91,11 @@ is final. The old names are gone without aliases.
   they did nothing. They also raise it when an item already has something else
   under the key, which they used to replace. On Tumblr, `post_id` is such a key
   for the notes of a post, since a reblog has a `post_id` of its own.
+- `skip_errors()` and every `limit` check what they are given at once and raise
+  `ConfigurationError`. `skip_errors(404)` used to fail when the first error came,
+  and `skip_errors(ValueError)` never skipped anything. `limit="3"` failed after
+  the first request, and `limit=2.5` gave three items. `skip_errors()` takes
+  classes of `ApiError`, so `skip_errors(Exception)` is refused too.
 - An OpenAPI description that cannot be read raises `ConfigurationError` or
   `ResponseError`, and a web page sent in its place is no longer cached.
 - `client.stats.retries` counts requests sent again after a throttle.

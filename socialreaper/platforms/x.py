@@ -37,7 +37,7 @@ from ..exceptions import (
     _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
+from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query, _check_limit
 from ..ratelimit import RateLimit
 from ..util import ISO_TIME, When, listify, rfc3339, segment, unique
 
@@ -147,7 +147,6 @@ class Users(_Query):
         :param user_fields: Fields of users that an expansion includes.
         :param media_fields: Fields of media that an expansion includes.
         """
-        _check(limit)
         client = self._client
         options = _options(
             {
@@ -296,11 +295,6 @@ def _options(friendly: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str
         merged.pop(POST_FIELDS, None)
     cleaned = {name: _csv(value) for name, value in merged.items()}
     return {name: value for name, value in cleaned.items() if value is not None}
-
-
-def _check(limit: int | None) -> None:
-    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
-        raise ConfigurationError("limit must be a number, or None for everything")
 
 
 def _next(request: Request, token: Any) -> Request | None:
@@ -710,7 +704,7 @@ class X(Client):
         :param user_fields: Fields of users that an expansion includes.
         :param media_fields: Fields of media that an expansion includes.
         """
-        _check(limit)
+        _check_limit(limit)
         options = _options(
             {
                 "query": query,

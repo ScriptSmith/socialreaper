@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import gc
 import json
 import os
@@ -530,6 +531,71 @@ def test_map_and_where_refuse_what_is_not_a_function():
     for method in (posts.map, posts.where):
         with pytest.raises(ConfigurationError, match="takes a function, not None"):
             method(None)  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize("rule", [404, "NotFoundError", None, (NotFoundError,), ValueError])
+def test_skip_errors_refuses_what_can_never_match_an_error(rule):
+    comments = toy()[0].posts().comments()
+    with pytest.raises(ConfigurationError, match=r"takes ApiError, its subclasses and functions"):
+        comments.skip_errors(NotFoundError, rule)
+
+
+@pytest.mark.parametrize("fn", [later, stream, Later()])
+def test_skip_errors_refuses_async_functions(fn):
+    with pytest.raises(ConfigurationError, match="not an async one: it is called as each error"):
+        toy()[0].posts().comments().skip_errors(fn)
+
+
+@pytest.mark.parametrize("limit", ["3", 2.5, True, [3], float("inf")])
+def test_a_limit_that_is_not_a_whole_number_is_refused_before_any_request(limit):
+    client = searchable()
+    for ask in (
+        lambda: client.posts().limit(limit),
+        lambda: client.posts().comments(limit=limit),
+        lambda: client.posts(limit=limit),
+        lambda: client.search("cats", limit=limit),
+        lambda: client.paginate("posts", limit=limit),
+        lambda: client.call("posts/list", limit=limit),
+    ):
+        with pytest.raises(ConfigurationError, match=r"limit must be a whole number.* not "):
+            ask()
+    assert client._transport.requests == []
+
+
+def test_a_limit_can_be_none_or_a_whole_number_of_another_kind(collect):
+    @functools.total_ordering
+    class Int64:
+        """What the limit needs of a number that is not an ``int``, such as numpy's."""
+
+        def __init__(self, value: int) -> None:
+            self.value = value
+
+        def __index__(self) -> int:
+            return self.value
+
+        def __eq__(self, other: object) -> bool:
+            return self.value == other
+
+        def __lt__(self, other: Any) -> bool:
+            return self.value < other
+
+    client = searchable()
+    assert len(collect(client.posts(limit=None).comments(limit=None).limit(None))) == 10
+    three: Any = Int64(3)
+    assert ids(collect(client.search("cats", limit=three))) == ["p0", "p1", "p2"]
+    assert ids(collect(client.posts().limit(three))) == ["p0", "p1", "p2"]
+
+
+def test_a_limit_that_goes_to_the_api_can_be_anything():
+    class Loose(Toy):
+        def feed(self, **params: Any) -> Posts:
+            return Posts(self, Paged(Request.get("posts", **params), self._page))
+
+    transport = MockTransport(ToyServer(posts=1))
+    with pytest.warns(UserWarning, match="has no limit"):
+        query = Loose(transport=transport).feed(limit="max")
+    assert ids(query.collect()) == ["p0"]
+    assert transport.requests[0].params == {"limit": "max"}
 
 
 def test_where_refuses_a_function_that_gives_something_to_await(collect):

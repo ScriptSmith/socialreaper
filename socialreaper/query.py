@@ -36,7 +36,17 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Generic, NamedTuple, TypeAlias, TypeVar, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Final,
+    Generic,
+    NamedTuple,
+    SupportsIndex,
+    TypeAlias,
+    TypeVar,
+    cast,
+)
 
 from .exceptions import (
     ApiError,
@@ -64,7 +74,7 @@ from .http import (
     without_userinfo,
 )
 from .transport import TransportError
-from .util import check_extra_keywords, get
+from .util import _signature, check_extra_keywords, get
 
 if TYPE_CHECKING:
     import os
@@ -1248,20 +1258,33 @@ def _without_shaping(node: Node[Any]) -> Node[Any]:
     return node.node if isinstance(node, (Mapped, Filtered)) else node
 
 
-def _check_function(method: str, fn: Any) -> None:
+def _check_function(method: str, fn: Any, takes: str = "a function", each: str = "item") -> None:
     """Refuse ``fn`` for ``method`` unless it is an ordinary function to call on each item.
 
+    :param takes: What the method takes, for the error.
+    :param each: What the function is called on.
     :raises ConfigurationError: If it is not callable, or is ``async def``.
     """
     if not callable(fn):
-        raise ConfigurationError(f"{method}() takes a function, not {fn!r}")
+        raise ConfigurationError(f"{method}() takes {takes}, not {fn!r}")
     if any(
         inspect.iscoroutinefunction(candidate) or inspect.isasyncgenfunction(candidate)
         for candidate in (fn, type(fn).__call__)
     ):
         raise ConfigurationError(
             f"{method}() takes an ordinary function, not an async one: it is called as each "
-            "item arrives"
+            f"{each} arrives"
+        )
+
+
+def _check_limit(limit: Any) -> None:
+    """Refuse a limit that is neither a whole number nor ``None``.
+
+    :raises ConfigurationError: If it is something else, such as a string or a fraction.
+    """
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, SupportsIndex)):
+        raise ConfigurationError(
+            f"limit must be a whole number, or None for no limit, not {limit!r}"
         )
 
 
@@ -1553,7 +1576,14 @@ class Query(Generic[T]):
 
         Called for each public method of a client or query class; see
         :func:`~socialreaper.util.check_extra_keywords`.
+
+        :raises ConfigurationError: If the method was given a limit that is
+            not a whole number.
         """
+        method = getattr(type(owner), name, None)
+        # A method without a limit sends a keyword of that name to the API as it is.
+        if method is not None and "limit" in _signature(method).parameters:
+            _check_limit(named.get("limit"))
         self._note_limit(owner, name, named.get("limit"))
         if isinstance(owner, Query):
             if owner._steps is None:
@@ -1604,7 +1634,11 @@ class Query(Generic[T]):
             iterator.close()
 
     def limit(self, count: int) -> Self:
-        """At most ``count`` items in total, however many steps the query has."""
+        """At most ``count`` items in total, however many steps the query has.
+
+        :raises ConfigurationError: If ``count`` is not a whole number.
+        """
+        _check_limit(count)
         query = self._copy(Limited(self._node, count))
         if query._steps is not None:
             query._steps = (*query._steps, ("limit", {}))
@@ -1675,7 +1709,16 @@ class Query(Generic[T]):
         that refuses the client (:class:`~socialreaper.BlockedError`) and
         responses that lack what the client depends on
         (:class:`~socialreaper.SchemaError`).
+
+        :raises ConfigurationError: If one of ``errors`` is neither a class of
+            :class:`~socialreaper.ApiError` nor a function, or is an
+            ``async def`` function.
         """
+        takes = "ApiError, its subclasses and functions"
+        for rule in errors:
+            if isinstance(rule, type) and not issubclass(rule, ApiError):
+                raise ConfigurationError(f"skip_errors() takes {takes}, not {rule.__name__}")
+            _check_function("skip_errors", rule, takes, each="error")
         chosen = errors or (NotFoundError, ForbiddenError)
 
         def apply(node: Node[Any]) -> Node[Any]:
