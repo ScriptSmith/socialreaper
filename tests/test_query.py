@@ -531,6 +531,65 @@ def test_a_steps_limit_counts_before_where_and_a_query_limit_after_it(collect):
     assert ids(collect(client.posts().where(odd).limit(2))) == ["p1", "p3"]
 
 
+def new(item: dict[str, Any]) -> bool:
+    """Whether a post, or the post that a comment is on, is among the first three."""
+    return item["id"][:2] in ("p0", "p1", "p2")
+
+
+def test_take_while_stops_at_the_first_item_a_function_turns_down(collect):
+    client, server, _ = toy(ToyServer(posts=20, page_size=2))
+    query = client.posts().take_while(new)
+    assert isinstance(query, Posts)
+    assert ids(collect(query)) == ["p0", "p1", "p2"]
+    assert len(server.paths) == 2
+    # Later ones that it would accept do not count.
+    assert ids(collect(client.posts().take_while(lambda post: not odd(post)))) == ["p0"]
+    assert collect(client.posts().take_while(odd)) == []
+    assert len(collect(client.posts().take_while(bool))) == 20
+
+
+def test_take_while_works_with_limits_and_further_steps(collect):
+    client, server, _ = toy(ToyServer(posts=9, comments=2, page_size=2))
+    posts = client.posts().take_while(new)
+    assert ids(collect(posts.limit(2))) == ["p0", "p1"]
+    assert ids(collect(client.posts().limit(2).take_while(new))) == ["p0", "p1"]
+    assert ids(collect(client.posts().where(odd).take_while(new))) == ["p1"]
+    assert collect(posts.map(lambda post: post["id"])) == ["p0", "p1", "p2"]
+    server.paths.clear()
+    assert ids(collect(posts.comments(limit=1))) == ["p0c0", "p1c0", "p2c0"]
+    assert "/posts/p3/comments" not in server.paths
+    # The comments on all posts are one list, which ends at the first that is turned down.
+    comments = client.posts().comments().take_while(lambda c: c["id"] != "p1c1")
+    for named in (comments.with_parent("of"), comments):
+        assert ids(collect(named)) == ["p0c0", "p0c1", "p1c0"]
+    assert collect(comments.with_parent("of"))[-1]["of"] == "p1"
+
+
+def test_a_query_that_take_while_stopped_is_finished(tmp_path):
+    client, server, _ = toy(ToyServer(posts=9, page_size=2))
+    progress = tmp_path / "progress.json"
+    query = client.posts().take_while(new).resumable(progress, every=0)
+    iterator = iter(query)
+    assert ids([next(iterator), next(iterator)]) == ["p0", "p1"]
+    iterator.save_progress()
+    assert ids(query) == ["p2"]
+    assert json.loads(progress.read_text())["checkpoint"] == {"done": True}
+    server.paths.clear()
+    # The function is not part of what the query is known by, so another one finds it finished too.
+    assert query.collect() == []
+    assert client.posts().take_while(bool).resumable(progress).collect() == []
+    assert client.posts().resumable(progress).collect() == []
+    assert server.paths == []
+
+
+def test_a_limit_reached_before_take_while_stops_can_go_up():
+    client, _, _ = toy(ToyServer(posts=9, page_size=2))
+    query = client.posts().take_while(new)
+    iterator = iter(query.limit(2))
+    assert ids(iterator) == ["p0", "p1"]
+    assert ids(query.limit(9).resume(iterator.checkpoint)) == ["p2"]
+
+
 def test_map_passes_each_item_through_a_function(collect):
     client, _, _ = toy(ToyServer(posts=3, comments=2))
     titles = client.posts().map(lambda post: post["title"])
@@ -591,13 +650,14 @@ def test_map_and_where_refuse_async_functions(fn):
     posts = toy()[0].posts()
     with pytest.raises(ConfigurationError, match="not an async one"):
         posts.map(fn)
-    with pytest.raises(ConfigurationError, match="not an async one"):
-        posts.where(fn)
+    for method in (posts.where, posts.take_while):
+        with pytest.raises(ConfigurationError, match="not an async one"):
+            method(fn)
 
 
 def test_map_and_where_refuse_what_is_not_a_function():
     posts = toy()[0].posts()
-    for method in (posts.map, posts.where):
+    for method in (posts.map, posts.where, posts.take_while):
         with pytest.raises(ConfigurationError, match="takes a function, not None"):
             method(None)  # ty: ignore[invalid-argument-type]
 
@@ -669,8 +729,11 @@ def test_a_limit_that_goes_to_the_api_can_be_anything():
 
 def test_where_refuses_a_function_that_gives_something_to_await(collect):
     posts = toy()[0].posts()
-    with pytest.raises(ConfigurationError, match="something to await"):
-        collect(posts.where(lambda post: later(post)))
+    for method in (posts.where, posts.take_while):
+        with pytest.raises(
+            ConfigurationError, match=rf"{method.__name__}\(\) got something to await"
+        ):
+            collect(method(lambda post: later(post)))
 
 
 def test_with_parent_must_come_before_map_or_select(collect):
@@ -775,10 +838,16 @@ def test_shaping_items_leaves_the_fingerprint_alone():
     client = searchable()
     for query in (
         client.search("cats").comments(order="new"),
+        Query(client, client.posts()._node),
         client.paginate("posts"),
         client.paginate("posts", limit=3),
     ):
-        for shaped in (query.map(str), query.where(bool), query.select("id")):
+        for shaped in (
+            query.map(str),
+            query.where(bool),
+            query.take_while(bool),
+            query.select("id"),
+        ):
             assert _fingerprint(shaped) == _fingerprint(query)
     new, top = (
         client.search("cats").comments(order=order).select("id") for order in ("new", "top")

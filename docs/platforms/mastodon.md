@@ -93,6 +93,15 @@ async for account in boosters:
     print(account["acct"])
 ```
 
+An account's statuses since a day. The API has no date filter for them, so this
+stops at the first older one:
+
+```python
+statuses = masto.account("Mastodon").statuses()
+for status in statuses.take_while(lambda status: status["created_at"] >= "2026-11-01"):
+    print(status["created_at"], status["url"])
+```
+
 Statuses that match a search, which needs a token:
 
 ```python

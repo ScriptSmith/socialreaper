@@ -99,6 +99,19 @@ Items of a feed wrap the post, as the API returns them. `item["reason"]` is
 there when the account reposted somebody else's post, and `item["reply"]`
 when the post answers another.
 
+What an account has posted and reposted since a day. The list has no date filter,
+so this stops at the first older item. A repost is in it by the time of the
+repost, which is in `reason`:
+
+```python
+def recent(item):
+    return item.get("reason", item["post"])["indexedAt"] >= "2026-11-01"
+
+
+for item in bluesky.profile("bsky.app").posts().take_while(recent):
+    print(item["post"]["uri"])
+```
+
 Who liked a post, saved to CSV:
 
 ```python

@@ -44,7 +44,7 @@ The hooks a platform overrides, for platforms of your own
 
 ```{eval-rst}
 .. autoclass:: socialreaper.Query
-   :members: collect, acollect, first, afirst, one, aone, limit, select, map, where, resume, resumable, continuing, skip_errors, raise_errors, with_parent
+   :members: collect, acollect, first, afirst, one, aone, limit, select, map, where, take_while, resume, resumable, continuing, skip_errors, raise_errors, with_parent
 
 .. autoclass:: socialreaper.QueryIterator
    :members: checkpoint, save_progress, close

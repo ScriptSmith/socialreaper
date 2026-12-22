@@ -270,19 +270,43 @@ for thread in busy.comments(limit=20):
 A step's own `limit` counts the items before `where` tests them, and a
 `.limit()` after `where` counts the items it keeps.
 
+`where` reads the list to its end, because an item to keep can come after any
+number of others. {meth}`~socialreaper.Query.take_while` stops at the first item
+that its function does not accept and requests nothing after it. Use it on a
+list that is sorted newest first and has no date filter, such as an account's
+statuses on Mastodon, a user's submissions on Hacker News or an account's posts
+on Bluesky:
+
+```python
+statuses = mastodon.account("Mastodon").statuses()
+for status in statuses.take_while(lambda status: status["created_at"] >= "2026-11-01"):
+    ...
+```
+
+- An item that is out of order stops it too. On some lists that is a pinned
+  post, which comes first however old it is, and nothing after it is read. Let
+  the function accept pinned posts, or leave them out of the list. On Bluesky
+  they are left out unless you ask for them with `include_pins=True`. The
+  `reason` of one then has a `$type` that ends in `reasonPin`.
+- On the posts of several accounts it stops at the first old post of the first
+  account, and the other accounts are left out. Make a query for each account
+  instead.
+- A `.resumable()` query that it has stopped is finished, and a later run
+  collects nothing, also if the function would accept more by then.
+
 The result of each is still a query, which a generator expression around the
 query is not. It works with `async for`, `.limit()` and `.resumable()`, and
 the writers in `socialreaper.tools` add to their file when it continues an
 earlier run (see [](resuming.md)).
 
-- `where` keeps the query's steps. `map` and `select` return a plain
+- `where` and `take_while` keep the query's steps. `map` and `select` return a plain
   {class}`~socialreaper.Query`, because steps such as `.comments()` read
   items as the API returned them, so those steps go first.
   `with_parent()` goes before them too, since their results need not keep
   the key it adds; after them it raises
   {class}`~socialreaper.ConfigurationError`.
-- The functions given to `map` and `where` run as each item arrives, in
-  `for` and in `async for` alike, so they must be ordinary functions, not
+- The functions given to `map`, `where` and `take_while` run as each item arrives,
+  in `for` and in `async for` alike, so they must be ordinary functions, not
   `async def`. If one raises, the query stops at that item, and resuming
   comes back to the same item. Let the function cope with missing data
   itself, as `select` does.

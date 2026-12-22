@@ -32,7 +32,7 @@ from socialreaper import (
 from socialreaper.cli import main
 from socialreaper.exceptions import ApiError, ConfigurationError, NotFoundError, SchemaError
 from socialreaper.platforms import hackernews as hackernews_module
-from socialreaper.query import Concat, Fixed, Limited, Lookup, Nested, Node, Page, Paged
+from socialreaper.query import Concat, Fixed, Limited, Lookup, Nested, Node, Page, Paged, TakeWhile
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.util import listify
 
@@ -201,6 +201,11 @@ def quiet(post: Item) -> bool:
     return post["comments"] != 2
 
 
+def recent(item: Item) -> bool:
+    """Whether a post is one of the five newest, or a comment is on one or is ``p2c0``."""
+    return int(item["id"][1]) > 2 or item["id"] == "p2c0"
+
+
 CHAINS: dict[str, Callable[..., Things]] = {
     "list": lambda client, limit: client.posts(limit=limit),
     "edge": lambda client, limit: client.posts(limit=limit).comments(),
@@ -211,9 +216,28 @@ CHAINS: dict[str, Callable[..., Things]] = {
     "edge of a lookup": lambda client, limit: client.posts(limit=limit).comments().authors(),
     "batch of an edge": lambda client, limit: client.posts(limit=limit).comments().tags(),
 }
+#: Chains that end at an item which take_while() turns down.
+ENDED: dict[str, Callable[..., Things]] = {
+    "part of a list": lambda client, limit: client.posts(limit=limit).take_while(recent),
+    "edge of a part": lambda client, limit: client.posts(limit=limit).take_while(recent).comments(),
+    "part of an edge": lambda client, limit: (
+        client.posts(limit=limit).comments().take_while(recent)
+    ),
+    "lookup of a part": lambda client, limit: (
+        client.posts(limit=limit).take_while(recent).authors()
+    ),
+    "batch of a part": lambda client, limit: client.posts(limit=limit).take_while(recent).tags(),
+}
 #: The steps that take several parents to a request, whose items come in another
 #: order when other parents share the request.
-GROUPED = ("lookup", "batch", "edge of a lookup", "batch of an edge")
+GROUPED = (
+    "lookup",
+    "batch",
+    "edge of a lookup",
+    "batch of an edge",
+    "lookup of a part",
+    "batch of a part",
+)
 
 
 def names(items: Any) -> list[str]:
@@ -228,7 +252,7 @@ def stopped(query: Query[Item], taken: int) -> tuple[list[str], Any]:
     return first, json.loads(json.dumps(iterator.checkpoint))
 
 
-@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize("chain", {**CHAINS, **ENDED})
 @pytest.mark.parametrize(
     ("before", "after"),
     [
@@ -245,7 +269,7 @@ def test_two_runs_give_what_one_gives(chain, before, after):
     library = Library()
 
     def query(page_size: int | None = 2, limit: int | None = None) -> Things:
-        return CHAINS[chain](reader(library, page_size), limit)
+        return {**CHAINS, **ENDED}[chain](reader(library, page_size), limit)
 
     want = names(query(**after))
     for taken in range(len(names(query(**before))) + 2):
@@ -283,6 +307,12 @@ LIMITS: dict[str, Callable[..., Query[Item]]] = {
     "lookup": lambda client, a=None, b=None: client.posts(limit=a).comments(limit=b).authors(),
     "lookup in the step": lambda client, a=None, b=None: client.posts(limit=a).commenters(limit=b),
     "batch": lambda client, a=None, b=None: client.posts(limit=a).comments(limit=b).tags(),
+    "part of an edge": lambda client, a=None, b=None: (
+        client.posts(limit=a).comments(limit=b).take_while(lambda one: one["id"] != "p6c1")
+    ),
+    "edge of a part": lambda client, b=None, c=None: (
+        client.posts().comments(limit=b).take_while(recent).replies(limit=c)
+    ),
 }
 LIMITS_GROUPED = ("lookup", "lookup in the step", "batch")
 
@@ -400,7 +430,7 @@ def add_and_drop(library: Library) -> None:
     add(library)
 
 
-@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize("chain", {**CHAINS, **ENDED})
 @pytest.mark.parametrize(
     "change",
     [add, drop(0), drop(1), drop(0, 1), drop(2, 3), drop(4), drop(6), add_and_drop],
@@ -410,7 +440,7 @@ def add_and_drop(library: Library) -> None:
 def test_a_list_that_changes_between_runs_loses_nothing(chain, change, page_size):
     changed = Library()
     change(changed)
-    build = CHAINS[chain]
+    build = {**CHAINS, **ENDED}[chain]
     before = names(build(reader(Library(), page_size), None))
     after = names(build(reader(changed, page_size), None))
     for taken in range(len(before) + 1):
@@ -634,11 +664,11 @@ def test_a_group_waits_after_an_error_that_the_next_request_would_get_too(chain,
     assert got + names(query.resume(checkpoint)) == names(query)
 
 
-@pytest.mark.parametrize("chain", CHAINS)
+@pytest.mark.parametrize("chain", {**CHAINS, **ENDED})
 @pytest.mark.parametrize("status", [500, 401])
 def test_a_request_that_fails_once_loses_and_repeats_nothing(chain, status):
     client, library = failing()
-    query = CHAINS[chain](client, None)
+    query = {**CHAINS, **ENDED}[chain](client, None)
     want = names(query)
     for taken in range(len(want)):
         first, checkpoint = stopped(query, taken)
@@ -774,6 +804,13 @@ def test_items_without_an_id_are_counted():
         first = list(itertools.islice(iterator, taken))
         rest = client.posts().resume(iterator.checkpoint).collect()
         assert first + rest == [{"text": n % 2} for n in range(8)]
+
+
+def test_items_are_told_apart_by_the_key_of_their_query_under_take_while_too():
+    client = reader(Library())
+    iterator = iter(Things(client, TakeWhile(client._list("tags/p7;p6"), bool)))
+    assert next(iterator)["tag"] == "p7t2"
+    assert iterator.checkpoint["inner"]["given"] == ["p7t2"]
 
 
 def test_a_key_that_fails_does_not_stop_a_list():

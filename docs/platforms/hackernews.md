@@ -65,6 +65,16 @@ for hit in stories:
     print(hit["objectID"], hit["points"], hit["title"])
 ```
 
+What a user has posted since a day, up to the first older item:
+
+```python
+from datetime import UTC, datetime
+
+start = datetime(2026, 11, 1, tzinfo=UTC).timestamp()
+for item in hn.user("jl").submissions().take_while(lambda item: item["time"] >= start):
+    print(item["type"], item["id"])
+```
+
 A user's ten latest posts, and the comments on each, asynchronously:
 
 ```python

@@ -107,6 +107,7 @@ __all__ = [
     "SkipRule",
     "Skippable",
     "State",
+    "TakeWhile",
     "advance",
     "run_async",
     "run_sync",
@@ -848,7 +849,7 @@ def _keyed(node: Node[T], key: Callable[[Any], Any]) -> Node[T]:
         return node if node.key is not None else replace(node, key=key)
     if isinstance(node, Nested):
         return node if node.child_key is not None else replace(node, child_key=key)
-    if isinstance(node, (Limited, Ending, Skippable, Filtered)):
+    if isinstance(node, (Limited, Ending, Skippable, Filtered, TakeWhile)):
         return replace(node, node=_keyed(node.node, key))
     if isinstance(node, Concat):
         return replace(node, nodes=[_keyed(inner, key) for inner in node.nodes])
@@ -1064,6 +1065,35 @@ class Filtered(Node[T]):
                 yield emit
             else:
                 yield Place(emit.state)
+
+
+@dataclass(frozen=True)
+class TakeWhile(Node[T]):
+    """Another node's items up to the first that ``keep`` turns down.
+
+    The flow has nothing more after that. If a limit has cut short a list that
+    it went past, it returns the place before that item all the same, as
+    :class:`Nested` does, so that :class:`Query` can refuse a higher limit.
+    """
+
+    node: Node[T]
+    keep: Callable[[T], bool]
+
+    def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
+        return fn(replace(self, node=self.node.rewrite(fn)))
+
+    def flow(self, client: Client, state: State | None) -> Flow[T]:
+        inner = self.node.flow(client, state)
+        place = state
+        while True:
+            step = yield from _next(inner)
+            if isinstance(step, _End):
+                return step.state
+            if isinstance(step, Emit) and not self.keep(step.value):
+                inner.close()
+                return place if _cuts(step.state) else None
+            place = step.state
+            yield step
 
 
 def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
@@ -1311,7 +1341,7 @@ def _changed_notice(path: Path, names: Sequence[str]) -> str:
 
 def _without_shaping(node: Node[Any]) -> Node[Any]:
     """``node`` without a step that changes or drops items, which never touches checkpoints."""
-    return node.node if isinstance(node, (Mapped, Filtered, Skippable)) else node
+    return node.node if isinstance(node, (Mapped, Filtered, TakeWhile, Skippable)) else node
 
 
 def _check_function(method: str, fn: Any, takes: str = "a function", each: str = "item") -> None:
@@ -1331,6 +1361,28 @@ def _check_function(method: str, fn: Any, takes: str = "a function", each: str =
             f"{method}() takes an ordinary function, not an async one: it is called as each "
             f"{each} arrives"
         )
+
+
+def _test(method: str, keep: Callable[[T], bool]) -> Callable[[T], bool]:
+    """``keep`` as ``method`` calls it on each item.
+
+    :raises ConfigurationError: As :func:`_check_function` does. When called,
+        if ``keep`` returns something to await.
+    """
+    _check_function(method, keep)
+
+    def test(item: T) -> bool:
+        result = keep(item)
+        if inspect.isawaitable(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            raise ConfigurationError(
+                f"{method}() got something to await from its function, which is never true "
+                "or false; give it an ordinary function"
+            )
+        return bool(result)
+
+    return test
 
 
 def _check_limit(limit: Any) -> None:
@@ -1902,7 +1954,7 @@ class Query(Generic[T]):
                 if node.key is not None:
                     found = True
                     return replace(node, parent_key=key)
-            if isinstance(node, (Limited, Ending, Skippable, Mapped, Filtered)):
+            if isinstance(node, (Limited, Ending, Skippable, Mapped, Filtered, TakeWhile)):
                 return replace(node, node=apply(node.node))
             if isinstance(node, Concat):
                 return replace(node, nodes=[apply(inner) for inner in node.nodes])
@@ -1936,24 +1988,42 @@ class Query(Generic[T]):
         so it must be an ordinary function, not ``async def``. If it raises,
         see :meth:`map`.
 
+        It reads the list to its end, since an item that is kept can come
+        after any number that are not. Use :meth:`take_while` to stop at the
+        first that is not.
+
         :raises ConfigurationError: If ``keep`` is not a function, or is an
             ``async def`` function. When iterated, if it returns something to
             await.
         """
-        _check_function("where", keep)
+        return self._copy(Filtered(self._node, _test("where", keep)))
 
-        def kept(item: T) -> bool:
-            result = keep(item)
-            if inspect.isawaitable(result):
-                if inspect.iscoroutine(result):
-                    result.close()
-                raise ConfigurationError(
-                    "where() got something to await from its function, which is never true "
-                    "or false; give it an ordinary function"
-                )
-            return bool(result)
+    def take_while(self, keep: Callable[[T], bool]) -> Self:
+        """The items up to the first that ``keep`` returns false for.
 
-        return self._copy(Filtered(self._node, kept))
+        The query ends there and requests no further pages. That suits a list
+        that is sorted newest first and has no date filter, such as an
+        account's statuses on Mastodon, where :meth:`where` would read the
+        account's whole history::
+
+            statuses = mastodon.account("Mastodon").statuses()
+            recent = statuses.take_while(lambda status: status["created_at"] >= "2026-11-01")
+
+        An item that is out of order ends the query too. A pinned post at the
+        top of a list, which can be old, ends it at once unless ``keep``
+        accepts it.
+
+        The items of all parents are one list here: at the first old post of
+        one account, the accounts after it are left out as well. Make a query
+        for each account instead.
+
+        Like :meth:`where`, it keeps the query's type and takes an ordinary
+        function. A :meth:`resumable` query that has stopped this way has
+        finished.
+
+        :raises ConfigurationError: As :meth:`where` does.
+        """
+        return self._copy(TakeWhile(self._node, _test("take_while", keep)))
 
     def map(self, fn: Callable[[T], U]) -> Query[U]:
         """Each item passed through ``fn``.

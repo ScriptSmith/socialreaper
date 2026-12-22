@@ -25,6 +25,10 @@ is final. The old names are gone without aliases.
   user. They raise `NotFoundError` where `first()` returns `None`, so that
   `x.user("NASA").one()["id"]` passes a type checker, and `ConfigurationError`
   if the query has more than one item.
+- `take_while()` stops a query at the first item that a function does not accept.
+  On a list that is sorted newest first and has no date filter, such as an
+  account's posts on Mastodon or Bluesky, it saves the requests for everything
+  older, which `where()` reads.
 
 ### Changed: library
 

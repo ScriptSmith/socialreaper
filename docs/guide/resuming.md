@@ -99,8 +99,8 @@ by its platform and its steps, with the arguments given to each, so changing
 an argument of any step, adding or removing a `.limit()`, or giving a step a
 `limit` it did not have or taking one away, makes a different query. The
 numbers given as limits can change between runs, and so can the client's
-`page_size`, the functions given to `map` and `where`, and the paths given to
-`select`.
+`page_size`, the functions given to `map`, `where` and `take_while`, and the paths
+given to `select`.
 
 The value of a credential can change too, so a collection continues after you
 have renewed a token that you give in `params=`, in `headers=`, in a URL or as
