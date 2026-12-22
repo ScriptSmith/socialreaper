@@ -164,7 +164,8 @@ is final. The old names are gone without aliases.
   as the other steps are, and no longer by how the client fetches them.
 - A query continues after a credential in its `params`, headers, URL or extra
   keywords has been renewed. Its progress file used to be refused as that of a
-  different query.
+  different query. A warning names a parameter such as `key` or `token` whose
+  value has changed, since not every one of them is a credential.
 - Changing the arguments of a step inherited from a mixin makes a different
   query, which refuses the progress file of the old one.
 - A higher limit on a later step, as in `videos().comments(limit=50)` after a run

@@ -30,7 +30,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .exceptions import ConfigurationError
-from .http import CREDENTIAL_HEADERS, CREDENTIAL_PARAMS, Request, credential_header
+from .http import CREDENTIAL_HEADERS, CREDENTIAL_PARAMS, Hidden, Request, credential_header
 
 __all__ = ["OpenAPI", "Operation", "Parameter", "cache_dir"]
 
@@ -59,7 +59,7 @@ def redact_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
             return True
         return words.startswith("x-") and credential_header(words)
 
-    return {name: "REDACTED" if credential(name) else value for name, value in arguments.items()}
+    return {name: Hidden(value) if credential(name) else value for name, value in arguments.items()}
 
 
 @dataclass(frozen=True, slots=True)

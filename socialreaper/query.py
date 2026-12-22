@@ -53,10 +53,13 @@ from .http import (
     CREDENTIAL_PARAMS,
     Call,
     Effect,
+    Hidden,
     Request,
     Send,
     Sleep,
     credential_header,
+    redact_headers,
+    redact_params,
     without_userinfo,
 )
 from .transport import TransportError
@@ -1074,7 +1077,7 @@ def _call(function: Callable[[], R]) -> R:
 
 
 #: The version of the progress file's format. Files of another version are refused.
-_PROGRESS_VERSION = 2
+_PROGRESS_VERSION = 3
 
 
 @dataclass
@@ -1085,6 +1088,8 @@ class _Progress:
     every: float
     #: The fingerprint of the query that the file belongs to.
     query: str = ""
+    #: What :func:`_traces` gives for that query.
+    traces: dict[str, str] = field(default_factory=dict)
     #: Items collected by earlier runs.
     before: int = 0
     #: The file's text as this iteration last read or wrote it, ``None`` for no file.
@@ -1109,18 +1114,26 @@ class _Progress:
             data = json.loads(text)
         except ValueError:
             data = None
-        if not isinstance(data, dict) or data.get("version") != _PROGRESS_VERSION:
+        if not isinstance(data, dict) or "checkpoint" not in data:
             raise ConfigurationError(
-                f"{self.path} is not a progress file this version of socialreaper can "
-                "continue; delete it to start again, or give this query another file"
+                f"{self.path} is not a progress file; give this query another file, or delete "
+                "this one"
+            )
+        if data.get("version") != _PROGRESS_VERSION:
+            raise ConfigurationError(
+                f"{self.path} was written by another version of socialreaper, and this one "
+                "cannot continue it; delete it to start again, or give this query another file"
             )
         if data.get("query") != self.query:
             raise ConfigurationError(
                 f"{self.path} holds the progress of a different query; delete it to start "
                 "this one, or give this query its own file"
             )
+        changed = _changed(data.get("hidden"), self.traces)
+        if changed:
+            log.warning("%s", _changed_notice(self.path, changed))
         self.before = int(data.get("items") or 0)
-        return data.get("checkpoint")
+        return data["checkpoint"]
 
     def has_output(self) -> bool:
         """Whether the file says that earlier runs gave items, or that one finished with none."""
@@ -1134,6 +1147,7 @@ class _Progress:
         data = {
             "version": _PROGRESS_VERSION,
             "query": self.query,
+            "hidden": self.traces,
             "items": self.before + items,
             "checkpoint": checkpoint,
         }
@@ -1179,6 +1193,50 @@ def _fingerprint(query: Query[Any]) -> str:
         text = source + re.sub(r" at 0x[0-9a-f]+", "", repr(node))
         text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def _traces(query: Query[Any]) -> dict[str, str]:
+    """What tells whether the credentials left out of a fingerprint have changed, by name.
+
+    A parameter called ``key`` or ``token`` need not be a credential, and queries that
+    differ only there have the same fingerprint.
+    """
+    found: dict[str, str] = {}
+
+    def look(name: str, value: Any) -> None:
+        if isinstance(value, Hidden):
+            found[name] = found.get(name, "") + value.trace
+        elif isinstance(value, Mapping):
+            for key, item in value.items():
+                look(key, item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                look(name, item)
+
+    def look_in(node: Node[Any]) -> Node[Any]:
+        if isinstance(node, Paged):
+            look("", [redact_params(node.request.params), redact_headers(node.request.headers)])
+        return node
+
+    if query._steps is None:
+        query._node.rewrite(look_in)
+    else:
+        look("", query._steps)
+    return found
+
+
+def _changed(before: Any, now: Mapping[str, str]) -> list[str]:
+    """The names in ``now`` whose trace is not the one that a file kept ``before``."""
+    kept = before if isinstance(before, dict) else {}
+    return [name for name, trace in now.items() if kept.get(name) != trace]
+
+
+def _changed_notice(path: Path, names: Sequence[str]) -> str:
+    return (
+        f"{path}: the value of {' and '.join(names)} is not the one of the last run. That is "
+        "right for a credential that was renewed. If it is something else, the file may belong "
+        "to another collection, and this one needs a file of its own."
+    )
 
 
 def _without_shaping(node: Node[Any]) -> Node[Any]:
@@ -1440,7 +1498,7 @@ class Query(Generic[T]):
         if self._progress is None:
             self._refuse_gaps(self._start, "start again without the checkpoint")
             return self._start, None
-        progress = replace(self._progress, query=_fingerprint(self), before=0)
+        progress = replace(self._progress, query=_fingerprint(self), traces=_traces(self), before=0)
         if self._start is not None:
             progress.seen = progress.read()
             start = self._start

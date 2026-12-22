@@ -13,6 +13,7 @@ cassette.
 
 from __future__ import annotations
 
+import hashlib
 import json as jsonlib
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -91,10 +92,28 @@ def credential_header(name: str) -> bool:
     return name in CREDENTIAL_HEADERS or name.endswith(CREDENTIAL_HEADER_ENDINGS)
 
 
+class Hidden(str):
+    """``"REDACTED"`` in place of a value, with a trace that tells whether the value has changed.
+
+    The trace is two hex digits of the value's hash. Progress files keep it, so it must be
+    of no use for finding out a password. It lets somebody rule out guesses, and two digits
+    still leave forty of the ten thousand most common passwords. The price is that one change
+    in 256 goes unnoticed. A salt would make it worse: every file with a salt of its own would
+    rule out more guesses.
+    """
+
+    trace: str
+
+    def __new__(cls, value: Any) -> Hidden:
+        hidden = super().__new__(cls, "REDACTED")
+        hidden.trace = hashlib.sha256(str(value).encode(errors="replace")).hexdigest()[:2]
+        return hidden
+
+
 def redact_params(params: Mapping[str, Any]) -> dict[str, Any]:
     """``params`` with the values of credentials hidden, going by their names."""
     return {
-        name: "REDACTED" if name.lower() in CREDENTIAL_PARAMS else value
+        name: Hidden(value) if name.lower() in CREDENTIAL_PARAMS else value
         for name, value in params.items()
     }
 
@@ -102,7 +121,7 @@ def redact_params(params: Mapping[str, Any]) -> dict[str, Any]:
 def redact_headers(headers: Mapping[str, str]) -> dict[str, str]:
     """``headers`` with the values of credentials hidden, going by their names."""
     return {
-        name: "REDACTED" if credential_header(name) else value for name, value in headers.items()
+        name: Hidden(value) if credential_header(name) else value for name, value in headers.items()
     }
 
 

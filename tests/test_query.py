@@ -26,6 +26,7 @@ from socialreaper import (
     StackExchange,
 )
 from socialreaper.auth import ClientCredentialsAuth
+from socialreaper.http import redact_headers, redact_params
 from socialreaper.query import (
     DONE,
     Concat,
@@ -963,6 +964,64 @@ def test_a_query_continues_with_a_renewed_credential(tmp_path, collect):
         assert (request.params["access_token"], request.headers["X-Api-Key"]) == ("B2", "B2")
 
 
+def by_hand(client: Toy, value: str) -> Query[Item]:
+    return Query(client, Paged(Request.get("posts", key=value), client._page))
+
+
+@pytest.mark.parametrize(
+    ("name", "ask"),
+    [
+        ("key", lambda client, value: client.paginate("posts", params={"key": value})),
+        ("key", lambda client, value: client.paginate(f"posts?key={value}")),
+        ("x-api-key", lambda client, value: client.paginate("posts", headers={"X-Api-Key": value})),
+        ("token", lambda client, value: client.call("posts/list", token=value)),
+        ("token", lambda client, value: client.search("cats", token=value)),
+        ("token", lambda client, value: client.search("cats", token=value).comments().limit(9)),
+        ("key", by_hand),
+    ],
+)
+def test_a_value_that_was_hidden_and_has_changed_is_named(tmp_path, caplog, name, ask):
+    progress = tmp_path / "progress.json"
+    operation = {"operationId": "posts/list", "parameters": [{"name": "token", "in": "query"}]}
+    spec = {"openapi": "3.0.0", "paths": {"/posts": {"get": operation}}}
+
+    def run(value: str, count: int) -> None:
+        client = Searchable(transport=MockTransport(ToyServer(posts=5, page_size=2)), spec=spec)
+        instant(client)
+        iterator = iter(ask(client, value).resumable(progress, every=0))
+        for _ in range(count):
+            next(iterator)
+        iterator.save_progress()
+
+    run("Linux-hunter2", 1)
+    run("Linux-hunter2", 1)
+    assert not caplog.records
+    run("macOS-hunter3", 1)
+    (record,) = caplog.records
+    assert f"{progress}: the value of {name} is not the one of the last run" in record.getMessage()
+    # It says so once, and goes on.
+    run("macOS-hunter3", 1)
+    assert len(caplog.records) == 1
+    saved = json.loads(progress.read_text())
+    assert saved["items"] == 4
+    # Two hex digits are all that is kept of a value.
+    assert list(saved["hidden"]) == [name]
+    assert len(saved["hidden"][name]) == 2
+    with pytest.raises(ConfigurationError) as caught:
+        searchable().search("dogs", token="Linux-hunter2").resumable(progress).collect()
+    for text in (progress.read_text(), caplog.text, str(caught.value)):
+        assert "hunter" not in text
+
+
+def test_the_trace_of_a_hidden_value_is_the_same_wherever_it_is():
+    params = redact_params({"key": "hunter2", "token": "hunter2", "sort": "new"})
+    headers = redact_headers({"Cookie": "hunter2"})
+    assert params == {"key": "REDACTED", "token": "REDACTED", "sort": "new"}
+    assert repr(params["key"]) == "'REDACTED'"
+    # A trace that depended on the file or the name would let somebody rule out more guesses.
+    assert len({params["key"].trace, params["token"].trace, headers["Cookie"].trace}) == 1
+
+
 def test_how_a_client_follows_a_list_does_not_tell_queries_apart():
     class Ends(Toy):
         def _paged(self, request: Request, limit: int | None) -> Node[Item]:
@@ -1019,12 +1078,16 @@ def test_a_progress_file_from_another_version_is_refused(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
     query = client.posts().resumable(progress)
-    progress.write_text(json.dumps({"query": "abc", "items": 1, "checkpoint": None}))
-    with pytest.raises(ConfigurationError, match="delete it"):
-        query.collect()
-    progress.write_text("[]")
-    with pytest.raises(ConfigurationError, match="delete it"):
-        query.collect()
+    for version in ({}, {"version": 1}, {"version": 2}):
+        progress.write_text(json.dumps({**version, "query": "abc", "items": 1, "checkpoint": None}))
+        with pytest.raises(
+            ConfigurationError, match=r"another version of socialreaper.* delete it"
+        ):
+            query.collect()
+    for text in ("[]", "", '{"id": "p0"}'):
+        progress.write_text(text)
+        with pytest.raises(ConfigurationError, match="is not a progress file; give this query an"):
+            query.collect()
 
 
 def nothing():
