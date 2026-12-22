@@ -1378,6 +1378,8 @@ def test_usage_errors_exit_with_2():
         (("toy", "search"), "search: missing a required argument: 'query'"),
         (("toy", "search", "x", "--zzz", "1"), "use -P name=value for raw API parameters"),
         (("toy", "posts", "--limit", "1", "--limit", "2"), "--limit takes one value"),
+        (("toy", "paginate", "posts", "--limit", "2", "--limit", "1"), "--limit takes one value"),
+        (("toy", "call", "posts/list", "--limit=1", "--limit=2"), "--limit takes one value"),
         (("toy", "search", "x", "--sort", "new", "--sort", "top"), "--sort takes one value"),
         (("toy", "posts", "-o"), "-o needs a value"),
         (("toy", "posts", "-o", "--total", "3"), "-o needs a value; write -o=VALUE for one"),

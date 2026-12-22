@@ -152,7 +152,8 @@ is final. The old names are gone without aliases.
   always indent.
 - `fetch` and `operations` refuse the output options they have no use for.
 - `--limit` on `paginate` and `call` works next to `--total`, and the run stops
-  at the smaller. It can be raised when a run continues from a checkpoint.
+  at the smaller. It can be raised when a run continues from a checkpoint, and
+  is refused when it is given twice, as after a step.
 - `--checkpoint` goes by what a command collects and no longer by its words.
   `--limit 12` and `--limit=12`, options in another order, and `--exact` and
   `--exact=true` continue the same file, where each was refused as another

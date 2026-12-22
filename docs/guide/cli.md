@@ -306,6 +306,10 @@ option of the command, such as `--limit`, and one it does not have is refused:
 write `state=closed`, not `--state=closed`. Put `--` before a path that starts
 with `-`.
 
+`paginate` and `call` stop after N items with `--limit N`. It can be given
+only once, as after a step, and it works like `--total`: with both, the run
+stops at the smaller.
+
 `fetch` prints one response, or writes it to the file `-o` names, and takes
 `--pretty` and `--color` but none of the other output options. `paginate` and
 `call` follow pages and take all of them. `operations` takes none. See

@@ -1393,6 +1393,8 @@ def _endpoint_words(
                 raise _no_endpoint_option(command, word, words.peek())
             if command == "fetch":
                 raise UsageError("fetch makes one request, so it has no --limit")
+            if words.settings.limit is not None:
+                raise UsageError("--limit takes one value")
             if not separator and words.peek() in ("-h", "--help"):
                 continue
             text = inline if separator else words.value(option, {"--limit"})
