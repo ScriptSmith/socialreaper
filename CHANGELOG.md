@@ -89,6 +89,8 @@ is final. The old names are gone without aliases.
 - `--api-version` replaces `--version` as a setting of Facebook and Threads.
   `--version` prints the program's version wherever it is on the line.
 - An option that takes one value is refused when it is given twice.
+- An argument given both as a word and as an option is refused with a message
+  that names the two. It used to be Python's own error.
 - An option that is missing its value is refused. It used to take the next
   option as its value.
 - Whole-number options refuse fractions, `nan` and `inf`. `--limit 1.5` used to

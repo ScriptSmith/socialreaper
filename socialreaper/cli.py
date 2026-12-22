@@ -527,6 +527,8 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     module = _module(method)
     args: list[Any] = []
     kwargs: dict[str, Any] = {}
+    # The words behind args. Each positional parameter got its first value from one.
+    given: list[str] = []
 
     while words:
         word = words.peek() or ""
@@ -573,6 +575,9 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
             words.take()
             if parameter.name in kwargs and _takes_one(parameter, module):
                 raise UsageError(f"--{_command(parameter.name)} takes one value")
+            if parameter in positional[: len(given)]:
+                word = given[positional.index(parameter)]
+                raise _given_twice(name, method, parameter, word, after=False)
             if negated:
                 if separator:
                     raise UsageError(f"--{option} takes no value")
@@ -597,7 +602,11 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
         if filled >= len(positional) and not takes_rest:
             choices = f"; a step would be one of: {', '.join(following)}" if following else ""
             raise UsageError(f"{name} has no place for {word!r}{choices}")
-        value = _convert(words.take(), positional[min(filled, len(positional) - 1)])
+        parameter = positional[min(filled, len(positional) - 1)]
+        if parameter.name in kwargs:
+            raise _given_twice(name, method, parameter, word, after=True)
+        value = _convert(words.take(), parameter)
+        given.append(word)
         if filled < len(positional) or variadic:
             args.append(value)
         else:
@@ -609,6 +618,25 @@ def _call_step(name: str, method: Callable[..., Any], words: _Words, *, dry: boo
     if dry:
         return object.__new__(_query_class(method) or Query)
     return method(*args, **kwargs)
+
+
+def _given_twice(
+    step: str, method: Callable[..., Any], parameter: inspect.Parameter, word: str, *, after: bool
+) -> UsageError:
+    """The error for an argument given both as a word and as an option.
+
+    :param after: Whether the word came after the option.
+    """
+    label, option = parameter.name.upper(), f"--{_command(parameter.name)}"
+    several = parameter.name == _takes_rest(method)
+    if after:
+        verb = "add to" if several else "be"
+        text = f"{word!r} would {verb} the {label} that {option} already gives"
+    else:
+        text = f"{word!r} already gives the {label}, so {option} cannot"
+    if several:
+        text += f"; give them all as words, or each with {option}"
+    return UsageError(f"{step}: {text}")
 
 
 def _option_names(parameters: Mapping[str, inspect.Parameter]) -> set[str]:

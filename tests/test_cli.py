@@ -393,8 +393,14 @@ def test_a_step_takes_several_values_as_words(monkeypatch, words, searched, expe
 @pytest.mark.parametrize(
     ("words", "message"),
     [
-        (["items", "1", "--ids", "2"], "items: multiple values for argument 'ids'"),
-        (["items", "--ids", "1", "2", "3"], "items: multiple values for argument 'ids'"),
+        (["items", "1", "--ids", "2"], "items: '1' already gives the IDS, so --ids cannot; give"),
+        (["items", "--ids", "1", "2", "3"], "'2' would add to the IDS that --ids already gives"),
+        (["search", "--query", "cats", "pets"], "search: 'pets' would be the QUERY that --query"),
+        (["search", "--query=cats", "--", "comments"], "'comments' would be the QUERY that"),
+        (["search", "cats", "pets", "--query", "x"], "'cats' already gives the QUERY, so --query"),
+        (["tagged", "--sort", "new", "a"], "tagged: 'a' would be the SORT that --sort already"),
+        (["tagged", "new", "--tags", "a", "b"], "'b' would add to the TAGS that --tags already"),
+        (["user-posts", "1", "--user-id", "2"], "'1' already gives the USER_ID, so --user-id"),
         (["items"], "items: missing a required argument: 'ids'"),
         (["item", "1", "2"], "item has no place for '2'; a step would be one of: comments"),
         (["user-posts", "1", "2"], "user-posts has no place for '2'"),
