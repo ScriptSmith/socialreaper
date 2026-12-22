@@ -1025,11 +1025,18 @@ _RUN_ONCE = {
     "operations": (),
 }
 _ANY_COMMAND = ("--env-file", "--load", "--max-wait", "--verbose", "--version", "--help")
+#: The ones they have no use for and take all the same. A script that adds them
+#: to every command loses nothing by it.
+_HARMLESS = {
+    "fetch": ("--progress", "--skip-errors"),
+    "operations": ("--progress", "--skip-errors", "--pretty", "--color"),
+}
 
 
 def _endpoint_help(cls: type[Client], command: str) -> list[str]:
     usage, text = _ENDPOINT_HELP[command]
-    used = (*_RUN_ONCE[command], *_ANY_COMMAND) if command in _RUN_ONCE else None
+    every = [names[-1] for names, _, _ in OPTIONS if names[-1] != "--page-size"]
+    used = (*_RUN_ONCE[command], *_ANY_COMMAND) if command in _RUN_ONCE else every
     return [
         f"usage: socialreaper [options] {cls.name} {usage}",
         "",
@@ -1041,11 +1048,18 @@ def _endpoint_help(cls: type[Client], command: str) -> list[str]:
 
 
 def _refuse_unused(command: str, settings: _Settings) -> None:
-    """Refuse the run-wide options on the line that fetch or operations has no use for."""
+    """Refuse the run-wide options on the line that an endpoint command would drop in silence."""
+    if settings.page_size is not None and command != "operations":
+        raise UsageError(
+            f"{command} sets no page size, so it has no --page-size; give the API's own "
+            "parameter for it as name=value"
+        )
+    if command not in _RUN_ONCE:
+        return
     default = _Settings()
     for names, _, _ in OPTIONS:
         name = names[-1]
-        if name in _RUN_ONCE[command] or name in _ANY_COMMAND:
+        if name in _RUN_ONCE[command] or name in _ANY_COMMAND or name in _HARMLESS[command]:
             continue
         field = name.lstrip("-").replace("-", "_")
         if getattr(settings, field) != getattr(default, field):
@@ -1453,8 +1467,8 @@ def _build(
         target, params = _endpoint_words(words, type(client), first)
         if dry:
             raise _Help((type(client), first))
+        _refuse_unused(first, words.settings)
         if first == "operations":
-            _refuse_unused(first, words.settings)
 
             def list_operations() -> None:
                 found = client.operations(target or "")
@@ -1466,7 +1480,6 @@ def _build(
             raise UsageError(f"{first} needs {'an operation id' if first == 'call' else 'a path'}")
         if first == "fetch":
             settings = words.settings
-            _refuse_unused(first, settings)
 
             def fetch() -> None:
                 stream: IO[str] | LateFile = stdout

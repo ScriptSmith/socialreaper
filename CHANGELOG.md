@@ -157,7 +157,11 @@ is final. The old names are gone without aliases.
 - `fetch` writes to the file that `-o` names, and its JSON is compact in a pipe
   or a file unless `--pretty always` is given. It used to ignore `-o` and
   always indent.
-- `fetch` and `operations` refuse the output options they have no use for.
+- `fetch` and `operations` refuse the output options they have no use for, but
+  not `--progress` or `--skip-errors`, nor `--color` and `--pretty` for
+  `operations`.
+- `--page-size` is refused on `fetch`, `paginate` and `call`, where it had no
+  effect. Give the API's own parameter instead, such as `per_page=20` for GitHub.
 - `--limit` on `paginate` and `call` works next to `--total`, and the run stops
   at the smaller. It can be raised when a run continues from a checkpoint, and
   is refused when it is given twice, as after a step.

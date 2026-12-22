@@ -220,7 +220,7 @@ usual.
 | `--checkpoint FILE` | Record progress, and continue from it if the file exists. |
 | `--skip-errors` | When one item's children cannot be read (deleted, private), carry on with the next. |
 | `--max-wait SECONDS` | Longest rate-limit wait to sit out. `0` never waits, `-1` waits as long as it takes. The default is 15 minutes. |
-| `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. |
+| `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. Not for `paginate` and `call`. |
 | `-v`, `-vv` | Log waits and retries, or every request, to standard error. |
 
 When `--skip-errors` has skipped something, the last line on standard error
@@ -321,5 +321,8 @@ stops at the smaller.
 
 `fetch` prints one response, or writes it to the file `-o` names, and takes
 `--pretty` and `--color` but none of the other output options. `paginate` and
-`call` follow pages and take all of them. `operations` takes none. See
-[](any-endpoint.md).
+`call` follow pages and take all of them. `operations` takes none. Options that
+would change nothing are not refused: `--progress` and `--skip-errors` for
+`fetch`, and those two, `--pretty` and `--color` for `operations`. None of the
+four commands takes `--page-size`, since each API has a name of its own for it:
+write `per_page=20` for GitHub. See [](any-endpoint.md).

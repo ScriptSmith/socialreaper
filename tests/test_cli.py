@@ -810,14 +810,16 @@ def test_fetch_writes_to_a_file_and_follows_pretty(tmp_path):
         (("fetch", "posts", "--total", "2"), "fetch writes one response, so it has no --total"),
         (("--select", "id", "fetch", "posts"), "so it has no --select"),
         (("fetch", "posts", "-o", "r.jsonl", "--append"), "so it has no --append"),
-        (("fetch", "posts", "--page-size=5"), "so it has no --page-size"),
+        (("fetch", "posts", "--page-size=5"), "fetch sets no page size, so it has no --page-size; give"),
+        (("paginate", "posts", "--page-size", "5"), "paginate sets no page size, so it has no --page-size"),
+        (("--page-size=5", "call", "posts/list"), "give the API's own parameter for it as name=value"),
         (("fetch", "posts", "-o", "r.csv"), "fetch writes one response as JSON, so it cannot write CSV"),
         (("operations", "comments", "extra"), "operations has no place for 'extra'"),
         (("operations", "comments", "-o", "ops.txt"), "operations lists operations, so it has no --output"),
-        (("operations", "--pretty", "always"), "so it has no --pretty"),
+        (("operations", "--page-size", "5"), "operations lists operations, so it has no --page-size"),
     ],
 )  # fmt: skip
-def test_fetch_and_operations_refuse_options_they_have_no_use_for(
+def test_endpoint_commands_refuse_options_they_have_no_use_for(
     tmp_path, monkeypatch, argv, message
 ):
     clients: list[CliToy] = []
@@ -827,6 +829,18 @@ def test_fetch_and_operations_refuse_options_they_have_no_use_for(
     assert message in err
     assert list(tmp_path.iterdir()) == []
     assert all(not client._transport.requests for client in clients)
+
+
+@pytest.mark.parametrize("option", ["--progress=never", "--skip-errors", "--append=false"])
+@pytest.mark.parametrize("command", [("fetch", "posts"), ("operations", "comments")])
+def test_fetch_and_operations_take_options_that_change_nothing(command, option):
+    assert run("toy", *command, option) == run("toy", *command)
+    assert run(option, "toy", *command)[0] == 0
+
+
+def test_operations_takes_the_options_that_style_json():
+    plain = run("toy", "operations")
+    assert run("toy", "operations", "--color", "never", "--pretty=always") == plain
 
 
 def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
@@ -1473,6 +1487,7 @@ def test_help_on_any_endpoint_command_sends_nothing(command, monkeypatch):
     # Each lists only the options it has a use for.
     assert ("-o, --output FILE" in out) == (command != "operations")
     assert ("--checkpoint FILE" in out) == (command in ("paginate", "call"))
+    assert "--page-size" not in out
 
 
 def test_call_sends_api_parameters_named_like_its_own_arguments(monkeypatch):
