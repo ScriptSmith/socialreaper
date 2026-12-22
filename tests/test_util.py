@@ -256,6 +256,20 @@ def test_the_former_name_of_an_argument_is_warned_about():
             step(newest_first=False)
 
 
+def test_an_argument_that_is_gone_is_warned_about():
+    status = mastodon.status("1")
+    for step, word in (
+        (status.replies, "direct"),
+        (status.conversation, "direct"),
+        (threads.me().replies, "newest_first"),
+    ):
+        message = (
+            f"{step.__name__}() has no {word}, so {word}=False is sent to the API as a parameter"
+        )
+        with pytest.warns(UserWarning, match=re.escape(message)):
+            step(**{word: False})
+
+
 def test_the_apis_own_words_for_sorting_pass_quietly(recwarn):
     bluesky.search("python", sort="top")
     facebook.post("1").comments(order="reverse_chronological")
@@ -268,9 +282,12 @@ def test_the_apis_own_words_for_sorting_pass_quietly(recwarn):
     assert not recwarn.list
 
 
-def test_a_clients_own_words_for_dates_are_its_own_business(recwarn):
+def test_a_clients_own_words_are_its_own_business(recwarn):
     class Elsewhere:
         def events(self, **params):
+            return params
+
+        def replies(self, **params):
             return params
 
         def posts(self, *, since=None, **params):
@@ -278,6 +295,7 @@ def test_a_clients_own_words_for_dates_are_its_own_business(recwarn):
 
     check_extra_keywords(Elsewhere)
     assert Elsewhere().events(start_time="2030-01-01") == {"start_time": "2030-01-01"}
+    assert Elsewhere().replies(direct=True) == {"direct": True}
     assert not recwarn.list
     with pytest.warns(UserWarning, match=r"did you mean since\?"):
         Elsewhere().posts(start_time="2030-01-01")

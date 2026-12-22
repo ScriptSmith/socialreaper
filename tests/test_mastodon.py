@@ -179,9 +179,11 @@ def test_status_and_who_interacted_with_it(mastodon, first, collect):
 
 
 def test_replies_and_ancestors(mastodon, collect):
+    conversation = collect(mastodon.status(REPLIED_TO).conversation())
+    assert conversation
+    assert conversation[0]["in_reply_to_id"] == REPLIED_TO
     replies = collect(mastodon.status(REPLIED_TO).replies())
-    assert replies
-    assert replies[0]["in_reply_to_id"] == REPLIED_TO
+    assert replies == [r for r in conversation if r["in_reply_to_id"] == REPLIED_TO]
     ancestors = collect(mastodon.status(SELF_REPLY).ancestors())
     assert [status["id"] for status in ancestors] == [SELF_REPLY_PARENT]
     assert ancestors[0]["account"]["id"] == MASTODON
@@ -813,19 +815,21 @@ def test_the_edges_of_a_boost_given_by_id_follow_the_status_it_boosts():
         if path == "statuses/B":
             return json_response({"id": "B", "reblog": {"id": "A"}})
         if path == "statuses/A/context":
-            return json_response({"ancestors": [], "descendants": [{"id": "r1"}]})
+            reply = {"id": "r1", "in_reply_to_id": "A"}
+            return json_response({"ancestors": [], "descendants": [reply]})
         return json_response({"ancestors": [], "descendants": []})
 
     client, transport = answering(answer)
     assert [s["id"] for s in client.status("B").replies()] == ["r1"]
     assert [s["id"] for s in client.status("B").limit(1).replies()] == ["r1"]
+    assert [s["id"] for s in client.status("B").conversation()] == ["r1"]
     assert {request.url for request in transport.requests} == {
         f"{HOME}/api/v1/statuses/B",
         f"{HOME}/api/v1/statuses/A/context",
     }
 
 
-def test_replies_and_ancestors_are_the_two_halves_of_the_context():
+def test_conversation_and_ancestors_are_the_two_halves_of_the_context():
     context = {
         "ancestors": [{"id": "1", "in_reply_to_id": None}, {"id": "2", "in_reply_to_id": "1"}],
         "descendants": [
@@ -840,9 +844,10 @@ def test_replies_and_ancestors_are_the_two_halves_of_the_context():
         )
     )
     status = client.status("3")
-    assert [s["id"] for s in status.replies()] == ["4", "5", "6"]
-    assert [s["id"] for s in status.replies(direct=True)] == ["4", "6"]
-    assert [s["id"] for s in status.replies(limit=2)] == ["4", "5"]
+    assert [s["id"] for s in status.conversation()] == ["4", "5", "6"]
+    assert [s["id"] for s in status.conversation(limit=2)] == ["4", "5"]
+    assert [s["id"] for s in status.replies()] == ["4", "6"]
+    assert [s["id"] for s in status.replies(limit=2)] == ["4", "6"]
     assert [s["id"] for s in status.ancestors()] == ["1", "2"]
     assert {request.url for request in transport.requests} == {
         f"{HOME}/api/v1/statuses/3",
@@ -886,6 +891,7 @@ def test_query_types():
     assert isinstance(client.account("a").following(), Accounts)
     assert isinstance(client.status("1"), Statuses)
     assert isinstance(client.status("1").replies(), Statuses)
+    assert isinstance(client.status("1").conversation(), Statuses)
     assert isinstance(client.status("1").ancestors(), Statuses)
     assert isinstance(client.status("1").reblogged_by(), Accounts)
     assert isinstance(client.status("1").favourited_by(), Accounts)

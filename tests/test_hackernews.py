@@ -172,7 +172,7 @@ def test_comments_limit_and_direct_replies(hn, first, collect):
 
 def test_thread_from_the_search_api(hn, collect):
     comments = collect(hn.item(STORY).comments())
-    thread = collect(hn.item(STORY).thread())
+    thread = collect(hn.item(STORY).conversation())
     assert {comment["id"] for comment in thread} == {comment["id"] for comment in comments}
     assert all(comment["story_id"] == STORY for comment in thread)
     by_id = {comment["id"]: comment for comment in thread}
@@ -633,7 +633,7 @@ def test_comments_of_search_results_start_from_the_official_api():
     assert paths(transport) == ["search", "item/1.json", "item/2.json"]
 
 
-def test_thread_flattens_the_tree_and_skips_what_search_lacks():
+def test_conversation_flattens_the_tree_and_skips_what_search_lacks():
     tree = {
         "id": 2,
         "children": [
@@ -649,7 +649,7 @@ def test_thread_flattens_the_tree_and_skips_what_search_lacks():
             "items/2": json_response(tree),
         }
     )
-    thread = client.items([1, 2]).thread().collect()
+    thread = client.items([1, 2]).conversation().collect()
     assert [(c["id"], c["children"]) for c in thread] == [(3, [5]), (5, []), (4, [])]
     assert paths(transport) == ["item/1.json", "items/1", "item/2.json", "items/2"]
 
@@ -809,7 +809,7 @@ def test_query_types():
     client = HackerNews()
     assert isinstance(client.top(), Items)
     assert isinstance(client.item(1).comments(), Items)
-    assert isinstance(client.item(1).thread(), Items)
+    assert isinstance(client.item(1).conversation(), Items)
     assert isinstance(client.search("x"), Items)
     assert isinstance(client.search("x").authors(), Users)
     assert isinstance(client.user("x").submissions(), Items)

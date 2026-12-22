@@ -59,11 +59,11 @@ for status in statuses:
     print(status["created_at"], status["url"], status["favourites_count"])
 ```
 
-The replies under a status, from the address of its page:
+Every reply under a status, from the address of its page:
 
 ```python
 status = masto.status("https://mastodon.social/@Mastodon/117762358651459689")
-for reply in status.replies():
+for reply in status.conversation():
     print(reply["account"]["acct"], reply["content"])
 ```
 
@@ -116,7 +116,7 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 | From | Edges |
 | --- | --- |
 | accounts | `statuses(exclude_replies=, exclude_reblogs=, only_media=, pinned=, tagged=)`, `followers()`, `following()` |
-| statuses | `replies(direct=False)`, `ancestors()`, `reblogged_by()`, `favourited_by()` |
+| statuses | `replies()`, `conversation()`, `ancestors()`, `reblogged_by()`, `favourited_by()` |
 | hashtags | `statuses(...)`, with the parameters of `hashtag()` |
 | links | `statuses()` |
 
@@ -130,6 +130,10 @@ id on every server, so an id from one instance means nothing to another.
 Every list of statuses passes `since_id` and `max_id` through, to collect
 only statuses newer or older than one you already have. `min_id` gives a
 single page, the statuses right after that id.
+
+`replies()` returns the direct replies to a status and `conversation()` every
+reply under it, at any depth, as one flat list. `in_reply_to_id` on each names
+the status it answers.
 
 For a boost, the edges of a status follow the status that was boosted, since
 that is the one with the replies and favourites.
@@ -155,7 +159,9 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   Searching statuses needs a token and an instance with full-text search, and
   finds public posts only of accounts that opted in to being searched.
 - A reply thread comes in one response, capped at 60 replies and 20 levels
-  for visitors and at 4,096 replies with a token.
+  for visitors and at 4,096 replies with a token. The cap counts replies at
+  every depth, in thread order. `replies()` picks the direct ones out of the
+  same response, so it can miss those that come after a long discussion.
 - An instance allows 300 requests in 5 minutes for each IP address or token,
   and 300 follow-up pages in 15 minutes. The client sends one request a
   second by default (`min_interval`), reads the rate-limit headers and waits

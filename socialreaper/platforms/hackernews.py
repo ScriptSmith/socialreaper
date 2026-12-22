@@ -83,9 +83,9 @@ class Items(_Query):
 
     Items from the official API have the fields it documents: ``id``,
     ``type``, ``by``, ``time``, ``text``, ``kids`` and so on. Search results
-    and the comments of :meth:`thread` come from the search API and have its
-    fields instead: ``objectID`` or ``id``, ``author``, ``created_at_i``, and
-    others. Every edge works from either kind.
+    and the comments of :meth:`conversation` come from the search API and
+    have its fields instead: ``objectID`` or ``id``, ``author``,
+    ``created_at_i``, and others. Every edge works from either kind.
     """
 
     def _key(self, item: Item) -> Any:
@@ -99,14 +99,14 @@ class Items(_Query):
         Dead and deleted comments are included as the API returns them, with
         ``dead`` or ``deleted`` set to true; a deleted one has no ``by`` or
         ``text``. Replies to a deleted comment are still collected. For a
-        long thread, :meth:`thread` is much faster.
+        long thread, :meth:`conversation` is much faster.
 
         :param limit: Most comments per item. The requests stop there too.
         :param direct: Only the replies to the item itself, without the replies to those.
         """
         return self._each(lambda item: Limited(_Walk(item, direct, params), limit), Items)
 
-    def thread(self, *, limit: int | None = None, **params: Any) -> Items:
+    def conversation(self, *, limit: int | None = None, **params: Any) -> Items:
         """Every comment under each item, from the search API in one request per item.
 
         Compared with :meth:`comments`, the search API leaves out dead and
@@ -124,7 +124,7 @@ class Items(_Query):
         """
         client = self._client
         return self._each(
-            lambda item: client._thread(self._key(item), limit, params),
+            lambda item: client._conversation(self._key(item), limit, params),
             Items,
             skip=(NotFoundError,),
         )
@@ -478,7 +478,7 @@ class HackerNews(Client):
         ids = Paged(Request("GET", f"{name}.json", params), self._page)
         return Items(self, self._items(ids, limit, {}))
 
-    def _thread(self, id: Any, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
+    def _conversation(self, id: Any, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         def parse(response: Response) -> Page[Item]:
             return Page(_flatten(response.json()))
 

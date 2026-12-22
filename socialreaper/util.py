@@ -168,8 +168,8 @@ def check_extra_keywords(cls: type) -> None:
     and quietly ignored. Each such method is wrapped to warn when a keyword
     is close to one of the method's own arguments, when it is another
     platform's word for the start or the end of a date range, when it is an
-    argument that is now called something else, or when ``limit`` goes to a
-    method that has none.
+    argument that the method used to have, or when ``limit`` goes to a method
+    that has none.
 
     This includes methods that ``cls`` inherits from classes outside the
     package, such as a mixin that gives two query classes the same step.
@@ -275,8 +275,8 @@ _DATE_WORDS = {
 }
 # These are paging cursors in some APIs, which are text.
 _CURSORS = frozenset({"after", "before"})
-# Arguments of 2.0.0b1 that no API knows, with what each is called now.
-_FORMER = {"newest_first": "order"}
+# Arguments of 2.0.0b1 that no API knows, with what each is called now, if it is still there.
+_FORMER = {"direct": None, "newest_first": "order"}
 
 
 def _plain(name: str) -> str:
@@ -298,8 +298,9 @@ def _warn_about_keyword(
     if any(_plain(key) == _plain(name) for name in known):
         return
     end = next((end for end, words in _DATE_WORDS.items() if _plain(key) in words), None)
-    if _FORMER.get(key) in known:
-        close = [_FORMER[key]]
+    former = _FORMER.get(key)
+    if former in known:
+        close = [former]
     elif end is None:
         close = difflib.get_close_matches(key, known, n=1, cutoff=0.8)
     elif _is_meant(args, key, value, end in known):
@@ -311,12 +312,12 @@ def _warn_about_keyword(
             f"{method}() sends {key}={value!r} to the API as it is; did you mean {close[0]}?",
             stacklevel=3,
         )
-    # The API of a client from elsewhere may have a date filter by that name.
-    elif end and function.__module__.startswith(f"{__package__}.platforms."):
+    # The API of a client from elsewhere may have a parameter by that name.
+    elif (end or key in _FORMER) and function.__module__.startswith(f"{__package__}.platforms."):
         dates = any(_plain(name) in words for name in known for words in _DATE_WORDS.values())
+        missing = key if end is None else end if dates else "date filter"
         warnings.warn(
-            f"{method}() has no {end if dates else 'date filter'}, so {key}={value!r} is sent "
-            "to the API as a parameter",
+            f"{method}() has no {missing}, so {key}={value!r} is sent to the API as a parameter",
             stacklevel=3,
         )
 

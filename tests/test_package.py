@@ -188,6 +188,24 @@ def test_sort_is_the_key_and_order_the_direction(name):
                 assert parameters["sort"].default not in ("asc", "desc"), where
 
 
+def test_only_bluesky_has_threads_as_nested_objects():
+    # Elsewhere replies() is the direct answers and conversation() the whole tree as a list.
+    named = {
+        f"{name} {owner.__name__}.{step}"
+        for name, cls in PLATFORMS.items()
+        for owner in query_classes(inspect.getmodule(cls))
+        for step, method in public_steps(owner).items()
+        if step in ("conversation", "thread")
+        or (step == "replies" and "direct" in inspect.signature(method).parameters)
+    }
+    assert named == {
+        "bluesky Posts.thread",
+        "hackernews Items.conversation",
+        "mastodon Statuses.conversation",
+        "threads Posts.conversation",
+    }
+
+
 @pytest.mark.parametrize("name", list(PLATFORMS))
 def test_platform_methods_are_documented_and_typed(name):
     cls = PLATFORMS[name]

@@ -83,7 +83,7 @@ async for comment in hn.user("jl").submissions(limit=10).comments(limit=20):
 
 | From | Edges |
 | --- | --- |
-| items | `comments(direct=)`, `thread()`, `authors()` |
+| items | `comments(direct=)`, `conversation()`, `authors()` |
 | users | `submissions()` |
 
 The lists, `search()` and the edges other than `authors()` take `limit`. The
@@ -123,7 +123,7 @@ of a thousand comments takes a thousand requests, which the official API
 allows, but it takes a while. A checkpoint holds the ids still to visit, so a
 collection that stops can resume without repeating any request.
 
-`thread()` gets the whole thread from the search API in one request. It
+`conversation()` gets the whole thread from the search API in one request. It
 leaves out dead and deleted comments, orders replies oldest first rather than
 as the site ranks them, and has the search API's fields: `author`, `text`,
 `created_at_i`, `parent_id` and `story_id`. Each comment's `children` are the
@@ -131,7 +131,7 @@ ids of its replies, which follow as comments of their own. An item the search
 API does not have, such as a dead story, has no comments here.
 
 Use `comments()` when the order or the removed comments matter, and
-`thread()` for speed on long threads.
+`conversation()` for speed on long threads.
 
 ## Search
 

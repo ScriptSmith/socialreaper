@@ -11,6 +11,9 @@ is final. The old names are gone without aliases.
   refused, also those of finished queries. Finish a collection on 2.0.0b1, or
   delete the file to start it again. Most checkpoints that you saved yourself
   for `.resume()` are refused too, and those that are not continue correctly.
+- `replies()` on Mastodon gives the direct replies only, where it gave every
+  reply under a status. Nothing warns about that. Use `conversation()` for all
+  of them.
 - Code and commands that name a date range, sort a list, read a list from CSV
   columns such as `tags.0`, or set `version` on Facebook or Threads have to
   change. See the next two sections.
@@ -32,6 +35,10 @@ is final. The old names are gone without aliases.
   `"reverse_chronological"`. The API's own name with the API's own value, such as
   `direction="asc"` on GitHub, still works. `newest_first` is no API's own name,
   so it only gives a warning.
+- `replies()` is the direct replies and `conversation()` is every reply at any
+  depth, as one flat list, on every platform that has them. Mastodon gets
+  `conversation()`, and its `replies()` loses `direct`. `thread()` on Hacker News
+  is now `conversation()`.
 - `version` is `api_version` on `Facebook` and `Threads`, as on `GitHub`.
 - A list goes into one CSV cell as JSON. It used to get a column for each
   position, so the columns depended on the items. `fields=["tags.0"]` or

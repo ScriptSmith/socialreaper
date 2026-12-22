@@ -110,6 +110,8 @@ twitch.top_games(limit=5).streams(limit=20).users()
   direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
   has other words for the direction, convert the two and refuse any other value
   with `ConfigurationError`.
+- `replies()` gives the direct replies to each item, and `conversation()` every
+  reply at any depth, as one flat list.
 - Set the API's page-size parameter with `client._page_size(limit, maximum)`,
   so that a small limit does not fetch a large page and the client's
   `page_size` option applies.

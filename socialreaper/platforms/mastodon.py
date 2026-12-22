@@ -163,20 +163,38 @@ class Statuses(_Query):
         reblog = item.get("reblog")
         return (reblog.get("id") if isinstance(reblog, dict) else None) or item.get("id")
 
-    def replies(self, *, limit: int | None = None, direct: bool = False, **params: Any) -> Statuses:
-        """The replies under each status: everything below it in the thread, in thread order.
+    def replies(self, *, limit: int | None = None, **params: Any) -> Statuses:
+        """The direct replies to each status, not the replies to those.
 
-        The API sends them in one response and stops at 60 replies, 20 levels
-        deep, without a token. With a token it stops at 4,096.
+        They are picked out of the response that :meth:`conversation` reads,
+        which stops at 60 replies without a token and at 4,096 with one,
+        counting those at every depth. A direct reply that comes after a long
+        discussion can therefore be missing, even where there are fewer than
+        60 direct ones.
 
         :param limit: Most replies per status.
-        :param direct: Only replies to the status itself, not replies to those.
         """
         client = self._client
         return self._each(
             lambda status: client._thread(
-                self._key(status), "descendants", limit, params, direct=direct
+                self._key(status), "descendants", limit, params, direct=True
             ),
+            Statuses,
+        )
+
+    def conversation(self, *, limit: int | None = None, **params: Any) -> Statuses:
+        """Every reply under each status, at any depth, as one flat list in thread order.
+
+        A reply comes before the replies to it, and ``in_reply_to_id`` names
+        the status it answers. The API sends them in one response and stops
+        at 60 replies, 20 levels deep, without a token. With a token it stops
+        at 4,096, at any depth. The statuses above are under :meth:`ancestors`.
+
+        :param limit: Most replies per status.
+        """
+        client = self._client
+        return self._each(
+            lambda status: client._thread(self._key(status), "descendants", limit, params),
             Statuses,
         )
 
