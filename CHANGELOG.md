@@ -293,6 +293,9 @@ is final. The old names are gone without aliases.
 - `Query._key` raises `SchemaError` for an item without an `id`, before a
   request is sent. Query classes whose items keep their id elsewhere have to
   override it.
+- On Python 3.14 and later, a method can name the class it is in, or one further
+  down, as its return type without quotes. Creating the class used to raise
+  `NameError`.
 - Steps inherited from a plain mixin count as part of a query, as those in the
   class's own body do.
 - `util.takes_dates` marks a method that has no argument for its endpoint's date

@@ -6,6 +6,7 @@ import difflib
 import functools
 import inspect
 import re
+import sys
 import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -14,6 +15,9 @@ from types import FunctionType
 from typing import Any, Literal, TypeVar
 
 from .http import redact_params
+
+if sys.version_info >= (3, 14):
+    from annotationlib import Format
 
 __all__ = [
     "ISO_TIME",
@@ -196,7 +200,7 @@ def check_extra_keywords(cls: type) -> None:
         if name not in vars(cls) and function.__module__.startswith(f"{__package__}."):
             # What every client or query inherits, such as limit(), is not a step.
             continue
-        parameters = inspect.signature(function).parameters.values()
+        parameters = _signature(function).parameters.values()
         known: list[str] | None = None
         if any(p.kind is p.VAR_KEYWORD for p in parameters):
             known = [
@@ -231,6 +235,17 @@ def takes_dates(*names: str) -> Callable[[F], F]:
     return mark
 
 
+def _signature(function: FunctionType) -> inspect.Signature:
+    """The signature of a method, also while the class it returns is still being made.
+
+    From Python 3.14 on annotations are evaluated when they are asked for, and
+    they can name a class that does not exist yet.
+    """
+    if sys.version_info >= (3, 14):
+        return inspect.signature(function, annotation_format=Format.FORWARDREF)
+    return inspect.signature(function)
+
+
 def _is_async(function: FunctionType) -> bool:
     return (
         inspect.iscoroutinefunction(function)
@@ -240,7 +255,7 @@ def _is_async(function: FunctionType) -> bool:
 
 
 def _checked(function: FunctionType, known: list[str] | None) -> Callable[..., Any]:
-    signature = inspect.signature(function)
+    signature = _signature(function)
     by_position = [p.name for p in signature.parameters.values() if p.kind is p.POSITIONAL_ONLY]
 
     @functools.wraps(function)

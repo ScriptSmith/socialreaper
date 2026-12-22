@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import sys
+import types
 from dataclasses import dataclass
 
 import pytest
@@ -1027,6 +1028,57 @@ def test_a_step_from_a_mixin_tells_queries_apart(tmp_path):
     assert len(posts.comments(sort="new").resumable(path).collect()) == 3
     with pytest.warns(UserWarning, match="did you mean sort"):
         posts.comments(sorted="top")
+
+
+_OWN_CLASS = """
+from socialreaper import Client, Item, Query
+from socialreaper.query import Fixed
+
+
+class Replies(Query[Item]):
+    def replies(self, *, limit: int | None = None) -> Replies:
+        return self._each(lambda item: Fixed([{"id": f"{item['id']}.1"}]), Replies)
+
+    def authors(self, *, since: str | None = None, **params: object) -> Authors:
+        return self._each(lambda item: Fixed([{"id": f"by {item['id']}"}]), Authors)
+
+
+class Authors(Query[Item]):
+    pass
+
+
+class Threads(Client):
+    name = "own"
+    base_url = "https://own.test"
+
+    def thread(self, id: str, /) -> Replies:
+        return Replies(self, Fixed([{"id": id}]))
+
+    def same(self) -> Threads:
+        return self
+"""
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="such a class cannot be made before 3.14")
+def test_a_step_can_return_its_own_class_without_quotes(collect, monkeypatch):
+    module = types.ModuleType("own")
+    monkeypatch.setitem(sys.modules, "own", module)
+    # Without this file's __future__ import, which would make every annotation a string.
+    exec(compile(_OWN_CLASS, "own.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+    client = module.Threads()
+    with pytest.warns(UserWarning, match="did you mean since"):
+        query = client.same().thread("a").replies().replies(limit=1).authors(sinse="x")
+    assert collect(query) == [{"id": "by a.1.1"}]
+    assert query._steps == (
+        ("thread", {}, ["a"]),
+        ("replies", {}),
+        ("replies", {"limit": True}),
+        ("authors", {"sinse": "x"}),
+    )
+    out = io.StringIO()
+    status = main(["own", "thread", "a", "replies"], platforms={"own": module.Threads}, stdout=out)
+    assert status == 0
+    assert json.loads(out.getvalue()) == {"id": "a.1"}
 
 
 def test_flow_and_state_are_public_and_work_at_run_time():
