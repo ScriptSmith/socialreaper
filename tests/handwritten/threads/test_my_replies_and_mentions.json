@@ -1,0 +1,122 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,shortcode,thumbnail_url,children,is_quote_post,quoted_post,reposted_post,gif_url,topic_tag,has_replies,is_reply,root_post,replied_to,is_reply_owned_by_me",
+          "limit": "2"
+        },
+        "url": "https://graph.threads.com/v1.0/me/replies"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "has_replies": false,
+              "id": "17890000000000013",
+              "is_quote_post": false,
+              "is_reply": true,
+              "is_reply_owned_by_me": true,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@example_author/post/DExample013",
+              "replied_to": {
+                "id": "17890000000000011"
+              },
+              "root_post": {
+                "id": "17890000000000005"
+              },
+              "shortcode": "DExample013",
+              "text": "Made-up answer 1",
+              "timestamp": "2026-11-20T06:45:00+0000",
+              "username": "example_author"
+            },
+            {
+              "has_replies": false,
+              "id": "17890000000000015",
+              "is_quote_post": false,
+              "is_reply": true,
+              "is_reply_owned_by_me": true,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@example_author/post/DExample015",
+              "replied_to": {
+                "id": "17890000000000021"
+              },
+              "root_post": {
+                "id": "17890000000000021"
+              },
+              "shortcode": "DExample015",
+              "text": "Made-up answer 2",
+              "timestamp": "2026-11-15T10:00:00+0000",
+              "username": "example_author"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "QVFIUexample2",
+              "before": "QVFIUexample0"
+            }
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,shortcode,thumbnail_url,children,is_quote_post,quoted_post,reposted_post,gif_url,topic_tag,has_replies,alt_text,link_attachment_url",
+          "limit": "2"
+        },
+        "url": "https://graph.threads.com/v1.0/me/mentions"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "has_replies": true,
+              "id": "17890000000000021",
+              "is_quote_post": false,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@another_reader/post/DExample021",
+              "shortcode": "DExample021",
+              "text": "Made-up mention 1",
+              "timestamp": "2026-11-15T09:30:00+0000",
+              "username": "another_reader"
+            },
+            {
+              "has_replies": false,
+              "id": "17890000000000022",
+              "is_quote_post": false,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@example_reader/post/DExample022",
+              "shortcode": "DExample022",
+              "text": "Made-up mention 2",
+              "timestamp": "2026-11-10T12:00:00+0000",
+              "username": "example_reader"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "QVFIUexample2",
+              "before": "QVFIUexample0"
+            }
+          }
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-16 from Meta's Threads API documentation, since no working token was at hand. The accounts, their posts and every id are made up.",
+  "version": 1
+}

@@ -1,0 +1,74 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,shortcode,thumbnail_url,children,is_quote_post,quoted_post,reposted_post,gif_url,topic_tag,has_replies,alt_text,link_attachment_url",
+          "limit": "3",
+          "since": "2026-01-01",
+          "until": "2026-12-01"
+        },
+        "url": "https://graph.threads.com/v1.0/me/threads"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "has_replies": true,
+              "id": "17890000000000005",
+              "is_quote_post": false,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@example_author/post/DExample005",
+              "shortcode": "DExample005",
+              "text": "Made-up post 5",
+              "timestamp": "2026-11-20T05:00:00+0000",
+              "topic_tag": "Fridays",
+              "username": "example_author"
+            },
+            {
+              "alt_text": "A made-up picture",
+              "has_replies": true,
+              "id": "17890000000000004",
+              "is_quote_post": false,
+              "media_product_type": "THREADS",
+              "media_type": "IMAGE",
+              "media_url": "https://example.com/pictures/4.jpg",
+              "permalink": "https://example.com/@example_author/post/DExample004",
+              "shortcode": "DExample004",
+              "text": "Made-up post 4",
+              "timestamp": "2026-11-19T17:00:00+0000",
+              "username": "example_author"
+            },
+            {
+              "has_replies": false,
+              "id": "17890000000000003",
+              "is_quote_post": false,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@example_author/post/DExample003",
+              "shortcode": "DExample003",
+              "text": "Made-up post 3",
+              "timestamp": "2026-11-18T05:00:00+0000",
+              "topic_tag": "Wednesdays",
+              "username": "example_author"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "QVFIUexample3",
+              "before": "QVFIUexample0"
+            }
+          }
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-16 from Meta's Threads API documentation, since no working token was at hand. The accounts, their posts and every id are made up.",
+  "version": 1
+}

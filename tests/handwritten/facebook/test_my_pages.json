@@ -1,0 +1,68 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,name,category,category_list,tasks",
+          "limit": "2"
+        },
+        "url": "https://graph.facebook.com/v27.0/me/accounts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "category": "Internet Company",
+              "category_list": [
+                {
+                  "id": "1001",
+                  "name": "Internet Company"
+                }
+              ],
+              "id": "108412345678901",
+              "name": "Socialreaper Test Page",
+              "tasks": [
+                "ANALYZE",
+                "ADVERTISE",
+                "MODERATE",
+                "CREATE_CONTENT",
+                "MANAGE"
+              ]
+            },
+            {
+              "category": "Blogger",
+              "category_list": [
+                {
+                  "id": "1002",
+                  "name": "Blogger"
+                }
+              ],
+              "id": "108412345678902",
+              "name": "Socialreaper Second Page",
+              "tasks": [
+                "ANALYZE",
+                "ADVERTISE",
+                "MODERATE",
+                "CREATE_CONTENT"
+              ]
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAx",
+              "before": "aXRlbS0wMDAw"
+            }
+          }
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-17 from Meta's Graph API documentation, since no token at hand could read a Page. The Page, its content and every id are made up. What a token needs for a recording is in the docstring of tests/test_facebook.py.",
+  "version": 1
+}

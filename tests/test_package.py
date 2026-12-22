@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import inspect
 import io
+import json
 import re
 import shlex
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Literal, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -21,6 +23,7 @@ from socialreaper.util import Order
 ROOT = Path(__file__).parent.parent
 PLATFORMS = all_platforms()
 ENV_EXAMPLE = (ROOT / ".env.example").read_text(encoding="utf-8")
+HANDWRITTEN = ROOT / "tests" / "handwritten"
 
 #: Arguments that 2.0.0b1 had for the ends of a date range, now since and until.
 OLD_DATE_NAMES = {
@@ -391,12 +394,59 @@ def test_cassettes_hold_no_credentials(name):
     pattern = re.compile(
         r"(?i)(bearer\s+[a-z0-9._~+/-]{12,}|\"(access_token|client_secret|api_key|key|token|password)\"\s*:\s*\"(?!REDACTED\")[^\"]{8,}\")"
     )
-    # Cassettes stay local, so this checks whatever this machine has recorded.
-    for path in sorted((ROOT / "tests" / "cassettes" / name).glob("*.json")):
+    # Recordings stay local, so this checks whatever this machine has.
+    recordings = (ROOT / "tests" / "cassettes" / name).glob("*.json")
+    for path in sorted([*recordings, *(HANDWRITTEN / name).glob("*.json")]):
         text = path.read_text(encoding="utf-8")
         match = pattern.search(text)
         assert match is None, f"{path.name}: {match.group(0)[:40] if match else ''}"
         assert len(text) < 120_000, f"{path.name} is {len(text)} bytes; record fewer items"
+
+
+def signs_of_a_recording(cassette: dict[str, Any]) -> set[str]:
+    """What a cassette holds that a real answer has, or that recording leaves behind."""
+    found = {key for key in cassette if key not in ("interactions", "note", "version")}
+    if not cassette.get("note", "").startswith("Written by hand"):
+        found.add("no note that says it was written by hand")
+    answers = json.dumps([each["response"] for each in cassette["interactions"]])
+    # Stand-ins from an Anonymiser, and the id that Meta gives each error.
+    found |= set(re.findall(r"/anonymised/|\bPerson [0-9a-f]{4}\b|\buser[0-9a-f]{6}\b", answers))
+    found |= set(re.findall(r"fbtrace_id", answers))
+    # Real items link to pages and pictures. Invented ones link to example.com.
+    api = {urlsplit(each["request"]["url"]).hostname for each in cassette["interactions"]}
+    links = {urlsplit(link).hostname for link in re.findall(r"https?://[^\s\"\\<>]+", answers)}
+    return found | {str(host) for host in links - api - {"example.com"}}
+
+
+def test_committed_cassettes_are_written_by_hand():
+    paths = [path for path in HANDWRITTEN.rglob("*") if path.is_file()]
+    assert paths
+    signs = {
+        path.relative_to(HANDWRITTEN).as_posix(): signs_of_a_recording(
+            json.loads(path.read_text(encoding="utf-8"))
+        )
+        for path in paths
+    }
+    assert {name: found for name, found in signs.items() if found} == {}
+
+
+def test_git_ignores_recordings():
+    import shutil
+    import subprocess
+
+    assert "tests/cassettes/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    git = shutil.which("git")
+    if git is None or not (ROOT / ".git").exists():
+        return
+
+    def run(*arguments: str) -> str:
+        return subprocess.run(  # noqa: S603 - git, with arguments from below
+            [git, "-C", str(ROOT), *arguments], capture_output=True, text=True, check=False
+        ).stdout
+
+    new = ("tests/cassettes/x/test_new.json", "tests/handwritten/x/test_new.json")
+    assert run("check-ignore", "--no-index", *new).splitlines() == [new[0]]
+    assert run("ls-files", "tests/cassettes") == ""
 
 
 def test_missing_credentials_are_told_apart_from_wrong_arguments():

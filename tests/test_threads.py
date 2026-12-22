@@ -2,10 +2,12 @@
 
 The token in ``.env`` had expired when this module was written. The cassettes
 behind the first half were therefore written by hand from Meta's documented
-response shapes, with made-up accounts, except the two oEmbed ones, which are
-recordings of the real API. ``pytest tests/test_threads.py --record`` replaces
-all of them with recordings once ``.env`` has a working token: the account
-needs five posts or more, and the assertions allow for whatever else it has.
+response shapes, except the two oEmbed ones, which are recordings of the real
+API. Those with made-up accounts only are in ``tests/handwritten``. The rest
+are not in git, and without them their tests are skipped. ``pytest
+tests/test_threads.py --record`` makes recordings, which are then used instead,
+once ``.env`` has a working token: the account needs five posts or more, and
+the assertions allow for whatever else it has.
 ``ANONYMISE`` replaces that account, and everyone but @meta, before a
 recording is saved.
 

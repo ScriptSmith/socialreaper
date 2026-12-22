@@ -1,23 +1,25 @@
 """Facebook.
 
-The first half replays cassettes, which stay on the maintainer's machine and
-are not in git; without them those tests are skipped. The token in ``.env``
-in December 2026 is a basic user token: it has only the ``public_profile``
-permission and its user manages no Page. What that token can do, and the
-API's refusals of what it cannot, are recorded from the live API (``test_me``
-to ``test_an_unknown_field``). ``ANONYMISE`` replaces the token owner's own
-profile in them, and the commenters and other people in any later recording.
+The first half replays cassettes. The recordings among them stay on the
+maintainer's machine and are not in git; without them those tests are skipped.
+The token in ``.env`` in December 2026 is a basic user token: it has only the
+``public_profile`` permission and its user manages no Page. What that token can
+do, and the API's refusals of what it cannot, are recorded from the live API
+(``test_me`` to ``test_an_unknown_field``). ``ANONYMISE`` replaces the token
+owner's own profile in them, and the commenters and other people in any later
+recording.
 
 The rest read a Page that the token's user manages, and their cassettes were
-written by hand from Meta's documented response shapes; each says so in its
-``note``. Recording them needs a user token with ``pages_show_list``,
-``pages_read_engagement``, ``pages_read_user_content`` and ``read_insights``,
-whose first managed Page has four posts or more, a comment with a reply on its
-newest post, an uploaded photo in an album, a video and 100 followers (for
-insights). ``test_search_pages`` also needs an app with Page Public Content
-Access. Record one test at a time by node id (``pytest
-"tests/test_facebook.py::test_page" --record``): a test that fails under
-``--record`` still saves what it recorded over its cassette.
+written by hand from Meta's documented response shapes. They are in
+``tests/handwritten``, except that of ``test_search_pages``, which holds
+Meta's sample answer and is not in git. Recording them needs a user token with
+``pages_show_list``, ``pages_read_engagement``, ``pages_read_user_content`` and
+``read_insights``, whose first managed Page has four posts or more, a comment
+with a reply on its newest post, an uploaded photo in an album, a video and 100
+followers (for insights). ``test_search_pages`` also needs an app with Page
+Public Content Access. Record one test at a time by node id (``pytest
+"tests/test_facebook.py::test_page" --record``). The recording is then used
+instead of the cassette written by hand, which stays as it is.
 
 The second half uses hand-written responses, most of them error bodies copied
 from the real API, for what cannot be recorded on demand.
@@ -153,7 +155,7 @@ def page_id(facebook, first) -> str:
     """The first Page the token's user manages, which most recorded tests read."""
     page = first(facebook.my_pages(limit=1))
     if page is None:
-        # Under --record, keep the hand-written cassette instead of saving this answer over it.
+        # Under --record, save no recording of this answer.
         cassette = getattr(facebook._transport, "cassette", None)
         if cassette is not None:
             cassette.interactions.clear()

@@ -1,0 +1,209 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,name,category,category_list,tasks",
+          "limit": "1"
+        },
+        "url": "https://graph.facebook.com/v27.0/me/accounts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "category": "Internet Company",
+              "category_list": [
+                {
+                  "id": "1001",
+                  "name": "Internet Company"
+                }
+              ],
+              "id": "108412345678901",
+              "name": "Socialreaper Test Page",
+              "tasks": [
+                "ANALYZE",
+                "ADVERTISE",
+                "MODERATE",
+                "CREATE_CONTENT",
+                "MANAGE"
+              ]
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAw",
+              "before": "aXRlbS0wMDAw"
+            },
+            "next": "https://graph.facebook.com/v27.0/me/accounts?access_token=REDACTED&pretty=0&limit=1&fields=id%2Cname%2Ccategory%2Ccategory_list%2Ctasks&after=aXRlbS0wMDAw"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "access_token"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "access_token": "REDACTED",
+          "id": "108412345678901"
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "metric": "page_follows,page_media_view",
+          "period": "day",
+          "since": "2026-11-01",
+          "until": "2026-11-04"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/insights"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "description": "The number of followers of your Facebook Page or profile. This is calculated as the number of follows minus the number of unfollows over the lifetime of your Facebook Page or profile.",
+              "id": "108412345678901/insights/page_follows/day",
+              "name": "page_follows",
+              "period": "day",
+              "title": "Lifetime Follows",
+              "values": [
+                {
+                  "end_time": "2026-11-02T08:00:00+0000",
+                  "value": 129
+                },
+                {
+                  "end_time": "2026-11-03T08:00:00+0000",
+                  "value": 130
+                },
+                {
+                  "end_time": "2026-11-04T08:00:00+0000",
+                  "value": 131
+                }
+              ]
+            },
+            {
+              "description": "The number of times your content was played or displayed. Content includes videos, posts, stories and ads.",
+              "id": "108412345678901/insights/page_media_view/day",
+              "name": "page_media_view",
+              "period": "day",
+              "title": "Daily Media Views",
+              "values": [
+                {
+                  "end_time": "2026-11-02T08:00:00+0000",
+                  "value": 412
+                },
+                {
+                  "end_time": "2026-11-03T08:00:00+0000",
+                  "value": 388
+                },
+                {
+                  "end_time": "2026-11-04T08:00:00+0000",
+                  "value": 455
+                }
+              ]
+            }
+          ],
+          "paging": {
+            "next": "https://graph.facebook.com/v27.0/108412345678901/insights?access_token=REDACTED&pretty=0&metric=page_follows%2Cpage_media_view&since=1793750400&until=1794009600",
+            "previous": "https://graph.facebook.com/v27.0/108412345678901/insights?access_token=REDACTED&pretty=0&metric=page_follows%2Cpage_media_view&since=1793232000&until=1793491200"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "limit": "1"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/posts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "created_time": "2026-12-10T16:00:00+0000",
+              "id": "108412345678901_122101000000005",
+              "message": "Made-up post 5"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAw",
+              "before": "aXRlbS0wMDAw"
+            },
+            "next": "https://graph.facebook.com/v27.0/108412345678901/posts?access_token=REDACTED&pretty=0&limit=1&after=aXRlbS0wMDAw"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "metric": "post_media_view"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901_122101000000005/insights"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "description": "The number of times your content was played or displayed. Content includes videos, posts, stories and ads.",
+              "id": "108412345678901_122101000000005/insights/post_media_view/lifetime",
+              "name": "post_media_view",
+              "period": "lifetime",
+              "title": "Lifetime Post Media Views",
+              "values": [
+                {
+                  "value": 97
+                }
+              ]
+            }
+          ],
+          "paging": {
+            "next": "https://graph.facebook.com/v27.0/108412345678901_122101000000005/insights?access_token=REDACTED&pretty=0&metric=post_media_view&since=1793750400&until=1794009600",
+            "previous": "https://graph.facebook.com/v27.0/108412345678901_122101000000005/insights?access_token=REDACTED&pretty=0&metric=post_media_view&since=1793232000&until=1793491200"
+          }
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-17 from Meta's Graph API documentation, since no token at hand could read a Page. The Page, its content and every id are made up. What a token needs for a recording is in the docstring of tests/test_facebook.py.",
+  "version": 1
+}

@@ -218,9 +218,11 @@ credentials in `.env` and rewrites the cassettes of the tests that ran.
 `--live` calls the real API without writing anything. Assert on structure and
 counts, not on values that change when a cassette is recorded again.
 
-Cassettes are not committed: they stay on the machine that recorded them,
-and a recorded test without its cassette is skipped, in CI for one. Recording
-scrubs credentials: sensitive parameter, header and JSON key names, the
+Recordings are never committed: they stay on the machine that made them. A test
+without one replays the cassette of its name in `tests/handwritten/<name>/`, and
+is skipped if there is none, as most are in CI. So each public method also needs
+a hand-written test that checks its request and its items. Recording scrubs
+credentials: sensitive parameter, header and JSON key names, the
 credential values themselves, and `access_token=...` pairs inside any text.
 
 Record from the platform's own official or brand accounts and keep limits
@@ -276,9 +278,22 @@ as data and never builds a URL. To check what goes over the wire, put an
 `httpx.MockTransport` behind `HttpxTransport` instead.
 
 If an endpoint cannot be recorded (no working credential, a paid call, an
-empty quota), write the cassette by hand from the documented response shape,
-in the same JSON format, with a top-level `"note"` saying so and when. A
-later `--record` run replaces it.
+empty quota), write the cassette by hand from the documented response shape, in
+the same JSON format, and put it in `tests/handwritten/<name>/<test name>.json`.
+That folder is in git, so its files follow these rules:
+
+- Invent every id, name, text, date, cursor and link, and make it look
+  invented: `Made-up post 1`, `108412345678901`, `https://example.com/pictures/4.jpg`.
+- Copy nothing from a real answer, even one that was anonymised or edited. A
+  cassette with any such part belongs in `tests/cassettes`.
+- Start the top-level `"note"` with "Written by hand", and say when, from which
+  documentation and why.
+
+`tests/test_package.py` refuses a file without that note, one marked as
+anonymised, and one with stand-ins or with links to other hosts than the API's
+own and example.com. It cannot tell a real name from an invented one, so read
+the whole file before you commit it. `--record` and `--anonymise` never write
+to this folder: a recording goes to `tests/cassettes` and is used first.
 
 ## Documentation
 

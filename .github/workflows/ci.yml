@@ -46,8 +46,9 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      # The suite replays recorded API responses, so it needs no credentials
-      # and no network.
+      # The suite answers requests itself, so it needs no credentials and no
+      # network. Recorded API responses are not in git, and the tests that
+      # replay them are skipped here.
       - run: uv run pytest
 
   docs:

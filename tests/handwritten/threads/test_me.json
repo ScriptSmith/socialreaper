@@ -1,0 +1,29 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,username,name,threads_profile_picture_url,threads_biography,is_verified"
+        },
+        "url": "https://graph.threads.com/v1.0/me"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "id": "17890000000000000",
+          "is_verified": false,
+          "name": "Example Author",
+          "threads_biography": "A made-up account.",
+          "threads_profile_picture_url": "https://example.com/pictures/author.jpg",
+          "username": "example_author"
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-16 from Meta's Threads API documentation, since no working token was at hand. The accounts, their posts and every id are made up.",
+  "version": 1
+}

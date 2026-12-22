@@ -32,15 +32,21 @@ and recorded ones that replay real API responses from cassettes in
 `tests/cassettes/<platform>/`. Both run twice, once through the synchronous
 API and once through the asynchronous one.
 
-Cassettes are not committed, because real responses name real people. They
-stay on the machine that recorded them (`tests/cassettes/` is in
-`.gitignore`), and a recorded test whose cassette is missing is skipped. To
-make them, put credentials in `.env` (see `.env.example`) and run:
+Recordings are never committed or published, anonymised or not, because real
+responses name real people. They stay on the machine that made them
+(`tests/cassettes/` is in `.gitignore`). To make them, put credentials in
+`.env` (see `.env.example`) and run:
 
 ```sh
-uv run pytest tests/test_twitch.py --record   # call the real API and write the cassettes
+uv run pytest tests/test_twitch.py --record   # call the real API and write the recordings
 uv run pytest tests/test_twitch.py --live     # call the real API, write nothing
 ```
+
+`tests/handwritten/<platform>/` holds cassettes that were written by hand with
+invented data, and these are in git. A test without a recording replays the one
+there with its name. If there is none either, the test is skipped. CI has no
+recordings, so it skips those tests too, and pytest counts them in one line of
+its summary. [](platforms.md) says what a file in `tests/handwritten` can hold.
 
 Tests for a platform whose credentials are missing are skipped. Recording
 removes credentials, and each platform's `ANONYMISE` rules replace members of
@@ -69,13 +75,16 @@ drifting apart. [](platforms.md) explains how to add a platform.
 
 ## Releasing
 
-1. Update the version in `pyproject.toml` (`uv version 2.0.1`) and add a
+1. Run `uv run pytest` on a machine that has the recordings, and check that it
+   skips no recorded test. CI and the release workflow cannot do this. Someone
+   without the recordings has to ask the maintainer.
+2. Update the version in `pyproject.toml` (`uv version 2.0.1`) and add a
    section to `CHANGELOG.md`. For 2.0.0 itself, also take the
    `>=2.0.0b1` out of the install commands in the README, the quickstart and
    the command line guide, and change the classifier from Beta.
-2. Commit, then publish a GitHub release whose tag is the version, such as
+3. Commit, then publish a GitHub release whose tag is the version, such as
    `v2.0.1`.
-3. The release workflow runs the tests and builds the package in one job.
+4. The release workflow runs the tests and builds the package in one job.
    A second job, the only one allowed to publish, takes the built files and
    uploads them to PyPI using trusted publishing. It runs none of the
    project's code.

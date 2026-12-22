@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -477,3 +482,92 @@ def test_anonymiser_details():
     assert _each_string(["https://a.test/1", 2], _fake_url)[0].startswith("https://example.com/")
     assert _scrub_emails("git@github.com:dana/repo.git") == "git@github.com:dana/repo.git"
     assert _scrub_emails("mail dana@mail.test.") == "mail someone@example.com."
+
+
+# -- this suite's own cassettes ------------------------------------------------
+
+SUITE = """
+import os
+
+import conftest
+import pytest
+
+from socialreaper import HackerNews
+from socialreaper.testing import Anonymiser, MockTransport, Rule, json_response
+
+ANONYMISE = Anonymiser(Rule(lambda item: "by" in item, names=["by"]))
+
+
+@pytest.fixture
+def hn(make_client, monkeypatch):
+    real = MockTransport(lambda request: json_response({"id": 1, "by": "the API"}))
+    monkeypatch.setattr(conftest, "HttpxTransport", lambda tls: real)
+    return make_client(HackerNews, anonymise=ANONYMISE)
+
+
+def test_item(hn):
+    assert hn.item(1).first()["by"].startswith(os.environ["BY"])
+
+
+def test_story(make_client):
+    make_client(HackerNews)
+
+
+def test_other():
+    pytest.skip("another reason")
+"""
+
+
+@pytest.fixture
+def suite(tmp_path):
+    """Runs pytest on two tests that need a cassette, with this suite's conftest.py."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    shutil.copy(Path(__file__).with_name("conftest.py"), tests)
+    (tests / "test_suite.py").write_text(SUITE, encoding="utf-8")
+    environ = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+
+    def run(*options: str, by: str = "nobody") -> str:
+        command = [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider", *options]
+        result = subprocess.run(  # noqa: S603 - runs this interpreter
+            command,
+            cwd=tmp_path,
+            env={**environ, "BY": by},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    return run
+
+
+def test_recorded_tests_without_a_cassette_are_counted_in_one_line(suite):
+    runs = [()]
+    if importlib.util.find_spec("xdist"):
+        runs.append(("-n", "2"))
+    for options in runs:
+        lines = [line for line in suite(*options).splitlines() if line.startswith("SKIPPED")]
+        recorded, other = sorted(lines, key=lambda line: "another reason" in line)
+        assert re.match(r"SKIPPED \[4\] tests.conftest\.py:1: no cassette for a recorded", recorded)
+        assert "docs/development/index.md" in recorded
+        assert re.match(r"SKIPPED \[1\] tests.test_suite\.py:\d+: another reason", other)
+
+
+def test_a_recording_goes_before_the_cassette_written_by_hand_and_never_over_it(suite, tmp_path):
+    byhand = tmp_path / "tests" / "handwritten" / "hackernews" / "test_item.json"
+    recording = tmp_path / "tests" / "cassettes" / "hackernews" / "test_item.json"
+    request = {"method": "GET", "url": "https://hacker-news.firebaseio.com/v0/item/1.json"}
+    response = {"status": 200, "headers": {}, "json": {"id": 1, "by": "an invented name"}}
+    byhand.parent.mkdir(parents=True)
+    Cassette(byhand, [{"request": request, "response": response}], "Written by hand").save()
+    before = byhand.read_bytes()
+    test = "tests/test_suite.py::test_item"
+    assert "2 passed" in suite(test, "--anonymise", by="an invented name")
+    assert not recording.parent.exists()
+
+    suite(f"{test}[sync]", "--record", by="the API")
+    assert Cassette.load(recording).anonymised
+    assert "2 passed" in suite(test, by="Person ")
+    assert byhand.read_bytes() == before
