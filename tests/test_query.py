@@ -202,7 +202,7 @@ def queries(client: Toy) -> dict[str, Query[Any]]:
         ),
         "batched": Query(client, Nested(client.posts()._node, batch_child, batch=2)),
         "custom": Query(client, Custom(custom)),
-        "custom with limit": Query(client, Custom(custom, limit=3)),
+        "custom with limit": Query(client, Limited(Custom(custom), 3)),
         "limited custom": Query(client, Limited(Custom(custom), 3)),
     }
 
@@ -674,8 +674,9 @@ class Searches(Posts):
     def comments(self, *, order: str = "new", limit: int | None = None) -> Query[Item]:
         client = self._client
         return self._each(
-            lambda post: Paged(
-                Request.get(f"posts/{post['id']}/comments", order=order), client._page, limit
+            lambda post: Limited(
+                Paged(Request.get(f"posts/{post['id']}/comments", order=order), client._page),
+                limit,
             ),
             Query,
         )
@@ -684,7 +685,7 @@ class Searches(Posts):
 class Searchable(Toy):
     def search(self, text: str, *, limit: int | None = None, **params: Any) -> Searches:
         request = Request.get("posts", q=text, per_page=self._page_size(limit, 3), **params)
-        return Searches(self, Paged(request, self._page, limit))
+        return Searches(self, Limited(Paged(request, self._page), limit))
 
 
 def searchable(**options: Any) -> Searchable:
@@ -806,7 +807,7 @@ def nothing():
 
 
 def wrong_states(client: Toy) -> list[tuple[Node[Any], Any]]:
-    paged = client.posts()._node
+    paged = Paged(Request.get("posts"), client._page)
     paged_state = {"request": Request.get("posts").to_dict(), "index": 1}
     nested = client.posts().comments()._node
     nested_state = {"parent": None, "child": paged_state}
@@ -942,7 +943,7 @@ def test_a_query_built_without_steps_is_told_apart_by_whether_it_has_a_limit():
     client, _, _ = toy()
 
     def paged(limit: int | None) -> Query[Any]:
-        return Query(client, Paged(Request.get("posts"), client._page, limit))
+        return Query(client, Limited(Paged(Request.get("posts"), client._page), limit))
 
     assert _fingerprint(paged(3)) == _fingerprint(paged(30))
     assert _fingerprint(paged(3)) != _fingerprint(paged(None))
@@ -1018,7 +1019,9 @@ class Quiet(Posts):
             lambda post: (
                 Fixed([])
                 if post.get("quiet")
-                else Paged(Request.get(f"posts/{post['id']}/comments"), client._page, limit)
+                else Limited(
+                    Paged(Request.get(f"posts/{post['id']}/comments"), client._page), limit
+                )
             ),
             Query,
         )

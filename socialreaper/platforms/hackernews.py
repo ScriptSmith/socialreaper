@@ -40,8 +40,6 @@ from ..query import (
     Paged,
     Query,
     _fits,
-    _restored,
-    _saved,
 )
 from ..util import listify, unique
 
@@ -72,9 +70,8 @@ _SEARCH_PATHS = frozenset({"search", "search_by_date", "items", "users"})
 _TITLE = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _WINDOW = re.compile(r"created_at_i<=\d+")
 
-# The keys in the checkpoints of the two nodes below.
-_WALK = frozenset({"stack", "count"})
-_BY_DATE = frozenset({"request", "index", "count", "second", "given"})
+# The key in the checkpoints of _Walk.
+_WALK = frozenset({"stack"})
 
 
 class _Query(Query[Item]):
@@ -107,7 +104,7 @@ class Items(_Query):
         :param limit: Most comments per item. The requests stop there too.
         :param direct: Only the replies to the item itself, without the replies to those.
         """
-        return self._each(lambda item: _Walk(item, limit, direct, params), Items)
+        return self._each(lambda item: Limited(_Walk(item, direct, params), limit), Items)
 
     def thread(self, *, limit: int | None = None, **params: Any) -> Items:
         """Every comment under each item, from the search API in one request per item.
@@ -180,7 +177,6 @@ class _Walk(Node[Item]):
     """
 
     root: Item
-    limit: int | None = None
     direct: bool = False
     params: Mapping[str, Any] = field(default_factory=dict)
 
@@ -191,11 +187,8 @@ class _Walk(Node[Item]):
         state = _fits(state, "comments", _WALK, "stack")
         if state and state.get("done"):
             return None
-        if self.limit is not None and self.limit <= 0:
-            return state or {"stack": None, "count": 0}
-        if state and state["stack"] is not None:
+        if state:
             stack = list(state["stack"])
-            count = int(state.get("count", 0))
         else:
             if _official(self.root):
                 kids = self.root.get("kids")
@@ -205,9 +198,6 @@ class _Walk(Node[Item]):
                 body = response.json()
                 kids = body.get("kids") if isinstance(body, dict) else None
             stack = list(reversed(kids or []))
-            count = 0
-        if self.limit is not None and count >= self.limit:
-            return {"stack": stack, "count": count} if stack else None
         while stack:
             response = yield from client._exchange(self._request(stack.pop()))
             item = response.json()
@@ -215,78 +205,29 @@ class _Walk(Node[Item]):
                 continue
             if not self.direct:
                 stack.extend(reversed(item.get("kids") or []))
-            count += 1
-            after: State = {"stack": list(stack), "count": count} if stack else DONE
-            yield Emit(item, after)
-            if after is DONE:
-                return None
-            if self.limit is not None and count >= self.limit:
-                return after
+            yield Emit(item, {"stack": list(stack)} if stack else DONE)
         return None
 
 
-@dataclass(frozen=True)
-class _ByDate(Node[Item]):
-    """A search sorted by date, which carries on past the cap as new searches.
+def _by_date_page(client: HackerNews, response: Response, carry: State) -> Page[Item]:
+    """A page of a search sorted by date, without the hits an earlier page gave.
 
-    Pages as :class:`~socialreaper.query.Paged` does. A search past the cap
-    starts again at the second of the last hit, so it can give hits from that
-    second that came before the cap, on an earlier page. The checkpoint holds
-    the ids given from the latest second, and those are left out.
+    A search past the cap starts again at the second of the last hit, so it can
+    give hits from that second that came before the cap. ``carry`` holds the
+    latest second and the ids given from it.
     """
-
-    request: Request
-    limit: int | None = None
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        state = _fits(state, "date-sorted search", _BY_DATE, "request")
-        if state and state.get("done"):
-            return None
-        request: Request | None = self.request
-        index = count = 0
-        second: Any = None
-        given: list[Any] = []
-        if state:
-            request = _restored(state["request"], self.request)
-            index = int(state.get("index", 0))
-            count = int(state.get("count", 0))
-            second, given = state.get("second"), list(state.get("given") or [])
-        if self.limit is not None and count >= self.limit:
-            return state or {"request": _saved(self.request), "index": 0, "count": 0}
-        while request is not None:
-            response = yield from client._exchange(request)
-            page = client._page(response)
-            following = page.next if page.next != request else None
-            for position in range(index, len(page.items)):
-                hit = page.items[position]
-                when, key = hit.get("created_at_i"), _item_id(hit)
-                if when == second and key in given:
-                    continue
-                if when == second:
-                    given.append(key)
-                else:
-                    second, given = when, [key]
-                count += 1
-                where: Request | None = None
-                if position + 1 < len(page.items):
-                    where, start = request, position + 1
-                elif following is not None:
-                    where, start = following, 0
-                after: State = DONE
-                if where is not None:
-                    after = {
-                        "request": _saved(where),
-                        "index": start,
-                        "count": count,
-                        "second": second,
-                        "given": list(given),
-                    }
-                yield Emit(hit, after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
-            index = 0
-            request = following
-        return None
+    page = client._page(response)
+    second, given = carry["second"], list(carry["given"])
+    hits: list[Item] = []
+    for hit in page.items:
+        when, key = hit.get("created_at_i"), _item_id(hit)
+        if when != second:
+            second, given = when, []
+        elif key in given:
+            continue
+        given.append(key)
+        hits.append(hit)
+    return Page(hits, page.next, {"second": second, "given": given})
 
 
 def _official(item: Any) -> bool:
@@ -472,10 +413,16 @@ class HackerNews(Client):
 
     def _paged(self, request: Request, limit: int | None) -> Node[Item]:
         # A search by date carries on past the cap as a new search, which
-        # can give hits again that _ByDate leaves out.
+        # can give hits again that _by_date_page leaves out.
         if _by_date(request):
-            return _ByDate(request, limit)
+            return self._dated(request, limit)
         return super()._paged(request, limit)
+
+    def _dated(self, request: Request, limit: int | None) -> Node[Item]:
+        def parse(response: Response, carry: State) -> Page[Item]:
+            return _by_date_page(self, response, carry)
+
+        return Limited(Paged(request, parse, carry={"second": None, "given": []}), limit)
 
     def _hits(self, request: Request, body: dict[str, Any], hits: list[Item]) -> Page[Item]:
         if not hits:
@@ -536,7 +483,7 @@ class HackerNews(Client):
         def parse(response: Response) -> Page[Item]:
             return Page(_flatten(response.json()))
 
-        return Paged(Request("GET", f"items/{_segment(id)}", params), parse, limit)
+        return Limited(Paged(Request("GET", f"items/{_segment(id)}", params), parse), limit)
 
     # -- starting points -----------------------------------------------------
 
@@ -681,5 +628,5 @@ class HackerNews(Client):
             **params,
         }
         if sort == "date":
-            return Items(self, _ByDate(Request("GET", "search_by_date", options), limit))
-        return Items(self, Paged(Request("GET", "search", options), self._page, limit))
+            return Items(self, self._dated(Request("GET", "search_by_date", options), limit))
+        return Items(self, Limited(Paged(Request("GET", "search", options), self._page), limit))

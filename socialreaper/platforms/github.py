@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, ClassVar, TypeVar, Unpack
 from urllib.parse import quote, urlsplit
@@ -37,7 +36,17 @@ from ..exceptions import (
 )
 from ..graphql import GraphQL, graphql_errors
 from ..http import Request, Response
-from ..query import Filtered, Fixed, Flow, Item, Limited, Node, Page, Paged, Query, State
+from ..query import (
+    Ending,
+    Filtered,
+    Fixed,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+)
 from ..ratelimit import RateLimit
 from ..util import compact, link_header, listify, rfc3339
 
@@ -102,25 +111,6 @@ class _HostAuth(BearerAuth):
 
     def needs(self, request: Request) -> bool:
         return urlsplit(request.url).netloc.lower() == self.host
-
-
-@dataclass(frozen=True)
-class _Commits(Node[Item]):
-    """A repository's commits, of which an empty repository has none.
-
-    GitHub answers the commits of a repository with no commits yet with HTTP
-    409, "Git Repository is empty.", which would otherwise end the query.
-    """
-
-    node: Node[Item]
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        try:
-            return (yield from self.node.flow(client, state))
-        except BadRequestError as error:
-            if error.status != 409:
-                raise
-            return None
 
 
 class _Query(Query[Item]):
@@ -424,7 +414,9 @@ class Repos(_Query):
             where = self._path(item, "commits")
             if not where:
                 return Fixed([])
-            return _Commits(client._list(where, limit, {**options, **params}))
+            # GitHub answers the commits of a repository that has none with HTTP 409.
+            commits = client._list(where, limit, {**options, **params})
+            return Ending(commits, lambda error: error.status == 409)
 
         return self._each(child, Query)
 
@@ -811,7 +803,7 @@ class GitHub(Client):
     ) -> Node[Item]:
         """A node for a list endpoint, with the page size taken from ``limit``."""
         merged = {"per_page": self._page_size(limit, PAGE), **(params or {})}
-        return Paged(Request("GET", path, merged, headers or {}), self._page, limit)
+        return Limited(Paged(Request("GET", path, merged, headers or {}), self._page), limit)
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object."""

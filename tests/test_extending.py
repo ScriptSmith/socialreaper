@@ -25,7 +25,19 @@ from socialreaper.auth import CookieAuth
 from socialreaper.cli import main
 from socialreaper.http import Call, Headers, Response
 from socialreaper.platforms import BUILT_IN, all_platforms
-from socialreaper.query import DONE, Custom, Emit, Fixed, Flow, Item, Node, Paged, State
+from socialreaper.query import (
+    DONE,
+    Custom,
+    Emit,
+    Fixed,
+    Flow,
+    Item,
+    Limited,
+    Nested,
+    Node,
+    Paged,
+    State,
+)
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
@@ -550,7 +562,7 @@ def test_the_command_line_runs_a_platform_from_outside_the_package(tmp_path):
 
 _FORUM = """
 from socialreaper import Client, Item, Query, Request
-from socialreaper.query import Page, Paged
+from socialreaper.query import Limited, Page, Paged
 from socialreaper.testing import MockTransport, json_response
 
 
@@ -569,7 +581,7 @@ class Forum(Client):
 
     def posts(self, *, limit: int | None = None) -> Query[Item]:
         \"\"\"The newest posts.\"\"\"
-        return Query(self, Paged(Request.get("posts"), self._page, limit))
+        return Query(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
 class Wiki(Forum):
@@ -864,27 +876,21 @@ def test_a_custom_flow_can_run_blocking_work(collect):
 class _Thread(Node[Item]):
     """A step of its own: pages that each link to more, read breadth first."""
 
-    limit: int | None = None
-
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         if state is not None and state.get("done"):
             return None
         pages = list(state["pages"]) if state else ["https://toy.test/api/thread"]
         given = state["given"] if state else 0
-        count = 0
         while pages:
             response = yield from client._exchange(Request.get(pages[0]))
             comments = response.need("comments")
             later = pages[1:] + response.need("more")
             for index in range(given, len(comments)):
-                count += 1
                 if index + 1 < len(comments):
                     after: State = {"pages": pages, "given": index + 1}
                 else:
                     after = {"pages": later, "given": 0} if later else DONE
                 yield Emit(comments[index], after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
             pages, given = later, 0
         return None
 
@@ -920,9 +926,29 @@ def test_a_step_of_its_own_resumes_from_any_item_without_repeats(collect):
 
 def test_a_step_of_its_own_continues_past_its_limit(collect):
     client = _thread_client()
-    iterator = iter(Query(client, _Thread(limit=3)))
+    iterator = iter(Query(client, Limited(_Thread(), 3)))
     assert list(iterator) == [1, 2, 3]
-    assert collect(Query(client, _Thread()).resume(iterator.checkpoint)) == [4, 5, 6]
+    query = Query(client, Limited(_Thread(), 5))
+    assert collect(query.resume(iterator.checkpoint)) == [4, 5]
+
+
+def test_a_step_of_its_own_counts_its_limit_over_every_run(tmp_path, collect):
+    client = _thread_client()
+
+    def threads() -> Query[Item]:
+        node = Nested(Fixed(["x", "y"]), lambda _: Limited(_Thread(), 4))
+        return Query(client, node)
+
+    assert collect(threads()) == [1, 2, 3, 4] * 2
+    for stop in range(1, 8):
+        iterator = iter(threads())
+        head = [next(iterator) for _ in range(stop)]
+        checkpoint = json.loads(json.dumps(iterator.checkpoint))
+        iterator.close()
+        assert head + collect(threads().resume(checkpoint)) == [1, 2, 3, 4] * 2
+    path = tmp_path / "thread.progress"
+    assert collect(threads().resumable(path)) == [1, 2, 3, 4] * 2
+    assert collect(threads().resumable(path)) == []
 
 
 def test_flow_and_state_are_public_and_work_at_run_time():

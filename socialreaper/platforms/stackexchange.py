@@ -654,7 +654,7 @@ class StackExchange(Client):
     ) -> Node[Item]:
         """A node for a list method, following its pages."""
         query = {"site": site, "pagesize": self._page_size(limit, BATCH), **params}
-        return Paged(Request("GET", path, query), self._page, limit)
+        return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _lookup(
         self, path: str, ids: Sequence[Any], site: str, params: dict[str, Any]

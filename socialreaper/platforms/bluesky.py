@@ -48,6 +48,7 @@ from ..query import (
     Fixed,
     Flow,
     Item,
+    Limited,
     Nested,
     Node,
     Page,
@@ -486,7 +487,9 @@ class Posts(_Query):
 
         def child(post: Item) -> Node[Item]:
             options = {"uri": self._key(post), "depth": 1, "parentHeight": 0, **params}
-            return Paged(Request("GET", "app.bsky.feed.getPostThread", options), parse, limit)
+            return Limited(
+                Paged(Request("GET", "app.bsky.feed.getPostThread", options), parse), limit
+            )
 
         return self._each(child, Posts)
 
@@ -802,7 +805,7 @@ class Bluesky(Client):
     ) -> Node[Item]:
         """A node for a list method, asking for no bigger a page than ``limit`` needs."""
         request = Request("GET", method, {"limit": self._page_size(limit, PAGE), **params})
-        return Paged(request, self._items(key), limit)
+        return Limited(Paged(request, self._items(key)), limit)
 
     def _did(self, actor: str) -> Generator[Effect, Any, str]:
         """The DID of a handle, asked for once and then remembered."""

@@ -38,6 +38,7 @@ from socialreaper.platforms.youtube import (
     YouTube,
     _Replies,
 )
+from socialreaper.query import Limited
 from socialreaper.testing import (
     Anonymiser,
     MockTransport,
@@ -857,14 +858,11 @@ def test_replies_resume_when_a_thread_gains_or_loses_replies():
     # Held replies, then held again: the rest of them, without a request for replies.
     assert stop_after(2) == (
         ["t1.r0", "t1.r1"],
-        {"parent": None, "child": {"index": 2}, "key": "t1"},
+        {"parent": None, "child": {"inner": {"index": 2}, "count": 2}, "key": "t1"},
     )
     transport.requests.clear()
-    assert [reply["id"] for reply in query.resume({"parent": None, "child": {"index": 2}})] == [
-        "t1.r2",
-        "t1.r3",
-        "t1.r4",
-    ]
+    held = {"parent": None, "child": {"inner": {"index": 2}, "count": 2}}
+    assert [reply["id"] for reply in query.resume(held)] == ["t1.r2", "t1.r3", "t1.r4"]
     assert paths() == ["commentThreads"]
 
     # Held replies, then a sixth reply: the API's pages, from their start, since
@@ -878,7 +876,7 @@ def test_replies_resume_when_a_thread_gains_or_loses_replies():
     # The API's pages, then one reply deleted: the page the checkpoint names.
     taken, checkpoint = stop_after(4)
     assert taken == ["t1.r0", "t1.r1", "t1.r2", "t1.r3"]
-    assert checkpoint["child"]["request"]["params"]["pageToken"] == "PAGE2"
+    assert checkpoint["child"]["inner"]["request"]["params"]["pageToken"] == "PAGE2"
     total["replies"] = 5
     transport.requests.clear()
     assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r4"]
@@ -908,7 +906,7 @@ def test_replies_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_pa
     request = Request("GET", "comments", {"part": "id,snippet", "parentId": "t1", "maxResults": 2})
 
     def run(held: tuple[dict, ...] | None, limit: int) -> list[str]:
-        node = _Replies(request, client._page, limit, held)
+        node = Limited(_Replies(request, client._page, held=held), limit)
         progress = tmp_path / ("fetched.json" if held is None else "held.json")
         return [reply["id"] for reply in Query(client, node).resumable(progress)]
 

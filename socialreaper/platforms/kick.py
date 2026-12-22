@@ -196,10 +196,6 @@ def _categories_of(query: _Query, params: dict[str, Any]) -> Categories:
     return Categories(client, Nested(query._node, child, batch=CATEGORY_BATCH, key=query._key))
 
 
-def _capped(node: Node[Item], limit: int | None) -> Node[Item]:
-    return node if limit is None else Limited(node, limit)
-
-
 class Kick(Client):
     """Client for the Kick public API.
 
@@ -293,7 +289,7 @@ class Kick(Client):
     def _list(self, path: str, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one of the two endpoints that have pages."""
         request = Request("GET", path, {"limit": self._page_size(limit, PAGE), **params})
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     def _lookup(
         self,
@@ -412,7 +408,7 @@ class Kick(Client):
             if names:
                 raise ConfigurationError("ids cannot be combined with name")
             node = self._lookup(CATEGORIES, "id", listify(ids), CATEGORY_BATCH, params)
-            return Categories(self, _capped(node, limit))
+            return Categories(self, Limited(node, limit))
         filters = {"name": names or None, **params}
         return Categories(self, self._list(CATEGORIES, limit, filters))
 
@@ -451,7 +447,7 @@ class Kick(Client):
             node = self._lookup(
                 USER_LIVESTREAMS, "user_id", listify(broadcaster_user_id), LIVESTREAM_BATCH, params
             )
-            return Livestreams(self, _capped(node, limit))
+            return Livestreams(self, Limited(node, limit))
         filters = {"language_code": languages or None, **params}
         if len(categories) <= CATEGORY_FILTER:
             filters = {"category_id": categories or None, **filters}
@@ -460,7 +456,7 @@ class Kick(Client):
             self._list(LIVESTREAMS, limit, {"category_id": list(part), **filters})
             for part in chunks(categories, CATEGORY_FILTER)
         ]
-        return Livestreams(self, _capped(Concat(nodes), limit))
+        return Livestreams(self, Limited(Concat(nodes), limit))
 
     def livestream_stats(self, **params: Any) -> Query[Item]:
         """How many livestreams are on air across Kick, as one item with ``total_count``."""

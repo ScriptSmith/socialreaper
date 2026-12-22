@@ -35,7 +35,6 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, TypeVar, Unpack
 from urllib.parse import quote, urlsplit
@@ -53,7 +52,7 @@ from ..exceptions import (
     ServerError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Flow, Item, Node, Page, Paged, Query, State
+from ..query import Ending, Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import listify
 from ._graph import SECRETS, without_tokens
@@ -107,20 +106,18 @@ class _ProofAuth(BearerAuth):
         return (self.value, self.app_secret, self.proof)
 
 
-@dataclass(frozen=True)
-class _Listing(Paged[Item]):
-    """A paged list that ends, instead of failing, where the API stops paging.
+def _listing(node: Node[Item], limit: int | None) -> Node[Item]:
+    """A list that ends, instead of failing, where the API stops paging.
 
     Lists with tens of thousands of items, comments above all, answer a
     request past a certain depth with an error. The items before it stand.
     """
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        try:
-            return (yield from super().flow(client, state))
-        except _CursorLimit as exc:
-            log.warning("%s: the API pages no further into this list: %s", client.name, exc.message)
-            return None
+    listing = Ending(
+        node,
+        lambda error: isinstance(error, _CursorLimit),
+        "the API pages no further into this list",
+    )
+    return Limited(listing, limit)
 
 
 class Nodes(Query[Item]):
@@ -643,7 +640,7 @@ class Facebook(Client):
         return Page([without_tokens(body)])
 
     def _paged(self, request: Request, limit: int | None) -> Node[Item]:
-        return _Listing(request, self._page, limit)
+        return _listing(Paged(request, self._page), limit)
 
     @staticmethod
     def _next(request: Request, paging: Any) -> Request | None:
@@ -756,7 +753,7 @@ class Facebook(Client):
     def _list(self, path: str, limit: int | None, options: dict[str, Any]) -> Node[Item]:
         """A node for a list endpoint, asking for no more per page than ``limit`` needs."""
         request = Request("GET", path, {"limit": self._page_size(limit, PAGE), **options})
-        return _Listing(request, self._page, limit)
+        return _listing(Paged(request, self._page), limit)
 
     def _one(self, id: str, cls: type[Q], fields: Fields, params: dict[str, Any]) -> Q:
         """A query for one object. Its edges go straight to their own requests."""

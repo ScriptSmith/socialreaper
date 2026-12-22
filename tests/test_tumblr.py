@@ -884,7 +884,7 @@ def test_tagged_keeps_its_limit_and_resumes_exactly():
     assert [next(iterator)["id"] for _ in range(3)] == [4, 2, 3]
     checkpoint = json.loads(json.dumps(iterator.checkpoint))
     # The next page asks for posts before 300, which can bring back 2 and 3 but not 4.
-    assert checkpoint["seen"] == {"2": 200, "3": 300}
+    assert checkpoint["inner"]["carry"] == {"2": 200, "3": 300}
     assert [post["id"] for post in query.resume(checkpoint)] == [1, 0]
     assert [sent.params.get("before") for sent in transport.requests] == [None, "300", "100"]
 
@@ -926,8 +926,8 @@ def test_tagged_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path
 def test_tagged_refuses_a_checkpoint_of_another_query():
     client, transport, _ = offline()
     for other in ({"skip": 3}, {"parent": None, "child": None}):
-        with pytest.raises(ConfigurationError, match="a tagged step cannot continue"):
-            client.tagged("x").resume(other).collect()
+        with pytest.raises(ConfigurationError, match="a paged step cannot continue"):
+            client.tagged("x").resume({"inner": other, "count": 3}).collect()
     assert transport.requests == []
 
 

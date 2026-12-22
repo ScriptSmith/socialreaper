@@ -25,7 +25,7 @@ from ..auth import Auth, ClientCredentialsAuth, clean_credential
 from ..client import Client, ClientOptions
 from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundError, RateLimitError
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Nested, Node, Page, Paged, Query
+from ..query import Concat, Fixed, Item, Limited, Nested, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import chunks, compact, listify, rfc3339, unique
 
@@ -171,7 +171,7 @@ class Users(_Query):
                 "first": client._page_size(limit, SCHEDULE_PAGE),
                 **params,
             }
-            return Paged(Request("GET", "schedule", options), client._schedule_page, limit)
+            return Limited(Paged(Request("GET", "schedule", options), client._schedule_page), limit)
 
         return self._each(child, Query, skip=(NotFoundError,))
 
@@ -466,7 +466,7 @@ class Twitch(Client):
         query = dict(params)
         if paged:
             query.setdefault("first", self._page_size(limit, PAGE))
-        return Paged(Request("GET", path, query), self._page, limit)
+        return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _lookup(
         self, path: str, field: str, values: list[str], params: dict[str, Any] | None = None

@@ -6,7 +6,7 @@ from typing import Any, Unpack
 
 from socialreaper import Client, ClientOptions, Item, Query, Request, Response
 from socialreaper.auth import BearerAuth
-from socialreaper.query import Page, Paged
+from socialreaper.query import Limited, Page, Paged
 from socialreaper.ratelimit import RateLimit
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
@@ -64,7 +64,9 @@ class Posts(Query[Item]):
     def comments(self, *, limit: int | None = None) -> Query[Item]:
         client = self._client
         return self._each(
-            lambda post: Paged(Request.get(f"posts/{post['id']}/comments"), client._page, limit),
+            lambda post: Limited(
+                Paged(Request.get(f"posts/{post['id']}/comments"), client._page), limit
+            ),
             Query,
         )
 
@@ -94,7 +96,7 @@ class Toy(Client):
         return RateLimit(int(remaining), self._until(response.headers.get("x-reset")))
 
     def posts(self, *, limit: int | None = None) -> Posts:
-        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+        return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
 def toy(server: ToyServer | None = None, **options: Any) -> tuple[Toy, ToyServer, Any]:

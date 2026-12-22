@@ -39,7 +39,7 @@ from .exceptions import (
 )
 from .http import Effect, Request, Response, Send, Sleep, credential_header
 from .openapi import OpenAPI, Operation
-from .query import Flow, Item, Node, Page, Paged, Query, State, run_async, run_sync
+from .query import Flow, Item, Limited, Node, Page, Paged, Query, State, run_async, run_sync
 from .ratelimit import RateLimit, RateLimiter
 from .retry import Retry, RetryPolicy
 from .transport import (
@@ -431,7 +431,7 @@ class Client:
         :meth:`_page` can say, such as leaving out items that come back on a
         later page.
         """
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     def _error(self, response: Response) -> ApiError | None:
         """The error a response amounts to, or ``None`` if it succeeded."""

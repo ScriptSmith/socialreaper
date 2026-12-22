@@ -44,7 +44,7 @@ from ..exceptions import (
     ServerError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Item, Node, Page, Paged, Query
+from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import compact, listify
 from ._graph import without_tokens
@@ -559,7 +559,7 @@ class Threads(Client):
     ) -> Node[Item]:
         """A node for a list endpoint. ``params`` win over the fields and page size."""
         query = {"fields": _fields(fields, default), "limit": self._page_size(limit, PAGE)}
-        return Paged(Request("GET", path, {**query, **params}), self._page, limit)
+        return Limited(Paged(Request("GET", path, {**query, **params}), self._page), limit)
 
     # -- starting points -----------------------------------------------------
 

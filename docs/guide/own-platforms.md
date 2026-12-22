@@ -20,7 +20,7 @@ from typing import Unpack
 
 from socialreaper import Client, ClientOptions, Item, Query, Request, Response
 from socialreaper.auth import HeaderAuth
-from socialreaper.query import Fixed, Page, Paged
+from socialreaper.query import Fixed, Limited, Page, Paged
 
 
 class Posts(Query[Item]):
@@ -31,7 +31,9 @@ class Posts(Query[Item]):
         """
         client = self._client
         return self._each(
-            lambda post: Paged(Request.get(f"posts/{post['id']}/comments"), client._page, limit),
+            lambda post: Limited(
+                Paged(Request.get(f"posts/{post['id']}/comments"), client._page), limit
+            ),
             Query,
         )
 
@@ -58,7 +60,7 @@ class Forum(Client):
 
         :param limit: Most posts.
         """
-        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+        return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
 ```
 
 `Forum.from_env().posts(limit=50).comments().resumable("comments.progress")`
@@ -202,14 +204,19 @@ A query is a chain of steps from {mod}`socialreaper.query`:
 `Query._each` runs a step for each item of the query before it.
 {class}`~socialreaper.query.Custom` runs any generator, but it resumes by
 running the generator again and dropping the items it gave before.
+A `Paged` step whose pages cannot be read on their own, such as a list that
+repeats items of the page before, can hand data from each page to the next
+with `carry`.
+{class}`~socialreaper.query.Limited` stops another step after a number of
+items, and {class}`~socialreaper.query.Ending` ends one at an error that means
+the list is over.
 
 A list whose pages each link to several more, such as a comment tree with a
 "more replies" link under each thread, needs a step of its own: a subclass
 of {class}`~socialreaper.query.Node`. Its `flow(client, state)` is a
 generator. It gets responses with `yield from client._exchange(request)`,
 yields an {class}`~socialreaper.query.Emit` for each item with the
-checkpoint to continue after that item, and returns the checkpoint to
-continue from when its limit stops it, or `None` when nothing is left. A
+checkpoint to continue after that item, and returns `None` at its end. A
 checkpoint is a dict of JSON values, and {data}`~socialreaper.query.DONE`
 says that nothing is left. This one keeps the pages still to read, and how
 many items of the first of them it has given:
@@ -218,13 +225,12 @@ many items of the first of them it has given:
 from dataclasses import dataclass
 
 from socialreaper import ConfigurationError
-from socialreaper.query import DONE, Emit, Flow, Node, State
+from socialreaper.query import DONE, Emit, Flow, Limited, Node, State
 
 
 @dataclass(frozen=True)
 class Thread(Node[Item]):
     post: str
-    limit: int | None = None
 
     def flow(self, client, state: State | None) -> Flow[Item]:
         if state is not None and state.get("done"):
@@ -233,26 +239,29 @@ class Thread(Node[Item]):
             raise ConfigurationError("the checkpoint is not one of Thread's")
         pages = list(state["pages"]) if state else [f"posts/{self.post}/comments"]
         given = state["given"] if state else 0
-        count = 0
         while pages:
             response = yield from client._exchange(Request.get(pages[0]))
             comments = response.need("comments")
             later = pages[1:] + response.need("more")  # links to more replies
             for index in range(given, len(comments)):
-                count += 1
                 if index + 1 < len(comments):
                     after = {"pages": pages, "given": index + 1}
                 else:
                     after = {"pages": later, "given": 0} if later else DONE
                 yield Emit(comments[index], after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
             pages, given = later, 0
         return None
 ```
 
 `Posts.comments` would then return
-`self._each(lambda post: Thread(post["id"], limit), Comments)`.
+`self._each(lambda post: Limited(Thread(post["id"]), limit), Comments)`.
+
+Two rules keep a step right when a query is resumed:
+
+- It does not count towards a limit. `Limited` does, over all the runs
+  together, and keeps its count in the checkpoint around the step's own.
+- It never changes a checkpoint it has given to `Emit`. A step that keeps a
+  list in its checkpoints passes a copy of it each time.
 
 Checkpoints are written to files, so keep credentials out of them: let the
 auth add them in `apply`, and keep only what identifies the next request.

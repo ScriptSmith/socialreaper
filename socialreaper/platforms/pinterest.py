@@ -45,7 +45,7 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Custom, Fixed, Item, Mapped, Node, Page, Paged, Query
+from ..query import Custom, Fixed, Item, Limited, Mapped, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import compact, listify
 
@@ -279,7 +279,7 @@ class Pinterest(Client):
     def _list(self, path: str, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """A node for a list endpoint, asking for no bigger a page than ``limit`` needs."""
         query = {"page_size": self._page_size(limit, PAGE_SIZE), **params}
-        return Paged(Request("GET", path, query), self._page, limit)
+        return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object. Pinterest answers 404 if there is none."""
@@ -399,4 +399,4 @@ class Pinterest(Client):
             response = yield from self._exchange(request)
             yield from self._page(response).items
 
-        return Query(self, Custom(keywords, limit))
+        return Query(self, Limited(Custom(keywords), limit))

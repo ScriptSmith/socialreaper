@@ -21,7 +21,7 @@ import pytest
 
 from socialreaper import ClientOptions, Item, Query, Request, Retry, cli
 from socialreaper.cli import main
-from socialreaper.query import Paged
+from socialreaper.query import Limited, Paged
 from socialreaper.testing import MockTransport, instant, json_response
 
 from .test_openapi import DOCUMENT
@@ -85,7 +85,7 @@ class CliToy(Toy):
         """
         self.searched = {"query": query, "tags": tags, "exact": exact, "sort": sort, **params}
         request = Request.get("posts", per_page=self._page_size(limit, 3))
-        return Posts(self, Paged(request, self._page, limit))
+        return Posts(self, Limited(Paged(request, self._page), limit))
 
     def refresh(self) -> dict[str, Any]:
         """Not a step: it returns no query, so the command line leaves it out."""
@@ -94,7 +94,7 @@ class CliToy(Toy):
     def user_posts(self, user_id: int, *, limit: int | None = None) -> Query[Item]:
         """Posts by one user."""
         self.searched = {"user_id": user_id}
-        return Query(self, Paged(Request.get("posts"), self._page, limit))
+        return Query(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
 class Locked(CliToy):
@@ -321,7 +321,7 @@ class Tagging(CliToy):
     ) -> Posts:
         """Posts that match a search."""
         self.searched = {"query": query, "tag": tag, "since": since}
-        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+        return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
 def test_only_an_option_that_takes_several_values_can_be_repeated(monkeypatch):
@@ -1384,7 +1384,7 @@ class Searching(CliToy):
     ) -> Posts:
         """Posts that match a search, or every post."""
         self.searched = {"query": query, "sort": sort}
-        return Posts(self, Paged(Request.get("posts"), self._page, limit))
+        return Posts(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
 def test_a_word_that_names_a_step_is_the_step_unless_it_follows_a_double_dash(monkeypatch):
@@ -1452,7 +1452,7 @@ class Keyed(CliToy):
 
     def keyed_posts(self, *, api_key: str = "", limit: int | None = None) -> Posts:
         """Posts that need a key."""
-        return Posts(self, Paged(Request.get("posts", api_key=api_key), self._page, limit))
+        return Posts(self, Limited(Paged(Request.get("posts", api_key=api_key), self._page), limit))
 
 
 @pytest.mark.parametrize("given", [("--api-key", "SECRET"), ("--api-key=SECRET",)])

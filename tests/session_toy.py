@@ -30,7 +30,7 @@ from socialreaper import (
 )
 from socialreaper.auth import CookieAuth
 from socialreaper.http import Effect
-from socialreaper.query import Fixed, Page, Paged
+from socialreaper.query import Fixed, Limited, Node, Page, Paged
 from socialreaper.testing import json_response
 from socialreaper.transport import TransportError
 
@@ -223,9 +223,9 @@ class SessionToy(Client):
             timeline["items"], response.request.with_params(variables=json.dumps(variables))
         )
 
-    def _operation(self, name: str, limit: int | None, **variables: Any) -> Paged[Item]:
+    def _operation(self, name: str, limit: int | None, **variables: Any) -> Node[Item]:
         request = Request.get(f"graphql/{name}", variables=json.dumps(variables))
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     def users(self, *ids: str) -> Users:
         """Users, by id.

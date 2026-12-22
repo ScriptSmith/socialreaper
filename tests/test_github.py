@@ -24,7 +24,8 @@ from socialreaper import (
     ResponseError,
     ServerError,
 )
-from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users, _Commits
+from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users
+from socialreaper.query import Ending
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
 
 DESCRIPTION = "github/rest-api-description"
@@ -937,7 +938,9 @@ def test_commits_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_pa
     progress = tmp_path / "commits.json"
 
     def run(limit: int) -> list[str]:
-        node = _Commits(client._list("repos/o/r/commits", limit, {"per_page": 2}))
+        node = Ending(
+            client._list("repos/o/r/commits", limit, {"per_page": 2}), lambda e: e.status == 409
+        )
         return [commit["sha"] for commit in Query(client, node).resumable(progress)]
 
     assert run(2) == ["0", "1"]
@@ -1145,7 +1148,7 @@ def test_a_connection_that_failed_part_way_is_an_error_not_the_end():
     assert caught.value.status == 200
     # The checkpoint points at the page that failed, not at the end.
     assert caught.value.checkpoint == iterator.checkpoint
-    assert iterator.checkpoint["child"]["request"]["json"]["variables"]["cursor"] == "c1"
+    assert iterator.checkpoint["child"]["inner"]["request"]["json"]["variables"]["cursor"] == "c1"
     assert len(transport.requests) == 2
     # A connection that is simply not there, with no error, is an empty one.
     absent = {"data": {"repository": {"discussions": None}}}

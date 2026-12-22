@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from .exceptions import ConfigurationError, ResponseError, SchemaError
 from .http import Request, Response
-from .query import Flow, Item, Node, Page, Paged, State
+from .query import Flow, Item, Limited, Node, Page, Paged, State
 
 if TYPE_CHECKING:
     from .client import Client
@@ -139,6 +139,5 @@ class GraphQL(Node[Item]):
         paged = Paged(
             self._request(self.variables.get(self.cursor_variable)),
             lambda response: self._parse(client, response),
-            self.limit,
         )
-        return paged.flow(client, state)
+        return Limited(paged, self.limit).flow(client, state)

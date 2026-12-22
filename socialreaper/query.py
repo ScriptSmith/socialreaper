@@ -30,7 +30,7 @@ import logging
 import re
 import time
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
@@ -52,7 +52,6 @@ from .http import (
     Call,
     Effect,
     Request,
-    Response,
     Send,
     Sleep,
     credential_header,
@@ -72,6 +71,7 @@ __all__ = [
     "Concat",
     "Custom",
     "Emit",
+    "Ending",
     "Filtered",
     "Fixed",
     "Flow",
@@ -120,7 +120,7 @@ State: TypeAlias = dict[str, Any]
 DONE: Final[State] = {"done": True}
 
 # The keys each kind of node puts in its checkpoints.
-_PAGED = frozenset({"request", "index", "count"})
+_PAGED = frozenset({"request", "index", "carry"})
 _NESTED = frozenset({"parent", "child", "key"})
 _CUSTOM = frozenset({"skip"})
 _FIXED = frozenset({"index"})
@@ -169,6 +169,8 @@ class Page(Generic[T]):
 
     items: Sequence[T]
     next: Request | None = None
+    #: What :attr:`Paged.parse` is given along with the next page.
+    carry: Any = None
 
 
 Flow: TypeAlias = Generator[Effect | Emit[T], Any, State | None]
@@ -302,48 +304,75 @@ class Node(Generic[T]):
 class Paged(Node[T]):
     """Follows pages: sends ``request``, then whatever ``parse`` says comes next.
 
-    ``parse`` turns a response into a :class:`Page`. Stops after ``limit``
-    items, without requesting a page it does not need.
+    ``parse`` turns a response into a :class:`Page`. To stop after a number
+    of items, put it in a :class:`Limited`, which also keeps it from
+    requesting a page it does not need.
+
+    With ``carry``, ``parse`` is called as ``parse(response, carry)``, for a
+    list whose pages cannot be read on their own, such as one that repeats
+    items of the page before. It gets ``carry`` for the first page, and then
+    the :attr:`Page.carry` that it returned for the page before. Checkpoints
+    keep it, so it has to be JSON data, and ``parse`` must not change it.
     """
 
     request: Request
-    parse: Callable[[Response], Page[T]]
-    limit: int | None = None
+    parse: Callable[..., Page[T]]
+    carry: Any = field(default=None, kw_only=True)
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         state = _fits(state, "paged", _PAGED, "request")
         if _is_done(state):
             return None
         request: Request | None = self.request
-        index = 0
-        count = 0
+        index, carry = 0, self.carry
         if state:
             request = _restored(state["request"], self.request)
-            index = int(state.get("index", 0))
-            count = int(state.get("count", 0))
-        if self.limit is not None and count >= self.limit:
-            return state or {"request": _saved(self.request), "index": 0, "count": 0}
+            index, carry = int(state.get("index", 0)), state.get("carry", carry)
         while request is not None:
             response = yield from client._exchange(request)
-            page = self.parse(response)
+            page = self.parse(response) if self.carry is None else self.parse(response, carry)
             following = page.next if page.next != request else None
-            items = page.items
-            for position in range(index, len(items)):
-                count += 1
-                if position + 1 < len(items):
-                    after: State = {"request": _saved(request), "index": position + 1}
+            for position in range(index, len(page.items)):
+                if position + 1 < len(page.items):
+                    after = self._place(request, position + 1, carry)
                 elif following is not None:
-                    after = {"request": _saved(following), "index": 0}
+                    after = self._place(following, 0, page.carry)
                 else:
                     after = DONE
-                if after is not DONE and self.limit is not None:
-                    after["count"] = count
-                yield Emit(items[position], after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
-            index = 0
-            request = following
+                yield Emit(page.items[position], after)
+            index, request, carry = 0, following, page.carry
         return None
+
+    def _place(self, request: Request, index: int, carry: Any) -> State:
+        place: State = {"request": _saved(request), "index": index}
+        return place if self.carry is None else {**place, "carry": carry}
+
+
+@dataclass(frozen=True)
+class Ending(Node[T]):
+    """Another node's items, ending instead of failing at an error that ``when`` matches.
+
+    For a list whose end the API reports as an error. ``warning`` says what
+    happened, for a list that has more items than the API will give; without
+    it nothing is logged.
+    """
+
+    node: Node[T]
+    when: Callable[[ApiError], bool]
+    warning: str = ""
+
+    def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
+        return fn(replace(self, node=self.node.rewrite(fn)))
+
+    def flow(self, client: Client, state: State | None) -> Flow[T]:
+        try:
+            return (yield from self.node.flow(client, state))
+        except ApiError as exc:
+            if not self.when(exc):
+                raise
+            if self.warning:
+                log.warning("%s: %s: %s", client.name, self.warning, exc.message)
+            return None
 
 
 @dataclass(frozen=True)
@@ -467,15 +496,12 @@ class Custom(Node[T]):
     """
 
     run: Callable[[], Generator[Any, Any, None]]
-    limit: int | None = None
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         state = _fits(state, "custom", _CUSTOM, "skip")
         if _is_done(state):
             return None
         skip = int(state.get("skip", 0)) if state else 0
-        if self.limit is not None and skip >= self.limit:
-            return state or {"skip": 0}
         inner = self.run()
         count = 0
         result: Any = None
@@ -498,9 +524,6 @@ class Custom(Node[T]):
             count += 1
             if count > skip:
                 yield Emit(step, {"skip": count})
-            if self.limit is not None and count >= self.limit:
-                inner.close()
-                return {"skip": count}
 
 
 @dataclass(frozen=True)
@@ -1226,7 +1249,7 @@ class Query(Generic[T]):
                         "many parents in one request. Its items usually name their parent."
                     )
                 return replace(node, parent_key=key)
-            if isinstance(node, (Limited, Mapped, Filtered)):
+            if isinstance(node, (Limited, Ending, Mapped, Filtered)):
                 return replace(node, node=apply(node.node))
             if isinstance(node, Concat):
                 return replace(node, nodes=[apply(inner) for inner in node.nodes])

@@ -17,7 +17,6 @@ dashboard need a user's OAuth token and are not covered here.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Unpack
 from urllib.parse import parse_qsl, quote, urlsplit
@@ -34,19 +33,13 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
-    DONE,
-    Emit,
     Fixed,
-    Flow,
     Item,
+    Limited,
     Node,
     Page,
     Paged,
     Query,
-    State,
-    _fits,
-    _restored,
-    _saved,
 )
 from ..ratelimit import RateLimit
 from ..util import compact, listify, rfc3339
@@ -225,76 +218,30 @@ class Posts(_Query):
                     **params,
                 },
             )
-            return Paged(request, client._page, limit)
+            return Limited(Paged(request, client._page), limit)
 
         return self._each(child, Query)
 
 
-#: What a checkpoint of :class:`_Tagged` holds.
-_TAGGED = frozenset({"request", "index", "count", "seen"})
+def _tagged_page(response: Response, seen: dict[str, int | None]) -> Page[Item]:
+    """A page of ``/tagged``, which has no next link, without the posts in ``seen``.
 
-
-@dataclass(frozen=True)
-class _Tagged(Node[Item]):
-    """Follows ``/tagged``, which has no next link.
-
-    Each page asks for posts before the last one of the page it follows.
-    Tumblr does not always return a page in time order, so a post older than
-    the last one comes back once the cursor reaches its time, on the next
-    page or later. The ids and times of such posts are kept, in the
-    checkpoint too, until the cursor has gone past them, and those posts are
-    not emitted again.
+    Each page asks for posts before the last one of the page it follows. Tumblr
+    does not always return a page in time order, so a post older than the last
+    one comes back once the cursor reaches its time. The ids and times of such
+    posts are carried from page to page until the cursor has gone past them.
     """
+    request = response.request
+    posts = _tagged_posts(response)
+    ids = [_post_id(post) for post in posts]
+    fresh = [post for post, post_id in zip(posts, ids, strict=True) if post_id not in seen]
+    # A page with nothing new means the cursor has stopped moving.
+    following = _before_last(request, posts) if fresh else None
+    return Page(fresh, following, _carried(seen, posts, ids, following))
 
-    request: Request
-    limit: int | None = None
 
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        state = _fits(state, "tagged", _TAGGED, "request")
-        if state and state.get("done") is True:
-            return None
-        request: Request | None = self.request
-        index = 0
-        count = 0
-        seen: dict[str, int | None] = {}
-        if state:
-            request = _restored(state["request"], self.request)
-            index = int(state.get("index", 0))
-            count = int(state.get("count", 0))
-            seen = _seen(state.get("seen"))
-        if self.limit is not None and count >= self.limit:
-            return state or {"request": _saved(self.request), "index": 0, "count": 0}
-        while request is not None:
-            response = yield from client._exchange(request)
-            posts = _tagged_posts(response)
-            ids = [_post_id(post) for post in posts]
-            fresh = [position for position, post_id in enumerate(ids) if post_id not in seen]
-            # A page with nothing new means the cursor has stopped moving.
-            following = _before_last(request, posts) if fresh else None
-            carried = _carried(seen, posts, ids, following)
-            for place, position in enumerate(fresh):
-                if position < index:
-                    continue
-                count += 1
-                if place + 1 < len(fresh):
-                    after: State = {
-                        "request": _saved(request),
-                        "index": fresh[place + 1],
-                        "seen": seen,
-                    }
-                elif following is not None:
-                    after = {"request": _saved(following), "index": 0, "seen": carried}
-                else:
-                    after = DONE
-                if after is not DONE and self.limit is not None:
-                    after["count"] = count
-                yield Emit(posts[position], after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
-            index = 0
-            seen = carried
-            request = following
-        return None
+def _tagged(request: Request, limit: int | None) -> Node[Item]:
+    return Limited(Paged(request, _tagged_page, carry={}), limit)
 
 
 def _post_id(post: Item) -> str:
@@ -309,13 +256,6 @@ def _moment(post: Item) -> int | None:
         return None if cursor is None else int(cursor)
     except (TypeError, ValueError):
         return None
-
-
-def _seen(saved: Any) -> dict[str, int | None]:
-    """The posts that a checkpoint says not to emit again."""
-    if isinstance(saved, dict):
-        return {str(post_id): moment for post_id, moment in saved.items()}
-    return {str(post_id): None for post_id in saved or ()}
 
 
 def _carried(
@@ -544,9 +484,9 @@ class Tumblr(Client):
         return Page([blog if isinstance(blog, dict) else data])
 
     def _paged(self, request: Request, limit: int | None) -> Node[Item]:
-        # /tagged can send a post again on a later page, which _Tagged leaves out.
+        # /tagged can send a post again on a later page, which _tagged_page leaves out.
         if _is_tagged(request):
-            return _Tagged(request, limit)
+            return _tagged(request, limit)
         return super()._paged(request, limit)
 
     @staticmethod
@@ -633,7 +573,7 @@ class Tumblr(Client):
     def _list(self, path: str, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """A node for an endpoint that takes ``limit`` and answers with a next link."""
         request = Request("GET", path, {"limit": self._page_size(limit, PAGE), **params})
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     # -- starting points -----------------------------------------------------
 
@@ -714,7 +654,7 @@ class Tumblr(Client):
             **_post_options(npf, filter=filter),
             **params,
         }
-        return Posts(self, _Tagged(Request("GET", "tagged", options), limit))
+        return Posts(self, _tagged(Request("GET", "tagged", options), limit))
 
 
 def _error_detail(body: Any) -> tuple[int | str | None, str]:

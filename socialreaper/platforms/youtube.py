@@ -45,7 +45,21 @@ from ..exceptions import (
     RateLimitError,
 )
 from ..http import Request, Response
-from ..query import DONE, Concat, Emit, Fixed, Flow, Item, Nested, Node, Page, Paged, Query, State
+from ..query import (
+    DONE,
+    Concat,
+    Emit,
+    Fixed,
+    Flow,
+    Item,
+    Limited,
+    Nested,
+    Node,
+    Page,
+    Paged,
+    Query,
+    State,
+)
 from ..util import chunks, compact, listify, rfc3339, unique
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
@@ -134,14 +148,10 @@ class _Replies(Paged[Item]):
         if held is None or (state is not None and index is None):
             return (yield from super().flow(client, None if index is not None else state))
         for position in range(index or 0, len(held)):
-            if self.limit is not None and position >= self.limit:
-                return {"index": position}
             after = DONE if position + 1 >= len(held) else {"index": position + 1}
             yield Emit(held[position], after)
             if after is DONE:
                 return None
-            if self.limit is not None and position + 1 >= self.limit:
-                return after
         return None
 
 
@@ -414,7 +424,8 @@ class CommentThreads(_Query):
                 **params,
             }
             options.setdefault("maxResults", client._page_size(limit, COMMENT_PAGE))
-            return _Replies(Request("GET", "comments", options), client._page, limit, held)
+            replies = _Replies(Request("GET", "comments", options), client._page, held=held)
+            return Limited(replies, limit)
 
         return self._each(child, Query, skip=(ResourceNotFoundError,))
 
@@ -651,7 +662,7 @@ class YouTube(Client):
     ) -> Node[Item]:
         """A node for a list endpoint, with the page size set from ``limit``."""
         params.setdefault("maxResults", self._page_size(limit, maximum))
-        return Paged(Request("GET", path, params), self._page, limit)
+        return Limited(Paged(Request("GET", path, params), self._page), limit)
 
     def _lookup(self, path: str, ids: Iterable[str | None], params: dict[str, Any]) -> Node[Item]:
         """A node that looks resources up by id, 50 per request, in the order asked for."""

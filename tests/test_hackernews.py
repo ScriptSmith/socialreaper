@@ -27,6 +27,7 @@ from socialreaper.platforms.hackernews import (
     Users,
     _Walk,
 )
+from socialreaper.query import Limited
 from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
 from socialreaper.transport import HttpxTransport
 
@@ -526,7 +527,7 @@ def test_resuming_comments_repeats_only_the_parent():
     iterator = iter(query)
     assert next(iterator)["id"] == 2
     checkpoint = iterator.checkpoint
-    assert checkpoint["child"] == {"stack": [3, 4], "count": 1}
+    assert checkpoint["child"] == {"inner": {"stack": [3, 4]}, "count": 1}
     before = len(transport.requests)
     assert [c["id"] for c in query.resume(checkpoint)] == [4, 3]
     assert paths(transport)[before:] == ["item/1.json", "item/4.json", "item/3.json"]
@@ -557,7 +558,7 @@ def test_comments_with_a_limit_of_zero_continue_when_the_limit_is_raised(tmp_pat
     progress = tmp_path / "hit.json"
 
     def walk(limit: int) -> list[int]:
-        return [c["id"] for c in Query(client, _Walk(hit, limit)).resumable(progress)]
+        return [c["id"] for c in Query(client, Limited(_Walk(hit), limit)).resumable(progress)]
 
     assert walk(0) == []
     assert transport.requests == []
@@ -581,7 +582,7 @@ def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_p
     progress = tmp_path / "comments.json"
 
     def run(limit: int) -> list[int]:
-        return [c["id"] for c in Query(client, _Walk(story, limit)).resumable(progress)]
+        return [c["id"] for c in Query(client, Limited(_Walk(story), limit)).resumable(progress)]
 
     assert run(2) == [2, 3]
     assert run(4) == [4, 5]
@@ -592,13 +593,14 @@ def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_p
 
 
 def test_a_checkpoint_of_another_query_is_refused():
-    other = {"parent": None, "child": {"request": {"method": "GET", "url": "item/2.json"}}}
+    page = {"request": {"method": "GET", "url": "item/2.json"}}
+    other = {"parent": None, "child": {"inner": page, "count": 0}}
     client, _ = routed({"item/1.json": json_response({"id": 1, "type": "story", "time": 1})})
     with pytest.raises(ConfigurationError, match="a comments step cannot continue"):
         client.item(1).comments().resume(other).collect()
     client, _ = offline()
-    with pytest.raises(ConfigurationError, match="a date-sorted search step cannot continue"):
-        client.search("x", sort="date").resume({"skip": 3}).collect()
+    with pytest.raises(ConfigurationError, match="a paged step cannot continue"):
+        client.search("x", sort="date").resume({"inner": {"skip": 3}, "count": 3}).collect()
 
 
 def test_a_query_string_in_a_path_goes_to_the_right_api_and_stays():

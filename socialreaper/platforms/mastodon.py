@@ -42,7 +42,7 @@ from ..exceptions import (
     RateLimitError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Item, Node, Page, Paged, Query
+from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import link_header, listify
 
@@ -443,7 +443,7 @@ class Mastodon(Client):
     ) -> Node[Item]:
         """A node for an endpoint that returns a list."""
         request = Request("GET", path, {"limit": self._page_size(limit, maximum), **params})
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     def _one(self, path: str, params: dict[str, Any]) -> Node[Item]:
         """A node for an endpoint that returns one object, or 404."""
@@ -471,7 +471,7 @@ class Mastodon(Client):
             return Page(items)
 
         request = Request("GET", f"api/v1/statuses/{_segment(status_id)}/context", params)
-        return Paged(request, parse, limit)
+        return Limited(Paged(request, parse), limit)
 
     def _search(
         self, kind: str, query: str, limit: int | None, params: dict[str, Any]
@@ -497,7 +497,7 @@ class Mastodon(Client):
             "api/v2/search",
             {"q": query, "type": kind, "limit": self._page_size(limit, SEARCH), **params},
         )
-        return Paged(request, parse, limit)
+        return Limited(Paged(request, parse), limit)
 
     def _resolve(self, url: str, params: dict[str, Any]) -> Node[Item]:
         """A node for the status at an address on another server, fetched if need be."""

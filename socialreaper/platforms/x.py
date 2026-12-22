@@ -21,7 +21,7 @@ response. Nothing here asks for more than it was told to, which is why
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, ClassVar, Unpack
 from urllib.parse import quote, urlsplit
@@ -37,7 +37,7 @@ from ..exceptions import (
     RateLimitError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Flow, Item, Node, Page, Paged, Query, State
+from ..query import Concat, Fixed, Item, Limited, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
 from ..util import chunks, listify, rfc3339, unique
 
@@ -173,42 +173,6 @@ class Users(_Query):
 
 class Posts(_Query):
     """Posts. The replies to one are a search for ``conversation_id:<id>``."""
-
-
-@dataclass(frozen=True)
-class _Billed(Paged[Item]):
-    """Pages of a list that X bills by the post, sized to what ``limit`` still needs.
-
-    X often returns fewer posts than a page asked for, so each page after the
-    first asks for what is left, between ``minimum`` and ``maximum``. Without
-    this, a page 2 posts short is followed by a full page to get those 2.
-    """
-
-    minimum: int = 1
-    maximum: int = BATCH
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        limit = self.limit
-        if limit is None or not isinstance(client, X):
-            return (yield from super().flow(client, state))
-        size = client._max_results
-        # Items delivered so far, and how many of the next page were delivered
-        # before the run that ``state`` continues.
-        seen = int(state.get("count", 0)) if state else 0
-        skip = int(state.get("index", 0)) if state else 0
-        parse = self.parse
-
-        def sized(response: Response) -> Page[Item]:
-            nonlocal seen, skip
-            page = parse(response)
-            seen += max(0, len(page.items) - skip)
-            skip = 0
-            if page.next is None or seen >= limit:
-                return page
-            left = size(limit - seen, self.minimum, self.maximum)
-            return replace(page, next=page.next.with_params(max_results=left))
-
-        return (yield from Paged.flow(replace(self, parse=sized), client, state))
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -522,9 +486,22 @@ class X(Client):
         every page.
         """
         params = {"max_results": self._max_results(limit, minimum, maximum), **options}
-        if "max_results" in options:
-            return Paged(Request("GET", path, params), self._page, limit)
-        return _Billed(Request("GET", path, params), self._page, limit, minimum, maximum)
+        request = Request("GET", path, params)
+        if limit is None or "max_results" in options:
+            return Limited(Paged(request, self._page), limit)
+
+        # X bills by the post and often returns fewer than a page asked for, so
+        # each later page asks for what is left. Without this, a page 2 posts
+        # short is followed by a full page to get those 2.
+        def parse(response: Response, seen: int) -> Page[Item]:
+            page = self._page(response)
+            seen += len(page.items)
+            if page.next is None or seen >= limit:
+                return replace(page, carry=seen)
+            left = self._max_results(limit - seen, minimum, maximum)
+            return replace(page, next=page.next.with_params(max_results=left), carry=seen)
+
+        return Limited(Paged(request, parse, carry=0), limit)
 
     def _max_results(self, limit: int | None, minimum: int, maximum: int) -> int:
         """The page size that reaches ``limit`` with the fewest unwanted items.
