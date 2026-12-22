@@ -164,6 +164,8 @@ such as the one for your Enterprise Server version.
 - A search returns 1,000 results at most, and the query ends there without an
   error. To collect more, split the search, for example into ranges of
   `created:` dates.
+- Most lists have numbered pages, so a query that is resumed after something
+  was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to
   a few hours.
 - Since July 2026 GitHub lists a repository's stargazers only to its admins

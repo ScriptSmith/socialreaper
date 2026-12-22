@@ -15,7 +15,7 @@ follower lists, and no search for channels.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar, Unpack
 
@@ -24,7 +24,7 @@ from ..client import Client, ClientOptions
 from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundError
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Concat, Fixed, Item, Limited, Nested, Node, Page, Paged, Query
+from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
 from ..util import chunks, listify, unique
 
 __all__ = ["Kick"]
@@ -147,53 +147,31 @@ def _user_id(item: Item) -> Any:
     return item.get("broadcaster_user_id") or item.get("user_id")
 
 
-def _user_ids(items: Iterable[Item]) -> list[Any]:
-    return unique(found for found in map(_user_id, items) if found is not None)
+def _category_id(item: Item) -> Any:
+    """The id of the category that a channel or a livestream is in, if it is in one."""
+    category = item.get("category")
+    # A channel that is off air has a category with id 0.
+    return category.get("id") or None if isinstance(category, dict) else None
 
 
 def _channels_of(query: _Query, params: dict[str, Any]) -> Channels:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(
-            CHANNELS, "broadcaster_user_id", _user_ids(items), CHANNEL_BATCH, params
-        ),
-        Channels,
-        batch=CHANNEL_BATCH,
-    )
+    fetch = query._client._fetch(CHANNELS, "broadcaster_user_id", params)
+    return query._look_up(fetch, Channels, size=CHANNEL_BATCH, has=_user_id)
 
 
 def _users_of(query: _Query, params: dict[str, Any]) -> Users:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(USERS, "id", _user_ids(items), USER_BATCH, params),
-        Users,
-        batch=USER_BATCH,
-    )
+    fetch = query._client._fetch(USERS, "id", params)
+    return query._look_up(fetch, Users, size=USER_BATCH, has=_user_id)
 
 
 def _livestreams_of(query: _Query, params: dict[str, Any]) -> Livestreams:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(
-            USER_LIVESTREAMS, "user_id", _user_ids(items), LIVESTREAM_BATCH, params
-        ),
-        Livestreams,
-        batch=LIVESTREAM_BATCH,
-    )
+    fetch = query._client._fetch(USER_LIVESTREAMS, "user_id", params)
+    return query._look_up(fetch, Livestreams, size=LIVESTREAM_BATCH, has=_user_id)
 
 
 def _categories_of(query: _Query, params: dict[str, Any]) -> Categories:
-    client = query._client
-
-    def child(items: list[Item]) -> Node[Item]:
-        found = (item.get("category") for item in items)
-        # A channel that is off air has a category with id 0.
-        ids = unique(c["id"] for c in found if isinstance(c, dict) and c.get("id"))
-        return client._lookup(CATEGORIES, "id", ids, CATEGORY_BATCH, params)
-
-    # The category is inside the item, so a stand-in that only holds an id
-    # (see Kick.channel) cannot take the item's place here.
-    return Categories(client, Nested(query._node, child, batch=CATEGORY_BATCH, key=query._key))
+    fetch = query._client._fetch(CATEGORIES, "id", params)
+    return query._look_up(fetch, Categories, size=CATEGORY_BATCH, wants=_category_id)
 
 
 class Kick(Client):
@@ -300,13 +278,16 @@ class Kick(Client):
         params: Mapping[str, Any] | None = None,
     ) -> Node[Item]:
         """A node that looks objects up by id or slug, ``size`` per request."""
-        if not values:
-            return Fixed([])
-        if len(values) <= size:
-            return Paged(Request("GET", path, {field: list(values), **(params or {})}), self._page)
-        return Concat(
-            [self._lookup(path, field, part, size, params) for part in chunks(values, size)]
-        )
+        lookup = Lookup(Fixed(unique(values)), self._fetch(path, field, params or {}), size)
+        if field == "slug":
+            return replace(lookup, has=lambda item: item.get("slug"), same=str.casefold)
+        return lookup if path == CATEGORIES else replace(lookup, has=_user_id)
+
+    def _fetch(
+        self, path: str, field: str, params: Mapping[str, Any]
+    ) -> Callable[[list[Any]], Node[Item]]:
+        """What makes the node for the objects with some ids, in one request."""
+        return lambda ids: Paged(Request("GET", path, {field: ids, **params}), self._page)
 
     def _one(self, path: str, what: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist. Kick answers 200 and no data if not."""

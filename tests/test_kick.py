@@ -543,7 +543,7 @@ def test_edges_look_up_a_batch_in_one_request():
     assert transport.requests[2].params == {"user_id": ["11", "22"]}
 
 
-def test_categories_resume_when_the_batch_they_stopped_in_has_changed():
+def test_categories_resume_when_their_channels_have_changed():
     # Channel n streams in category 100 + n.
     gone: set[int] = set()
 
@@ -553,10 +553,16 @@ def test_categories_resume_when_the_batch_they_stopped_in_has_changed():
         if path(request) == "v1/channels":
             numbers = [int(slug.removeprefix("c")) for slug in request.params["slug"]]
             found = [number for number in numbers if number not in gone]
-            return ok([{"broadcaster_user_id": n, "category": {"id": 100 + n}} for n in found])
+            return ok(
+                [
+                    {"slug": f"c{n}", "broadcaster_user_id": n, "category": {"id": 100 + n}}
+                    for n in found
+                ]
+            )
         return ok([{"id": int(found)} for found in request.params["id"]])
 
-    client = Kick("the-client-id", "the-client-secret", transport=MockTransport(answer))
+    transport = MockTransport(answer)
+    client = Kick("the-client-id", "the-client-secret", transport=transport)
     instant(client)
     query = client.channels([f"c{n}" for n in range(1, 31)]).categories()
     iterator = iter(query)
@@ -564,11 +570,14 @@ def test_categories_resume_when_the_batch_they_stopped_in_has_changed():
     checkpoint = iterator.checkpoint
     iterator.close()
 
-    # Without channel 3, channel 26 moves into the first batch of 25. That
-    # batch starts again: its categories are asked for anew and none is skipped.
+    # Without channel 3, channel 26 would move into the first batch of 25. The
+    # categories still to come from that batch are known, so it is not made up again.
     gone.add(3)
+    transport.requests.clear()
     resumed = [category["id"] for category in query.resume(checkpoint)]
-    assert resumed == [101, 102, *range(104, 131)]
+    assert resumed == list(range(103, 131))
+    asked = [len(r.params["id"]) for r in transport.requests if path(r) == "v2/categories"]
+    assert asked == [23, 5]
 
 
 def test_a_channel_that_is_off_air_has_no_category():

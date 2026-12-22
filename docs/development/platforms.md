@@ -19,12 +19,13 @@ synchronous and the asynchronous API:
   pacing, retries and error mapping.
 - A query is a tree of nodes (`socialreaper/query.py`). `Paged` follows pages,
   `Nested` runs a child node for each parent item (or each batch of them),
-  `Fixed` yields items that are already known, `Concat` chains nodes, and
-  `Custom` wraps a hand-written generator for anything unusual.
+  `Lookup` gets objects by id, several to a request, `Fixed` yields items that
+  are already known, `Concat` chains nodes, and `Custom` wraps a hand-written
+  generator for anything unusual.
 - Every item a node emits carries a checkpoint, so every query can be resumed.
-  `Paged`, `Nested`, `Fixed`, `Concat` and `Limited` give exact checkpoints.
-  `Custom` resumes by running again and dropping what was already delivered,
-  so prefer the others where they fit.
+  All of these give exact checkpoints but `Custom`, which resumes by running
+  again and dropping what was already delivered, so prefer the others where
+  they fit.
 
 ## The client class
 
@@ -116,10 +117,16 @@ twitch.top_games(limit=5).streams(limit=20).users()
   `SchemaError` before it sends a request. An override that returns `None`
   has to be handled by the edges, since a request leaves out parameters that
   are `None`.
-- Edges are built with `self._each(child, QueryClass)`. Use `batch=N` when the
-  API looks up several ids in one request, and `skip=(SomeError,)` for
-  failures that are normal for that edge (comments turned off, an optional
-  resource that is absent).
+- Edges are built with `self._each(child, QueryClass)`. Use
+  `skip=(SomeError,)` for failures that are normal for that edge (comments
+  turned off, an optional resource that is absent).
+- An edge that leads from each item to one object at most, such as a video to
+  its channel, is built with `self._look_up(fetch, QueryClass, size=N)` if the
+  API takes several ids in one request. `wants` reads the id from the item
+  and `has` from the object, where they are not the key and the `id`. An
+  object without the id that `has` looks for comes again when a query resumes.
+- For an edge that gives many items for each parent, but takes several
+  parents in one request, use `self._each(child, QueryClass, batch=N)`.
 - When the caller already gives the id an edge needs, set `query._known =
   Fixed([{"id": ...}])` so the edge skips the lookup request.
 - A lookup that finds nothing should raise `NotFoundError` for a single item

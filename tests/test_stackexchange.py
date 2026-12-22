@@ -608,9 +608,9 @@ def test_a_lookup_by_ids_resumes_under_another_page_size(tmp_path, before, after
     assert first == [1, 2, 3, 4][:taken]
     assert first + run(after) == [1, 2, 3, 4]
     if (before, after, taken) == (2, 1, 1):
-        # The request the first run stopped in is finished, then the rest are
+        # What is left of the request the first run stopped in, then the rest,
         # split by the new page size.
-        assert requests[1] == ["questions/1;2", "questions/3", "questions/4"]
+        assert requests[1] == ["questions/2", "questions/3", "questions/4"]
 
 
 def test_lookups_are_split_into_requests_of_100():

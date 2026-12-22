@@ -68,7 +68,8 @@ Three things in this module follow from that:
 A query that continues from a checkpoint, or from a progress file of
 `resumable()` or `--checkpoint`, asks again for the page it stopped in and
 skips the posts it already gave. X bills that page again, unless both runs
-fall on the same UTC day.
+fall on the same UTC day. `users()` and `posts()` ask only for the ids and
+names that are still to come.
 
 `x.fetch("usage/credits")` returns the balance in dollars and
 `x.fetch("usage/tweets")` the number of posts read in the billing month.

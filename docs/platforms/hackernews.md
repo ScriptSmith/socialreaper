@@ -175,6 +175,9 @@ period after another with `since` and `until`.
   Several clients on one address share the limit, and when the API throttles
   (HTTP 429) the client waits a minute before it tries again.
 - The search API stops each search at 1,000 hits, as described above.
+- Searches have numbered pages. With a `page_size` below 1,000, a query that
+  is resumed after a hit was deleted can miss another one. See
+  [](../guide/resuming.md).
 - The official API answers `null` with HTTP 200 for an item or user that does
   not exist, and `401 Permission denied` for a path outside the ones it
   publishes. The client raises `NotFoundError` for both.

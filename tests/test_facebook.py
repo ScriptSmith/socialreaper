@@ -996,7 +996,7 @@ def test_comments_without_an_id_have_no_replies():
     assert len(transport.requests) == 1
 
 
-def test_a_comment_without_an_id_can_take_the_place_of_the_one_being_read():
+def test_the_place_among_replies_waits_while_a_comment_without_an_id_comes_first():
     more = {"cursors": {"after": "abc"}, "next": f"{GRAPH}/1_1_1/comments?after=abc"}
     client, _ = offline(
         json_response({"data": [{"id": "1_1_1"}]}),
@@ -1010,7 +1010,7 @@ def test_a_comment_without_an_id_can_take_the_place_of_the_one_being_read():
         json_response({"data": comments}), json_response({"data": [{"id": "r1"}, {"id": "r2"}]})
     )
     replies = client.post("1_1").comments().replies().resume(saved).collect()
-    assert replies == [{"id": "r1"}, {"id": "r2"}]
+    assert replies == [{"id": "r2"}]
     assert len(transport.requests) == 2
 
 

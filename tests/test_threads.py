@@ -697,7 +697,7 @@ def test_posts_without_replies_cost_no_request():
     assert [r.url.removeprefix(API) for r in transport.requests] == ["/me/threads", "/2/replies"]
 
 
-def test_a_post_without_replies_can_take_the_place_of_the_one_being_read():
+def test_the_place_among_replies_waits_while_a_post_without_any_comes_first():
     client, _ = offline(
         json_response({"data": [{"id": "300", "has_replies": True}]}),
         json_response(page("r0", "r1", after="p2")),
@@ -709,7 +709,7 @@ def test_a_post_without_replies_can_take_the_place_of_the_one_being_read():
     posts = [{"id": "400", "has_replies": False}, {"id": "300", "has_replies": True}]
     client, transport = offline(json_response({"data": posts}), json_response(page("r0", "r1")))
     query = client.me().threads().conversation().resume(saved)
-    assert [reply["id"] for reply in query] == ["r0", "r1"]
+    assert [reply["id"] for reply in query] == ["r1"]
     assert [r.url.removeprefix(API) for r in transport.requests] == [
         "/me/threads",
         "/300/conversation",

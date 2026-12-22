@@ -632,7 +632,8 @@ def serve_short_pages(short_by: int, pages: int = 10) -> tuple[X, MockTransport,
     def handle(request):
         asked = int(request.params["max_results"])
         sizes.append(asked)
-        ids = [f"{len(sizes)}-{n}" for n in range(max(0, asked - short_by))]
+        start = request.params.get("pagination_token", "t0")
+        ids = [f"{start}-{n}" for n in range(max(0, asked - short_by))]
         return json_response(
             page(*ids, next_token=f"t{len(sizes)}" if len(sizes) < pages else None)
         )

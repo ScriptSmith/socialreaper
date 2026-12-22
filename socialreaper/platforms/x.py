@@ -37,9 +37,9 @@ from ..exceptions import (
     RateLimitError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Limited, Node, Page, Paged, Query
+from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, chunks, listify, rfc3339, unique
+from ..util import ISO_TIME, listify, rfc3339, unique
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
@@ -520,14 +520,14 @@ class X(Client):
         self, path: str, field: str, values: list[str], options: Mapping[str, Any]
     ) -> Node[Item]:
         """A node that looks objects up by id or name, 100 per request."""
-        if not values:
-            return Fixed([])
-        return Concat(
-            [
-                Paged(Request("GET", path, {field: ",".join(part), **options}), self._page)
-                for part in chunks(values, BATCH)
-            ]
-        )
+
+        def fetch(part: list[str]) -> Node[Item]:
+            return Paged(Request("GET", path, {field: ",".join(part), **options}), self._page)
+
+        lookup = Lookup(Fixed(values), fetch, BATCH)
+        if field == "usernames":
+            return replace(lookup, has=lambda item: item.get("username"), same=str.casefold)
+        return lookup
 
     def _one(self, path: str, what: str, options: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist."""

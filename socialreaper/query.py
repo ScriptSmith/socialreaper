@@ -12,10 +12,11 @@ every pagination loop, limit, retry and rate-limit wait is written once and
 driven either by :func:`run_sync` or by :func:`run_async`.
 
 Each emitted item comes with a small JSON-serialisable *checkpoint* saying
-where to continue after it, which makes any query resumable. A flow that a
-limit stops returns the checkpoint to continue from, so that a later run
-with a higher limit can carry on; a flow that has nothing more returns
-``None``.
+where to continue after it, which makes any query resumable. A flow that got
+further without finding an item yields a :class:`Place`, which is a
+checkpoint alone. A flow that a limit stops returns the checkpoint to
+continue from, so that a later run with a higher limit can carry on; a flow
+that has nothing more returns ``None``.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import json
 import logging
 import re
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
@@ -77,11 +79,13 @@ __all__ = [
     "Flow",
     "Item",
     "Limited",
+    "Lookup",
     "Mapped",
     "Nested",
     "Node",
     "Page",
     "Paged",
+    "Place",
     "Query",
     "QueryIterator",
     "SkipRule",
@@ -120,10 +124,11 @@ State: TypeAlias = dict[str, Any]
 DONE: Final[State] = {"done": True}
 
 # The keys each kind of node puts in its checkpoints.
-_PAGED = frozenset({"request", "index", "carry"})
-_NESTED = frozenset({"parent", "child", "key"})
+_PAGED = frozenset({"request", "given", "carry"})
+_NESTED = frozenset({"parent", "child", "key", "waiting"})
+_LOOKUP = frozenset({"parent", "left", "asked"})
 _CUSTOM = frozenset({"skip"})
-_FIXED = frozenset({"index"})
+_FIXED = frozenset({"index", "next"})
 _CONCAT = frozenset({"node", "inner"})
 _LIMITED = frozenset({"inner", "count"})
 
@@ -164,6 +169,17 @@ class Emit(Generic[T]):
 
 
 @dataclass(frozen=True, slots=True)
+class Place:
+    """Where a flow has got to without an item to show for it.
+
+    A query that is stopped continues from the latest place, so it does not
+    repeat requests that led to no item.
+    """
+
+    state: State
+
+
+@dataclass(frozen=True, slots=True)
 class Page(Generic[T]):
     """The items in one response, and the request for the page after it."""
 
@@ -173,7 +189,7 @@ class Page(Generic[T]):
     carry: Any = None
 
 
-Flow: TypeAlias = Generator[Effect | Emit[T], Any, State | None]
+Flow: TypeAlias = Generator[Effect | Emit[T] | Place, Any, State | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,8 +205,8 @@ class _End:
 
 def _next(
     flow: Flow[T], before: Callable[[], None] | None = None
-) -> Generator[Effect, Any, Emit[T] | _End]:
-    """Run ``flow`` up to its next item, or to its end.
+) -> Generator[Effect, Any, Emit[T] | Place | _End]:
+    """Run ``flow`` up to its next item or place, or to its end.
 
     :param before: Called once, before the first effect is passed on, if
         the item needs one.
@@ -203,7 +219,7 @@ def _next(
         except StopIteration as stop:
             return _End(stop.value)
         result, error = None, None
-        if isinstance(step, Emit):
+        if isinstance(step, (Emit, Place)):
             return step
         if before is not None:
             before()
@@ -224,8 +240,27 @@ def advance(flow: Flow[T]) -> Generator[Effect, Any, Emit[T] | None]:
     back in. Returns the next :class:`Emit`, or ``None`` when the flow ends.
     Use as ``emit = yield from advance(flow)``.
     """
-    emit = yield from _next(flow)
-    return emit if isinstance(emit, Emit) else None
+    while True:
+        step = yield from _next(flow)
+        if not isinstance(step, Place):
+            return step if isinstance(step, Emit) else None
+
+
+def _id(item: Any) -> Any:
+    """The ``id`` of an object, or a number or a string itself."""
+    if isinstance(item, dict):
+        return item.get("id")
+    return item if isinstance(item, (int, str)) else None
+
+
+def _name(item: Any, key: Callable[[Any], Any]) -> Any:
+    """What a checkpoint calls ``item``, or ``None`` if ``key`` finds nothing to call it."""
+    # Checkpoints work without it. A step that needs the key asks for it too, and
+    # raises what is wrong with it.
+    with contextlib.suppress(Exception):
+        found = _plain(key(item))
+        return json.dumps(found, sort_keys=True) if isinstance(found, (dict, list)) else found
+    return None
 
 
 #: What a checkpoint holds in place of the value of a credential parameter.
@@ -313,39 +348,70 @@ class Paged(Node[T]):
     items of the page before. It gets ``carry`` for the first page, and then
     the :attr:`Page.carry` that it returned for the page before. Checkpoints
     keep it, so it has to be JSON data, and ``parse`` must not change it.
+
+    A checkpoint within a page holds the ids of the items given from it, so
+    that a page that has gained or lost items by the time it is asked for
+    again continues with those not given yet. An item given before that has
+    moved to a later page is left out there. ``key`` finds an id for an item
+    without an ``id``, and a :class:`Query` sets it to its own. Items that
+    have neither are counted.
     """
 
     request: Request
     parse: Callable[..., Page[T]]
     carry: Any = field(default=None, kw_only=True)
+    key: Callable[[Any], Any] | None = field(default=None, kw_only=True)
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
-        state = _fits(state, "paged", _PAGED, "request")
+        state = _fits(state, "paged", _PAGED, "given")
         if _is_done(state):
             return None
         request: Request | None = self.request
-        index, carry = 0, self.carry
+        given: list[Any] = []
+        carry = self.carry
         if state:
-            request = _restored(state["request"], self.request)
-            index, carry = int(state.get("index", 0)), state.get("carry", carry)
+            if "request" in state:
+                request = _restored(state["request"], self.request)
+            given, carry = list(state["given"]), state.get("carry", carry)
         while request is not None:
             response = yield from client._exchange(request)
             page = self.parse(response) if self.carry is None else self.parse(response, carry)
             following = page.next if page.next != request else None
-            for position in range(index, len(page.items)):
-                if position + 1 < len(page.items):
-                    after = self._place(request, position + 1, carry)
-                elif following is not None:
-                    after = self._place(following, 0, page.carry)
-                else:
-                    after = DONE
-                yield Emit(page.items[position], after)
-            index, request, carry = 0, following, page.carry
+            items, moved = _ungiven(page.items, given, self.key)
+            after = DONE if following is None else self._place(following, moved, page.carry)
+            for position, (item, name) in enumerate(items, 1):
+                given = [*given, name]
+                last = position == len(items)
+                yield Emit(item, after if last else self._place(request, given, carry))
+            if not items and following is not None:
+                yield Place(after)
+            given, request, carry = moved, following, page.carry
         return None
 
-    def _place(self, request: Request, index: int, carry: Any) -> State:
-        place: State = {"request": _saved(request), "index": index}
+    def _place(self, request: Request, given: list[Any], carry: Any) -> State:
+        place: State = {"request": _saved(request), "given": given}
         return place if self.carry is None else {**place, "carry": carry}
+
+
+def _ungiven(
+    items: Sequence[T], given: Sequence[Any], key: Callable[[Any], Any] | None
+) -> tuple[list[tuple[T, Any]], list[Any]]:
+    """The items that ``given`` does not name, each with its own name.
+
+    Also the names in ``given`` that none of the items has. An item without
+    a name takes the place of one given without a name.
+    """
+    left = Counter(given)
+    found = []
+    for item in items:
+        name = _name(item, _id)
+        if name is None and key is not None:
+            name = _name(item, key)
+        if left[name] > 0:
+            left[name] -= 1
+        else:
+            found.append((item, name))
+    return found, [name for name in left.elements() if name is not None]
 
 
 @dataclass(frozen=True)
@@ -391,10 +457,11 @@ class Nested(Node[U], Generic[T, U]):
     that place, so that a run with a higher limit continues them.
 
     With ``key``, a checkpoint among a parent's children also holds that
-    parent's key. If the parent that comes next when the flow continues has
-    another key, because the one before was deleted or a
-    :meth:`Query.where` now drops it, its children start from the beginning
-    instead of where the other parent's stopped.
+    parent's key, or the keys of the batch. When the flow continues and other
+    parents come first, because the list has new ones, they are taken from
+    the beginning and the place waits for the parent it belongs to. If that
+    one never comes, because it was deleted or a :meth:`Query.where` now
+    drops it, the place is not used.
     """
 
     parent: Node[T]
@@ -403,6 +470,8 @@ class Nested(Node[U], Generic[T, U]):
     skip: tuple[SkipRule, ...] = ()
     parent_key: str | None = None
     key: Callable[[Any], Any] | None = None
+    #: Reads the key of a child item, for the lists that the items come from.
+    child_key: Callable[[Any], Any] | None = None
 
     def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
         return fn(replace(self, parent=self.parent.rewrite(fn)))
@@ -411,84 +480,213 @@ class Nested(Node[U], Generic[T, U]):
         state = _fits(state, "nested", _NESTED, "parent")
         if _is_done(state):
             return None
-        resume: State | None = state.get("parent") if state else None
-        child_state: State | None = state.get("child") if state else None
-        checked = bool(state) and "key" in state and self.key is not None
-        expected = state.get("key") if state else None
-        parents = self.parent.flow(client, resume)
-        size = self.batch or 1
+        start: State | None = state["parent"] if state else None
+        # The places among the children of parents that have not come yet.
+        waiting: list[State] = list(state.get("waiting") or ()) if state else []
+        if state and state.get("child") is not None:
+            waiting.insert(0, {name: state[name] for name in ("child", "key") if name in state})
+        parents = self.parent.flow(client, start)
+        early: Emit[T] | None = None
         end: _End | None = None
         # Where the children of the latest parent stopped at their limit, if they did.
         last: State | None = None
         while end is None:
             values: list[T] = []
+            names: list[Any] = []
+            place: State | None = None
             after: State = DONE
+            size = self.batch or 1
             while len(values) < size:
-                emit = yield from _next(parents)
-                if isinstance(emit, _End):
-                    end = emit
+                step = early or (yield from _next(parents))
+                early = None
+                if isinstance(step, _End):
+                    end = step
                     break
-                values.append(emit.value)
-                after = emit.state
+                if isinstance(step, Place):
+                    if values:
+                        after = step.state
+                    else:
+                        start = step.state
+                        yield Place(self._after(start, waiting))
+                    continue
+                name = _name(step.value, self.key) if self.key else None
+                found = next((one for one in waiting if self._belongs(one, name)), None)
+                if not values:
+                    place = found
+                    if self.batch and found is not None and "key" in found:
+                        # The batch that was stopped in is made up as it was.
+                        size = len(found["key"])
+                elif found is not place:
+                    early = step
+                    break
+                values.append(step.value)
+                names.append(name)
+                after = step.state
             if not values:
                 break
-            mark = self._mark(values)
-            if checked and child_state is not None and mark != expected:
-                child_state = None
+            waiting = [one for one in waiting if one is not place]
+            mark = names if self.batch else names[0]
             node = self.child(values if self.batch else values[0])
-            children = node.flow(client, child_state)
-            child_state = None
+            if self.child_key is not None:
+                node = _keyed(node, self.child_key)
+            children = node.flow(client, place["child"] if place else None)
             last = None
             try:
                 while True:
                     produced = yield from _next(children)
                     if isinstance(produced, _End):
                         if produced.state is not None:
-                            last = self._place(resume, produced.state, mark)
+                            last = self._among(start, produced.state, mark, waiting)
                         break
+                    if _is_done(produced.state):
+                        position = self._after(after, waiting)
+                    else:
+                        position = self._among(start, produced.state, mark, waiting)
+                    if isinstance(produced, Place):
+                        yield Place(position)
+                        continue
                     value = produced.value
                     if self.parent_key and self.key and not self.batch and isinstance(value, dict):
                         value = cast("U", {**value, self.parent_key: self.key(values[0])})
-                    if not _is_done(produced.state):
-                        position = self._place(resume, produced.state, mark)
-                    elif _is_done(after):
-                        position = DONE
-                    else:
-                        position = {"parent": after, "child": None}
                     yield Emit(value, position)
             except ApiError as exc:
                 if not _skips(self.skip, exc):
                     raise
                 log.warning("skipping after error: %s", exc)
-            resume = after
+            start = after
+            if last is None:
+                yield Place(self._after(after, waiting))
         if last is not None:
             return last
         if end is not None and end.state is not None:
-            return {"parent": end.state, "child": None}
+            return self._after(end.state, waiting)
         return None
 
-    def _mark(self, values: list[T]) -> Any:
-        """The key of a parent, or the keys of a batch, as a checkpoint keeps them."""
-        key = self.key
-        if key is None:
-            return None
+    def _belongs(self, place: State, name: Any) -> bool:
+        """Whether ``place`` is among the children of the parent called ``name``."""
+        if self.key is None or "key" not in place:
+            return True
+        key = place["key"]
+        return isinstance(key, list) and name in key if self.batch else name == key
 
-        def mark(value: T) -> Any:
-            # The key only tells parents apart here. A child that needs it asks for
-            # it too, and one that does not works with items that have none.
-            try:
-                return _plain(key(value))
-            except SchemaError:
-                return None
-
-        return [mark(value) for value in values] if self.batch else mark(values[0])
-
-    def _place(self, resume: State | None, child: State, mark: Any) -> State:
+    def _among(self, start: State | None, child: State, mark: Any, waiting: list[State]) -> State:
         """The checkpoint for a place among the children of the parent that ``mark`` names."""
-        place: State = {"parent": resume, "child": child}
+        place: State = {"parent": start, "child": child}
         if self.key is not None:
             place["key"] = mark
-        return place
+        return {**place, "waiting": waiting} if waiting else place
+
+    @staticmethod
+    def _after(parent: State, waiting: list[State]) -> State:
+        """The checkpoint for a place between two parents."""
+        if _is_done(parent):
+            return DONE
+        place: State = {"parent": parent, "child": None}
+        return {**place, "waiting": waiting} if waiting else place
+
+
+@dataclass(frozen=True)
+class Lookup(Node[U], Generic[T, U]):
+    """The one object that each item of ``parent`` leads to, looked up ``size`` at a time.
+
+    For APIs that take several ids in one request. ``wants`` reads the id to
+    ask for from an item of ``parent``, or ``None`` if it has none, and
+    ``fetch`` makes the node that asks for a list of them. ``has`` reads the
+    same id from an object that comes back. Both read ``id`` unless told
+    otherwise, and an item that is a number or a string is its own id.
+
+    Objects can come back in any order, and an id that brings nothing back is
+    passed over. An id is asked for once for every ``size`` parents, however
+    many of them name it.
+
+    ``same`` turns an id into the form in which the two are compared, such as
+    ``str.casefold`` for names whose case the API ignores.
+
+    A checkpoint holds the ids that are still to be given and the place after
+    the parents they came from, so it does not depend on those parents being
+    there again. ``skip`` is as in :class:`Nested`, for one request.
+    """
+
+    parent: Node[T]
+    fetch: Callable[[list[Any]], Node[U]]
+    size: int
+    wants: Callable[[Any], Any] = _id
+    has: Callable[[Any], Any] = _id
+    skip: tuple[SkipRule, ...] = ()
+    same: Callable[[str], str] = str
+
+    def rewrite(self, fn: Callable[[Node[Any]], Node[Any]]) -> Node[Any]:
+        return fn(replace(self, parent=self.parent.rewrite(fn)))
+
+    def flow(self, client: Client, state: State | None) -> Flow[U]:
+        state = _fits(state, "lookup", _LOOKUP, "left")
+        if _is_done(state):
+            return None
+        place: State | None = state["parent"] if state else None
+        left: list[Any] = list(state["left"]) if state else []
+        # The ids of the parents taken so far for one request, or None once it is made up.
+        asked: list[Any] | None = state.get("asked") if state else []
+        parents = self.parent.flow(client, place)
+        end: _End | None = None
+        while end is None:
+            asked = None if asked is None else list(asked)
+            while asked is not None and len(asked) < self.size:
+                step = yield from _next(parents)
+                if isinstance(step, _End):
+                    end = step
+                    break
+                place = step.state
+                if isinstance(step, Emit):
+                    id = _plain(self.wants(step.value))
+                    if id is not None and self._form(id) not in map(self._form, asked):
+                        left.append(id)
+                    asked.append(id)
+                yield Place(self._place(place, left, asked))
+            else:
+                asked = None
+            if left:
+                items = self.fetch(list(left)).flow(client, None)
+                try:
+                    while True:
+                        produced = yield from _next(items)
+                        if isinstance(produced, _End):
+                            break
+                        if isinstance(produced, Emit):
+                            got = self._form(self.has(produced.value))
+                            left = [id for id in left if self._form(id) != got]
+                            yield Emit(produced.value, self._place(place, left, asked))
+                except ApiError as exc:
+                    if not _skips(self.skip, exc):
+                        raise
+                    log.warning("skipping after error: %s", exc)
+                left = []
+                yield Place(self._place(place, left, asked))
+            if end is None:
+                asked = []
+        return None if end.state is None else self._place(end.state, [], asked)
+
+    def _form(self, id: Any) -> str | None:
+        return None if id is None else self.same(str(id))
+
+    @staticmethod
+    def _place(parent: State | None, left: list[Any], asked: list[Any] | None) -> State:
+        if _is_done(parent) and not left:
+            return DONE
+        place: State = {"parent": parent, "left": list(left)}
+        return place if asked is None else {**place, "asked": list(asked)}
+
+
+def _keyed(node: Node[T], key: Callable[[Any], Any]) -> Node[T]:
+    """``node`` with ``key`` given to the lists its items come from, where they have none."""
+    if isinstance(node, Paged):
+        return node if node.key is not None else replace(node, key=key)
+    if isinstance(node, Nested):
+        return node if node.child_key is not None else replace(node, child_key=key)
+    if isinstance(node, (Limited, Ending, Filtered)):
+        return replace(node, node=_keyed(node.node, key))
+    if isinstance(node, Concat):
+        return replace(node, nodes=[_keyed(inner, key) for inner in node.nodes])
+    return node
 
 
 @dataclass(frozen=True)
@@ -538,6 +736,10 @@ class Custom(Node[T]):
 class Fixed(Node[T]):
     """Items that are already known, with no request at all.
 
+    A checkpoint holds the index of the next item, and the item itself if it
+    is a number or a string, such as an id. If the list has gained or lost
+    others by the next run, it continues at the same item.
+
     With no items it accepts any checkpoint. An edge makes one for a parent
     that has nothing to ask for, and between two runs such a parent can take
     the place where the earlier run stopped, inside another kind of step.
@@ -551,11 +753,19 @@ class Fixed(Node[T]):
         state = _fits(state, "fixed", _FIXED, "index")
         if _is_done(state):
             return None
-        start = int(state.get("index", 0)) if state else 0
+        start = int(state["index"]) if state else 0
+        if state and "next" in state:
+            places = [n for n, item in enumerate(self.items) if item == state["next"]]
+            start = min(places, key=lambda n: abs(n - start), default=start)
         for position in range(start, len(self.items)):
-            last = position + 1 >= len(self.items)
-            yield Emit(self.items[position], DONE if last else {"index": position + 1})
+            yield Emit(self.items[position], self._place(position + 1))
         return None
+
+    def _place(self, index: int) -> State:
+        if index >= len(self.items):
+            return DONE
+        item = self.items[index]
+        return {"index": index, "next": item} if isinstance(item, (int, str)) else {"index": index}
 
 
 @dataclass(frozen=True)
@@ -588,7 +798,7 @@ class Concat(Node[T]):
                     position = {"node": number + 1, "inner": None}
                 else:
                     position = DONE
-                yield Emit(emit.value, position)
+                yield replace(emit, state=position)
         return None if end is None else {"node": len(self.nodes) - 1, "inner": end}
 
 
@@ -620,9 +830,9 @@ class Limited(Node[T]):
             emit = yield from _next(inner)
             if isinstance(emit, _End):
                 return None if emit.state is None else {"inner": emit.state, "count": count}
-            count += 1
+            count += isinstance(emit, Emit)
             position = DONE if _is_done(emit.state) else {"inner": emit.state, "count": count}
-            yield Emit(emit.value, position)
+            yield replace(emit, state=position)
             if limit is not None and count >= limit:
                 inner.close()
                 return None if position is DONE else position
@@ -650,7 +860,7 @@ class Mapped(Node[U], Generic[T, U]):
             emit = yield from _next(inner)
             if isinstance(emit, _End):
                 return emit.state
-            yield Emit(self.fn(emit.value), emit.state)
+            yield emit if isinstance(emit, Place) else Emit(self.fn(emit.value), emit.state)
 
 
 @dataclass(frozen=True)
@@ -669,8 +879,10 @@ class Filtered(Node[T]):
             emit = yield from _next(inner)
             if isinstance(emit, _End):
                 return emit.state
-            if self.keep(emit.value):
+            if isinstance(emit, Place) or self.keep(emit.value):
                 yield emit
+            else:
+                yield Place(emit.state)
 
 
 def run_sync(steps: Generator[Effect, Any, R], client: Client) -> R:
@@ -751,7 +963,7 @@ def _call(function: Callable[[], R]) -> R:
 
 
 #: The version of the progress file's format. Files of another version are refused.
-_PROGRESS_VERSION = 1
+_PROGRESS_VERSION = 2
 
 
 @dataclass
@@ -910,7 +1122,9 @@ class _Cursor(Generic[T]):
         self._autosave = True
         self._saved_at = time.monotonic()
         self._items = 0
-        #: Where to resume after the last item returned. ``None`` before the first item.
+        #: Where to resume after the last item returned, or further on if the
+        #: query was stopped while it looked for the next. ``None`` before the
+        #: first request.
         self.checkpoint: State | None = checkpoint
         # The checkpoint and item count as of the last item the caller has
         # finished with, which is what the progress file records.
@@ -944,6 +1158,9 @@ class _Cursor(Generic[T]):
         # so the checkpoint never gets ahead of what was handled.
         if self._items != self._handled[1]:
             self._handle(self.checkpoint, self._items)
+        self._save_in_time()
+
+    def _save_in_time(self) -> None:
         if (
             self._autosave
             and self._progress is not None
@@ -959,7 +1176,14 @@ class _Cursor(Generic[T]):
     def _steps(self) -> Generator[Effect, Any, Emit[T] | _End]:
         if self._flow is None:
             self._flow = self._node.flow(self._client, self.checkpoint)
-        return _next(self._flow, self._before_io)
+        while True:
+            step = yield from _next(self._flow, self._before_io)
+            if not isinstance(step, Place):
+                return step
+            # The caller has finished with every item before this place.
+            self.checkpoint = step.state
+            self._handle(step.state, self._items)
+            self._save_in_time()
 
     def _failed(self, exc: BaseException) -> None:
         # The flow cannot continue after an exception. Dropping it makes the
@@ -1074,7 +1298,7 @@ class Query(Generic[T]):
 
     def __init__(self, client: Client, node: Node[T]) -> None:
         self._client = client
-        self._node = node
+        self._node = _keyed(node, self._key)
         self._start: State | None = None
         self._progress: _Progress | None = None
         # A stand-in for ``_node`` when only the keys of its items are needed
@@ -1226,7 +1450,7 @@ class Query(Generic[T]):
         chosen = errors or (NotFoundError, ForbiddenError)
 
         def apply(node: Node[Any]) -> Node[Any]:
-            if isinstance(node, Nested):
+            if isinstance(node, (Nested, Lookup)):
                 return replace(node, skip=(*node.skip, *chosen))
             return node
 
@@ -1241,7 +1465,7 @@ class Query(Generic[T]):
         """
 
         def apply(node: Node[Any]) -> Node[Any]:
-            return replace(node, skip=()) if isinstance(node, Nested) else node
+            return replace(node, skip=()) if isinstance(node, (Nested, Lookup)) else node
 
         return self._copy(self._node.rewrite(apply))
 
@@ -1264,8 +1488,8 @@ class Query(Generic[T]):
                     "with_parent() cannot follow map() or select(): their results need not "
                     "keep the key it adds. Call with_parent() before them."
                 )
-            if isinstance(node, Nested):
-                if node.batch:
+            if isinstance(node, (Nested, Lookup)):
+                if isinstance(node, Lookup) or node.batch:
                     raise ConfigurationError(
                         "with_parent() cannot be used on this step: it fetches the items of "
                         "many parents in one request. Its items usually name their parent."
@@ -1441,3 +1665,28 @@ class Query(Generic[T]):
         """
         parent = self._known if self._known is not None else self._node
         return cls(self._client, Nested(parent, child, batch=batch, skip=skip, key=self._key))
+
+    def _look_up(
+        self,
+        fetch: Callable[[list[Any]], Node[Any]],
+        cls: type[Q],
+        *,
+        size: int,
+        wants: Callable[[Any], Any] | None = None,
+        has: Callable[[Any], Any] = _id,
+        skip: tuple[SkipRule, ...] = (),
+    ) -> Q:
+        """A query of the one object that each item of this one leads to, asked for by id.
+
+        :param fetch: Makes the node that gets the objects with some ids, in one request.
+        :param cls: The query class to return.
+        :param size: The most ids for one request.
+        :param wants: Reads the id to ask for from an item of this query, or
+            ``None`` if it leads to nothing. By default it is the item's key.
+        :param has: Reads that id from an object that comes back.
+        :param skip: Errors that pass over one request without stopping the query.
+        """
+        # A stand-in holds the key of an item and nothing else.
+        known = self._known if wants is None else None
+        parent = known if known is not None else self._node
+        return cls(self._client, Lookup(parent, fetch, size, wants or self._key, has, skip))

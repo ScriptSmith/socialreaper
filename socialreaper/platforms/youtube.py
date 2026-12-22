@@ -47,20 +47,21 @@ from ..exceptions import (
 from ..http import Request, Response
 from ..query import (
     DONE,
-    Concat,
     Emit,
     Fixed,
     Flow,
     Item,
     Limited,
+    Lookup,
     Nested,
     Node,
     Page,
     Paged,
     Query,
     State,
+    _ungiven,
 )
-from ..util import ISO_TIME, chunks, compact, listify, rfc3339, unique
+from ..util import ISO_TIME, compact, listify, rfc3339, unique
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
@@ -129,12 +130,9 @@ class _Replies(Paged[Item]):
 
     A thread with up to five replies holds them all, and gaining or losing
     one between runs moves the thread from one source to the other, so each
-    continues from the other's checkpoints. A place among the held replies
-    is an index alone; a place in the API's pages names its request too, as
-    in :class:`Paged`. Held replies continue from the request a checkpoint
-    names. The API's pages start again from the first when a checkpoint
-    counted held replies, because the API does not say that the two lists
-    come in the same order.
+    continues from the other's checkpoints. Both name the replies given. A
+    place in the API's pages names its request too, as in :class:`Paged`,
+    and held replies continue from that request.
     """
 
     #: The replies the thread holds, or ``None`` to ask the API for them.
@@ -143,26 +141,15 @@ class _Replies(Paged[Item]):
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         held = self.held
         if held is not None and not held:
-            return
-        index = _held_index(state)
-        if held is None or (state is not None and index is None):
-            return (yield from super().flow(client, None if index is not None else state))
-        for position in range(index or 0, len(held)):
-            after = DONE if position + 1 >= len(held) else {"index": position + 1}
-            yield Emit(held[position], after)
-            if after is DONE:
-                return None
-        return None
-
-
-def _held_index(state: State | None) -> int | None:
-    """Where a checkpoint stands among a thread's held replies, if that is what it records."""
-    if isinstance(state, dict) and state.keys() == {"index"}:
-        try:
-            return int(state["index"])
-        except (TypeError, ValueError):
             return None
-    return None
+        if held is None or (state is not None and state.keys() != {"given"}):
+            return (yield from super().flow(client, state))
+        given = list(state["given"]) if state else []
+        items, _ = _ungiven(held, given, self.key)
+        for position, (item, name) in enumerate(items, 1):
+            given = [*given, name]
+            yield Emit(item, DONE if position == len(items) else {"given": given})
+        return None
 
 
 class _Query(Query[Item]):
@@ -185,15 +172,7 @@ class Channels(_Query):
         """
         client = self._client
         listing: Query[Item] = self.uploads(limit=limit)
-        return Videos(
-            client,
-            Nested(
-                listing._node,
-                lambda items: client._videos([_video_of(item) for item in items], parts, params),
-                batch=BATCH,
-                key=listing._key,
-            ),
-        )
+        return listing._look_up(client._videos(parts, params), Videos, size=BATCH, wants=_video_of)
 
     def uploads(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
         """The items of each channel's uploads playlist.
@@ -355,12 +334,7 @@ class SearchResults(_Query):
 
         :param parts: The parts of each video to ask for. See :meth:`YouTube.video`.
         """
-        client = self._client
-        return self._each(
-            lambda results: client._videos([self._key(r) for r in results], parts, params),
-            Videos,
-            batch=BATCH,
-        )
+        return self._look_up(self._client._videos(parts, params), Videos, size=BATCH)
 
     def comments(
         self,
@@ -457,15 +431,7 @@ class Playlists(_Query):
         """
         client = self._client
         listing: Query[Item] = self.items(limit=limit)
-        return Videos(
-            client,
-            Nested(
-                listing._node,
-                lambda items: client._videos([_video_of(item) for item in items], parts, params),
-                batch=BATCH,
-                key=listing._key,
-            ),
-        )
+        return listing._look_up(client._videos(parts, params), Videos, size=BATCH, wants=_video_of)
 
 
 def _threads(
@@ -668,20 +634,6 @@ class YouTube(Client):
         params.setdefault("maxResults", self._page_size(limit, maximum))
         return Limited(Paged(Request("GET", path, params), self._page), limit)
 
-    def _lookup(self, path: str, ids: Iterable[str | None], params: dict[str, Any]) -> Node[Item]:
-        """A node that looks resources up by id, 50 per request, in the order asked for."""
-        wanted = unique(str(found) for found in ids if found)
-        nodes: list[Node[Item]] = [
-            Paged(
-                Request("GET", path, {**params, "id": ",".join(part)}),
-                self._in_order(list(part)),
-            )
-            for part in chunks(wanted, BATCH)
-        ]
-        if not nodes:
-            return Fixed([])
-        return nodes[0] if len(nodes) == 1 else Concat(nodes)
-
     def _in_order(self, ids: list[str]) -> Callable[[Response], Page[Item]]:
         """A page parser that puts looked-up resources in the order of ``ids``.
 
@@ -708,8 +660,15 @@ class YouTube(Client):
 
         return Paged(Request("GET", path, params), parse)
 
-    def _videos(self, ids: Iterable[str | None], parts: Many, params: dict[str, Any]) -> Node[Item]:
-        return self._lookup("videos", ids, {"part": _parts(parts, VIDEO_PARTS), **params})
+    def _videos(self, parts: Many, params: dict[str, Any]) -> Callable[[list[str]], Node[Item]]:
+        """What makes the node for up to 50 videos by id, in one request, in the order asked for."""
+        options = {"part": _parts(parts, VIDEO_PARTS), **params}
+
+        def fetch(ids: list[str]) -> Node[Item]:
+            request = Request("GET", "videos", {**options, "id": ",".join(ids)})
+            return Paged(request, self._in_order(ids))
+
+        return fetch
 
     def _playlist_items(
         self, playlist: str, limit: int | None, params: dict[str, Any]
@@ -789,7 +748,7 @@ class YouTube(Client):
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
         ids = unique(_video_id(video) for video in listify(videos))
-        query = Videos(self, self._videos(ids, parts, params))
+        query = Videos(self, Lookup(Fixed(ids), self._videos(parts, params), BATCH))
         query._known = Fixed([{"id": found} for found in ids])
         return query
 

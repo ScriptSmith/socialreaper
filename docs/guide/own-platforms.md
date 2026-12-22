@@ -202,6 +202,7 @@ A query is a chain of steps from {mod}`socialreaper.query`:
 {class}`~socialreaper.query.Paged` follows a list one page after another,
 {class}`~socialreaper.query.Fixed` gives items that are already known, and
 `Query._each` runs a step for each item of the query before it.
+{class}`~socialreaper.query.Lookup` gets objects by id, several to a request.
 {class}`~socialreaper.query.Custom` runs any generator, but it resumes by
 running the generator again and dropping the items it gave before.
 A `Paged` step whose pages cannot be read on their own, such as a list that
@@ -255,6 +256,10 @@ class Thread(Node[Item]):
 
 `Posts.comments` would then return
 `self._each(lambda post: Limited(Thread(post["id"]), limit), Comments)`.
+
+A step that sends many requests without finding an item can yield a
+{class}`~socialreaper.query.Place` with a checkpoint, so that a query that is
+stopped there does not repeat them.
 
 Two rules keep a step right when a query is resumed:
 

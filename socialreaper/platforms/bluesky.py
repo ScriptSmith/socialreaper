@@ -49,6 +49,7 @@ from ..query import (
     Flow,
     Item,
     Limited,
+    Lookup,
     Nested,
     Node,
     Page,
@@ -885,12 +886,14 @@ class Bluesky(Client):
         """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out."""
         located = Concat([self._located(post, POST, required=False) for post in listify(posts)])
 
-        def child(items: list[Item]) -> Node[Item]:
-            uris = unique(item["uri"] for item in items)
+        def fetch(uris: list[str]) -> Node[Item]:
             request = Request("GET", "app.bsky.feed.getPosts", {"uris": uris, **params})
             return Paged(request, self._items("posts"))
 
-        return Posts(self, Nested(located, child, batch=BATCH))
+        def uri(item: Item) -> Any:
+            return item.get("uri")
+
+        return Posts(self, Lookup(located, fetch, BATCH, wants=uri, has=uri))
 
     def search(
         self,

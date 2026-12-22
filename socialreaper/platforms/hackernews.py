@@ -137,11 +137,10 @@ class Items(_Query):
         """
         client = self._client
 
-        def child(items: list[Item]) -> Node[Item]:
-            names = unique(name for name in map(_author, items) if name)
+        def fetch(names: list[str]) -> Node[Item]:
             return Concat([client._found(f"user/{_segment(name)}.json", params) for name in names])
 
-        return self._each(child, Users, batch=BATCH)
+        return self._look_up(fetch, Users, size=BATCH, wants=lambda item: _author(item) or None)
 
 
 class Users(_Query):

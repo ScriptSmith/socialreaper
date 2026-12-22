@@ -134,9 +134,7 @@ after it.
 comment at `snippet.topLevelComment` and its first five replies, oldest
 first, at `replies.comments`. `replies()` returns every reply as a comment of
 its own, oldest first; it uses the replies a thread already holds when those
-are all there are, and asks the API otherwise. A query resumed after a thread
-gained replies beyond the ones it held starts that thread's replies again,
-because the API does not say that the two lists come in the same order.
+are all there are, and asks the API otherwise.
 
 Both `search()` methods take `since`, which is inclusive, and `until`, which
 is not.

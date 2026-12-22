@@ -5,10 +5,11 @@ laptop goes to sleep. Every query keeps a checkpoint as it goes, and can
 start again from one instead of from the beginning.
 
 A checkpoint is a small dictionary of plain data that says where the query
-had got to: which page of which step, for which parent. It can be stored as
-JSON. It never contains credentials. A parameter with a credential's name,
-such as `access_token` or `key`, is kept out of it even when you put one in
-a path or in `params=`, and is taken from the query again when it resumes.
+had got to: which page of which step, for which parent, and the ids of the
+items it gave from that page. It can be stored as JSON. It never contains
+credentials. A parameter with a credential's name, such as `access_token` or
+`key`, is kept out of it even when you put one in a path or in `params=`, and
+is taken from the query again when it resumes.
 
 ## Starting the same script again
 
@@ -28,6 +29,11 @@ quota, Ctrl-C or a crash, run the script again: it continues from where it
 stopped, and the writer adds to `comments.jsonl` instead of replacing it.
 Once the query has finished, running the script again collects nothing; delete
 the progress file to start over.
+
+Progress is kept even while no items come, as in a query whose `where` keeps
+one comment in a thousand, or an edge that is empty for most items. A quota
+that runs out before the next item does not make the next run repeat those
+requests.
 
 A run that stops before its first item leaves `comments.jsonl` as it was. If
 that is a file from some earlier collection, the next run does not add to it:
@@ -91,13 +97,17 @@ an argument of any step, adding or removing a `.limit()`, or giving a step a
 `limit` it did not have or taking one away, makes a different query. The
 numbers given as limits can change between runs, and so can the client's
 `page_size`, the functions given to `map` and `where`, and the paths given to
-`select`. A limit counts items over all the runs together. A query that stopped at its limit
-collects nothing more with the same limit, and a higher one continues from
-where it stopped. When a later step has a limit, as in
+`select`.
+
+A limit counts items over all the runs together. A query that stopped at its
+limit collects nothing more with the same limit, and a higher one continues
+from where it stopped. When a later step has a limit, as in
 `x.user("NASA").posts(limit=500)`, a higher limit gives more for the last
 parent reached and for the parents still to come. Parents before the last
-one are not visited again. A progress file written by another version of
-socialreaper may be refused too; delete it to start again.
+one are not visited again.
+
+A progress file written by another version of socialreaper may be refused
+too; delete it to start again. 2.0.0b2 refuses the files of 2.0.0b1.
 
 The command line does the same with `--checkpoint FILE`. See [](cli.md).
 
@@ -133,8 +143,8 @@ for comment in query.resume(checkpoint):
 ```
 
 The resumed query continues with the item after the last one you received.
-It fetches the page it stopped on again and skips what was already
-delivered, so nothing is repeated and nothing is lost.
+It fetches the page it stopped on again and leaves out the items it has
+given, going by their ids, so nothing is repeated and nothing is lost.
 
 ## In the same process
 
@@ -180,9 +190,40 @@ async for item in iterator:
 ```
 
 `iterator.checkpoint` is always the place to continue from after the last
-item returned. It is `{"done": True}` once the query has finished. When a
-limit stopped the query it is where the query stopped instead, from which a
-query with a higher limit continues.
+item returned. When the iterator stops with an error while it looks for the
+next item, the checkpoint is as far as it got. It is `{"done": True}` once
+the query has finished. When a limit stopped the query it is where the query
+stopped instead, from which a query with a higher limit continues.
+
+## When a list changes between runs
+
+Posts are added and deleted while a collection waits for its next run. Most
+lists are paged with a cursor, which points to a place among the items. On
+those, a resumed query gives every item that is still there once, whatever
+was added or deleted in the meantime:
+
+- Items that are new on the page it stopped in are given too. Those that are
+  new on earlier pages are not, since it does not go back to them.
+- When it stopped part way through one item's children, such as a post's
+  comments, it continues them when it comes to that post again, even if newer
+  posts come first now. If the post is gone, so are the rest of its comments.
+- Videos, users and other things that are looked up by id, up to 100 in a
+  request, continue with the ids it had still to ask for.
+
+Some lists have numbered pages, or count how many items to pass over. There a
+deletion moves every later item up. If two posts from pages 1 to 3 are
+deleted before a query continues on page 4, it does not get the first two
+posts that page 4 used to have. New posts at the top do the opposite, and as
+many items come again. A run that is never interrupted has the same problem
+with changes made while it reads the list. These lists are:
+
+- most lists on GitHub, and all of them on Stack Exchange;
+- searches on Hacker News, except those sorted by date once they pass 1,000
+  hits;
+- searches, trends and the directory on Mastodon.
+
+Where the API can sort such a list oldest first, new items go to the end and
+move nothing. To leave out repeats, compare the ids of the items.
 
 ## What to keep in mind
 
@@ -192,11 +233,7 @@ query with a higher limit continues.
 - Platforms decide how long a page cursor stays valid. Most last for hours or
   days; a very old checkpoint may be refused, and the query then has to start
   again.
-- Lists that change while you read them (live streams, newest-first feeds)
-  can shift between the first run and the resumed one, on any platform and
-  with any tool. When a run stopped part way through one item's children,
-  such as a post's comments, and that item is no longer the next one when the
-  query continues, because it was deleted or a `where` now leaves it out, the
-  next item's children start from the beginning.
+- A checkpoint holds the ids given from one page. On Hacker News that can be
+  1,000 of them, which makes a checkpoint of about 10 kilobytes.
 - socialreaper 1.x resumed with `page_jump(count)`, which fetched and threw
   away pages to get back to its place. Checkpoints replace it.

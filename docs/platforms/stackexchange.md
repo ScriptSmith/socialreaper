@@ -181,6 +181,8 @@ with `"unsafe": "true"` returns it raw.
 - A response can carry a `backoff`: a number of seconds to leave that method
   alone. The client waits that long, plus a second, before it calls the same
   method again. A throttled request is retried after a wait.
+- Lists have numbered pages, so a query that is resumed after something was
+  deleted can miss an item or two. See [](../guide/resuming.md).
 - Without a key, a query stops at page 25 with `ForbiddenError`.
 - Responses are cached. The documentation asks not to repeat an identical
   request within a minute, since it would return the same data.

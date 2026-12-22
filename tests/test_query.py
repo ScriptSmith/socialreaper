@@ -33,6 +33,7 @@ from socialreaper.query import (
     Fixed,
     Item,
     Limited,
+    Lookup,
     Mapped,
     Nested,
     Node,
@@ -808,7 +809,7 @@ def nothing():
 
 def wrong_states(client: Toy) -> list[tuple[Node[Any], Any]]:
     paged = Paged(Request.get("posts"), client._page)
-    paged_state = {"request": Request.get("posts").to_dict(), "index": 1}
+    paged_state = {"request": Request.get("posts").to_dict(), "given": ["p1"]}
     nested = client.posts().comments()._node
     nested_state = {"parent": None, "child": paged_state}
     limited_state = {"inner": paged_state, "count": 1}
@@ -821,6 +822,8 @@ def wrong_states(client: Toy) -> list[tuple[Node[Any], Any]]:
         (nested, limited_state),
         (Limited(paged, 5), paged_state),
         (Limited(paged, 5), concat_state),
+        (Lookup(Fixed([1]), lambda ids: Fixed(ids), 2), nested_state),
+        (nested, {"parent": None, "left": [], "asked": []}),
         (Concat([paged]), limited_state),
         (Custom(nothing), paged_state),
         (Fixed([1, 2]), paged_state),
@@ -1029,7 +1032,7 @@ class Quiet(Posts):
 
 def test_an_empty_step_accepts_any_checkpoint(tmp_path):
     client, server, _ = toy(ToyServer(posts=2, comments=3, page_size=2))
-    paged_state = {"request": Request.get("posts").to_dict(), "index": 1}
+    paged_state = {"request": Request.get("posts").to_dict(), "given": ["p1"]}
     assert Query(client, Fixed([])).resume(paged_state).collect() == []
 
     progress = tmp_path / "progress.json"

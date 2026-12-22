@@ -18,8 +18,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, ClassVar, Self, TypeVar, Unpack
 from urllib.parse import quote
@@ -39,20 +38,14 @@ from ..exceptions import (
 )
 from ..http import Request, Response
 from ..query import (
-    DONE,
-    Emit,
     Fixed,
-    Flow,
     Item,
     Limited,
+    Lookup,
     Node,
     Page,
     Paged,
     Query,
-    State,
-    _fits,
-    _is_done,
-    advance,
 )
 from ..ratelimit import RateLimit
 from ..util import UNIX_TIME, compact, listify, takes_dates, unique
@@ -384,50 +377,6 @@ def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dic
     return edge
 
 
-#: What a checkpoint of :class:`_Lookup` holds.
-_LOOKUP = frozenset({"start", "end", "inner"})
-
-
-@dataclass(frozen=True)
-class _Lookup(Node[Item]):
-    """Objects by id, ``size`` ids to a request.
-
-    A checkpoint inside a request holds where that request's ids start and
-    end among ``ids``, so that a run with another page size finishes that
-    request before it splits the rest its own way.
-    """
-
-    ids: Sequence[Any]
-    size: int
-    request: Callable[[Sequence[Any]], Node[Item]]
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        state = _fits(state, "lookup", _LOOKUP, "start")
-        if _is_done(state):
-            return None
-        start = int(state["start"]) if state else 0
-        inner: State | None = state.get("inner") if state else None
-        end = int(state["end"]) if state and inner is not None else 0
-        while start < len(self.ids):
-            if inner is None:
-                end = min(start + self.size, len(self.ids))
-            items = self.request(self.ids[start:end]).flow(client, inner)
-            inner = None
-            while True:
-                emit = yield from advance(items)
-                if emit is None:
-                    break
-                if not _is_done(emit.state):
-                    after: State = {"start": start, "end": end, "inner": emit.state}
-                elif end < len(self.ids):
-                    after = {"start": end}
-                else:
-                    after = DONE
-                yield Emit(emit.value, after)
-            start = end
-        return None
-
-
 def _revisions(
     query: _Query, limit: int | None, since: When, until: When, params: dict[str, Any]
 ) -> Query[Item]:
@@ -659,19 +608,20 @@ class StackExchange(Client):
         return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _lookup(
-        self, path: str, ids: Sequence[Any], site: str, params: dict[str, Any]
+        self, path: str, key: str, ids: Sequence[Any], site: str, params: dict[str, Any]
     ) -> Node[Item]:
         """A node that fetches objects by id, 100 per request or the client's smaller page size.
 
-        ``path`` has ``{ids}``.
+        ``path`` has ``{ids}``, and ``key`` is what the objects have their id in.
         """
 
-        def request(part: Sequence[Any]) -> Node[Item]:
+        def fetch(part: list[Any]) -> Node[Item]:
             return self._list(
                 path.format(ids=_segment(part)), None, site, {"pagesize": len(part), **params}
             )
 
-        return _Lookup(list(ids), self._page_size(None, BATCH), request)
+        size = self._page_size(None, BATCH)
+        return Lookup(Fixed(ids), fetch, size, has=lambda item: item.get(key))
 
     def _one(self, path: str, what: str, site: str, params: dict[str, Any]) -> Node[Item]:
         """A node for one object that must exist. The API answers 200 and no items if not."""
@@ -705,7 +655,7 @@ class StackExchange(Client):
         params: dict[str, Any],
     ) -> S:
         values = unique(listify(ids))
-        node = self._lookup(path, values, site, params)
+        node = self._lookup(path, key, values, site, params)
         if limit is not None:
             return self._start(cls, Limited(node, limit), site)
         if any(params.get(name) is not None for name in _NARROWING):

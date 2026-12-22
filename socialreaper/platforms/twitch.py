@@ -17,7 +17,7 @@ not covered here.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from typing import Any, ClassVar, Unpack
 
@@ -25,9 +25,9 @@ from ..auth import Auth, ClientCredentialsAuth, clean_credential
 from ..client import Client, ClientOptions
 from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundError, RateLimitError
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Limited, Nested, Node, Page, Paged, Query
+from ..query import Concat, Fixed, Item, Limited, Lookup, Nested, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
-from ..util import ISO_TIME, chunks, compact, listify, rfc3339, unique
+from ..util import ISO_TIME, compact, listify, rfc3339, unique
 
 __all__ = ["Twitch"]
 
@@ -130,25 +130,21 @@ class Users(_Query):
     def streams(self, **params: Any) -> Streams:
         """The live stream of each user who is live right now."""
         client = self._client
-        return self._each(
-            lambda users: client._list(
-                "streams", None, {"user_id": unique(self._key(u) for u in users), **params}
-            ),
+        return self._look_up(
+            lambda ids: client._list("streams", None, {"user_id": ids, **params}),
             Streams,
-            batch=BATCH,
+            size=BATCH,
+            has=lambda stream: stream.get("user_id"),
         )
 
     def channels(self, **params: Any) -> Query[Item]:
         """Each user's channel information: title, category, language and tags."""
         client = self._client
-        return self._each(
-            lambda users: client._list(
-                "channels",
-                None,
-                {"broadcaster_id": unique(self._key(u) for u in users), **params},
-            ),
+        return self._look_up(
+            lambda ids: client._list("channels", None, {"broadcaster_id": ids, **params}),
             Query,
-            batch=BATCH,
+            size=BATCH,
+            has=lambda channel: channel.get("broadcaster_id"),
         )
 
     def schedule(
@@ -322,28 +318,22 @@ class Teams(_Query):
 
 
 def _users_of(query: _Query, field: str, params: dict[str, Any]) -> Users:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(
-            "users", "id", unique(i[field] for i in items if i.get(field)), params
-        ),
+    return query._look_up(
+        query._client._fetch("users", "id", params),
         Users,
-        batch=BATCH,
+        size=BATCH,
+        wants=lambda item: item.get(field) or None,
     )
 
 
 def _games_of(query: _Query, params: dict[str, Any]) -> Games:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(
-            "games",
-            "id",
-            # Twitch uses "" and "0" for "no game".
-            unique(i["game_id"] for i in items if i.get("game_id") not in (None, "", "0")),
-            params,
-        ),
-        Games,
-        batch=BATCH,
+    def game(item: Item) -> str | None:
+        # Twitch uses "" and "0" for "no game".
+        found = item.get("game_id")
+        return None if found in ("", "0") else found
+
+    return query._look_up(
+        query._client._fetch("games", "id", params), Games, size=BATCH, wants=game
     )
 
 
@@ -473,14 +463,23 @@ class Twitch(Client):
     def _lookup(
         self, path: str, field: str, values: list[str], params: dict[str, Any] | None = None
     ) -> Node[Item]:
-        """A node that looks objects up by id or name, 100 per request."""
-        if not values:
-            return Fixed([])
-        if len(values) <= BATCH:
-            return Paged(Request("GET", path, {field: values, **(params or {})}), self._page)
-        return Concat(
-            [self._lookup(path, field, list(part), params) for part in chunks(values, BATCH)]
+        """A node that looks objects up by id or name, 100 per request.
+
+        ``field`` is both the parameter and what the objects have it in.
+        """
+        return Lookup(
+            Fixed(unique(values)),
+            self._fetch(path, field, params or {}),
+            BATCH,
+            has=lambda item: item.get(field),
+            same=str if field == "id" else str.casefold,
         )
+
+    def _fetch(
+        self, path: str, field: str, params: dict[str, Any]
+    ) -> Callable[[list[Any]], Node[Item]]:
+        """What makes the node for the objects with some ids, in one request."""
+        return lambda ids: Paged(Request("GET", path, {field: ids, **params}), self._page)
 
     def _one(self, path: str, what: str, params: dict[str, Any]) -> Node[Item]:
         """A node for one object that must exist. Helix answers 200 and no data if not."""

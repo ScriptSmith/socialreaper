@@ -1177,7 +1177,7 @@ def _query_words(command: Sequence[str]) -> list[str]:
 
 
 #: The version of the checkpoint file's format. Files of another version are refused.
-_CHECKPOINT_VERSION = 1
+_CHECKPOINT_VERSION = 2
 
 
 def _load_checkpoint(path: Path, query: Sequence[str], source: str) -> dict[str, Any] | None:
@@ -1280,7 +1280,7 @@ class _Pending:
 
     def __init__(self, writer: Any, checkpoint: State | None, *, hold: bool) -> None:
         self.writer = writer
-        #: Where to continue after the last item written.
+        #: Where to continue after the last item written, or further on if no item came since.
         self.written = checkpoint
         self._hold = hold
         self._items: deque[tuple[Any, State | None]] = deque()
@@ -1291,9 +1291,20 @@ class _Pending:
         if not self._hold:
             self.flush()
 
-    def flush(self) -> bool:
-        """Write the items held, and say whether there were any."""
-        wrote = False
+    def catch_up(self, checkpoint: State | None) -> bool:
+        """Write the items held and go on to ``checkpoint``. Says whether that is further.
+
+        For when the query is about to send a request: it has then given
+        every item from before the place it has got to.
+        """
+        before = self.written
+        self.flush()
+        if not self._broken:
+            self.written = checkpoint
+        return self.written is not before
+
+    def flush(self) -> None:
+        """Write the items held."""
         while self._items and not self._broken:
             item, after = self._items.popleft()
             try:
@@ -1303,8 +1314,6 @@ class _Pending:
                 self._broken = True
                 raise
             self.written = after
-            wrote = True
-        return wrote
 
 
 def _selection(text: str) -> dict[str, str]:
@@ -1414,10 +1423,10 @@ def _run(
     pending = _Pending(writer, iterator.checkpoint, hold=save_as_we_go)
 
     def write_out() -> None:
-        if pending.flush() and checkpoint_path is not None:
+        if pending.catch_up(iterator.checkpoint) and checkpoint_path is not None and save_as_we_go:
             _save_checkpoint(checkpoint_path, words, source, pending.written, before + writer.count)
 
-    if save_as_we_go:
+    if checkpoint_path is not None:
         iterator._before_io = write_out
     label = client.title or client.name
     if settings.output:

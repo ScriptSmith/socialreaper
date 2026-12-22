@@ -775,7 +775,7 @@ def uploads(videos: list[str]):
 
 
 @pytest.mark.parametrize("source", ["channel", "playlist"])
-def test_videos_resume_when_the_batch_they_stopped_in_has_changed(tmp_path, source):
+def test_videos_resume_when_their_playlist_has_changed(tmp_path, source):
     videos = ["a", "b", "c", "d"]
     client = YouTube("the-api-key", transport=MockTransport(uploads(videos)))
     progress = tmp_path / "progress.json"
@@ -787,17 +787,17 @@ def test_videos_resume_when_the_batch_they_stopped_in_has_changed(tmp_path, sour
         iterator.save_progress()
         return taken
 
-    # A higher limit puts more videos in the batch the first run stopped in.
-    # The batch starts again, so the video it was on comes again and none is
-    # skipped.
+    # A higher limit adds videos to the request the first run stopped in.
     assert run(2, take=1) == ["a"]
-    assert run(4) == ["a", "b", "c", "d"]
+    assert run(4) == ["b", "c", "d"]
 
-    # So does a new upload, which moves every video along the playlist.
+    # A new upload moves every video along the playlist, and a deleted one moves
+    # those after it back.
     progress.unlink()
-    assert run(2, take=1) == ["a"]
+    assert run(4, take=1) == ["a"]
     videos.insert(0, "new")
-    assert run(2) == ["new", "a"]
+    videos.remove("a")
+    assert run(4) == ["b", "c", "d"]
 
 
 def thread(found: str, total: int, inside: int) -> dict:
@@ -858,19 +858,23 @@ def test_replies_resume_when_a_thread_gains_or_loses_replies():
     # Held replies, then held again: the rest of them, without a request for replies.
     assert stop_after(2) == (
         ["t1.r0", "t1.r1"],
-        {"parent": None, "child": {"inner": {"index": 2}, "count": 2}, "key": "t1"},
+        {
+            "parent": None,
+            "child": {"inner": {"given": ["t1.r0", "t1.r1"]}, "count": 2},
+            "key": "t1",
+        },
     )
     transport.requests.clear()
-    held = {"parent": None, "child": {"inner": {"index": 2}, "count": 2}}
-    assert [reply["id"] for reply in query.resume(held)] == ["t1.r2", "t1.r3", "t1.r4"]
+    _, checkpoint = stop_after(2)
+    transport.requests.clear()
+    assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r2", "t1.r3", "t1.r4"]
     assert paths() == ["commentThreads"]
 
-    # Held replies, then a sixth reply: the API's pages, from their start, since
-    # the API does not say that they come in the order the thread holds them.
+    # Held replies, then a sixth reply: the API's pages, without those given.
     _, checkpoint = stop_after(3)
     total["replies"] = 6
     transport.requests.clear()
-    assert [reply["id"] for reply in query.resume(checkpoint)] == [f"t1.r{n}" for n in range(6)]
+    assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r3", "t1.r4", "t1.r5"]
     assert paths() == ["commentThreads", "comments", "comments"]
 
     # The API's pages, then one reply deleted: the page the checkpoint names.
