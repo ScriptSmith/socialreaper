@@ -1417,6 +1417,55 @@ def test_a_redirect_keeps_the_callers_headers_where_credentials_may_go(start, lo
     assert transport.requests[1].headers.items() >= CALLERS_HEADERS.items()
 
 
+@pytest.mark.parametrize(
+    "locations",
+    [
+        ["https://new.test/x?q=cats&api_key=s3cret-key"],
+        ["http://api.test/x?q=cats&api_key=s3cret-key"],
+        ["https://new.test/x?api_key=s3cret-key&q=cats&api_key=s3cret-key"],
+        ["/y?q=cats&api_key=s3cret-key", "https://new.test/x?q=cats&api_key=s3cret-key"],
+        ["https://new.test/x?q=cats&api_key=s3cret-key", "https://third.test/x?q=cats"],
+    ],
+)
+def test_a_redirect_that_repeats_the_key_does_not_take_it_elsewhere(fetch, locations):
+    answers = [json_response(None, 301, {"Location": location}) for location in locations]
+    transport = MockTransport([*answers, json_response({"ok": True})])
+    auth = QueryAuth("api_key", "s3cret-key")
+    client = Client(auth, base_url="https://api.test", transport=transport)
+    assert fetch(client, "x?q=cats") == {"ok": True}
+    for request in transport.requests:
+        own = request.url.startswith("https://api.test/")
+        assert request.params == {"q": "cats", **({"api_key": "s3cret-key"} if own else {})}
+
+
+def test_a_redirect_that_repeats_the_key_on_the_same_host_gets_it_once():
+    location = "/y?api_key=s3cret-key&page=2"
+    transport = MockTransport([json_response(None, 302, {"Location": location}), json_response({})])
+    client = Client(
+        QueryAuth("api_key", "s3cret-key"), base_url="https://api.test", transport=transport
+    )
+    client.fetch("x")
+    landed = transport.requests[1]
+    assert (landed.url, landed.params) == (
+        "https://api.test/y",
+        {"page": "2", "api_key": "s3cret-key"},
+    )
+
+
+def test_a_redirect_keeps_the_parameters_that_the_auth_did_not_add():
+    location = "https://new.test/x?key=the-callers&api_key=another&q=cats&q=dogs"
+    transport = MockTransport([json_response(None, 302, {"Location": location}), json_response({})])
+    client = Client(
+        QueryAuth("api_key", "s3cret-key"), base_url="https://api.test", transport=transport
+    )
+    client.fetch("x", params={"key": "the-callers"})
+    assert transport.requests[1].params == {
+        "key": "the-callers",
+        "api_key": "another",
+        "q": ["cats", "dogs"],
+    }
+
+
 def test_a_client_can_be_used_in_one_event_loop_after_another():
     with serve(Answer) as (address, _):
         client = Toy(base_url=address, retry=Retry(attempts=0))

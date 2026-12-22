@@ -59,7 +59,7 @@ from .transport import (
     TransportError,
     tls_context,
 )
-from .util import check_extra_keywords
+from .util import check_extra_keywords, listify
 
 if TYPE_CHECKING:
     import os
@@ -783,7 +783,8 @@ class Client:
         303, and a 301 or 302 after a POST, continue as a GET without a body.
         Headers that hold credentials, such as an ``Authorization`` the caller
         set, are dropped at a redirect to another origin that may not receive
-        credentials.
+        credentials. Parameters that the auth added are dropped from a
+        location that repeats them, and added again where they may go.
 
         The response returned holds the request of the last step without
         credentials, and no ``Set-Cookie`` headers. Its ``credentials_sent``
@@ -826,6 +827,8 @@ class Client:
                     credentials_sent=trusted,
                     _secrets=Secrets(self._auth.secrets()),
                 )
+            if trusted:
+                following = _without_added(following, request, outgoing)
             moved = _origin(urlsplit(following.url)) != _origin(urlsplit(outgoing.url))
             if moved and not self._credentials_for(following):
                 headers = following.headers.items()
@@ -1030,6 +1033,25 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
         return Request.from_url(url).replace(headers=request.headers)
     following = Request.from_url(url, method=request.method)
     return following.replace(headers=request.headers, json=request.json, data=request.data)
+
+
+def _without_added(following: Request, request: Request, outgoing: Request) -> Request:
+    """``following`` without what the auth added to the parameters of ``request``.
+
+    A server that keeps the query string when it redirects repeats the
+    credential in the location. ``outgoing`` is the request as it was sent.
+    """
+    added = {
+        name: listify(value)
+        for name, value in outgoing.params.items()
+        if request.params.get(name) != value
+    }
+    kept: dict[str, Any] = {}
+    for name, value in following.params.items():
+        left = [one for one in listify(value) if one not in added.get(name, ())]
+        if left:
+            kept[name] = left if isinstance(value, list) else value
+    return following.replace(params=kept)
 
 
 def _censored(error: ApiError, auth: Auth, request: Request | None = None) -> ApiError:

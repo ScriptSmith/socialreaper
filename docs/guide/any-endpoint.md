@@ -25,7 +25,8 @@ HTTP unless the base URL uses it, so a link found in an item is fetched
 without them. A query string in the path or URL is kept on every page, as in
 `twitch.paginate("streams?game_id=33214")`, and a parameter in `params`
 replaces one of the same name there. Redirects are followed, and the
-credentials go along only where a redirect stays on that host. Both take
+credentials go along only where a redirect stays on that host, even if its
+address repeats the API key. Both take
 `headers=` for things like a custom `Accept` media type. Headers of your own
 that hold credentials, such as `Authorization` or `Cookie`, are dropped when
 a redirect moves to another scheme, host or port that may not receive the

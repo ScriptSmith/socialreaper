@@ -147,6 +147,8 @@ is final. The old names are gone without aliases.
 
 - `Authorization`, `Cookie` and API key headers passed to `fetch`, `paginate`
   or `send` are dropped when a redirect leaves the platform's own hosts.
+- An API key sent as a parameter no longer goes to another host, or over plain
+  HTTP, when a redirect repeats it in its address.
 - With a base URL that names a port, credentials go only to that port.
 - Passwords in URLs and the value of any `QueryAuth` parameter are hidden in
   logs and error messages.
