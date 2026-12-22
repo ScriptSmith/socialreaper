@@ -42,7 +42,7 @@ from .client import Client, __version__
 from .exceptions import ApiError, ConfigurationError, SocialReaperError
 from .http import CREDENTIAL_PARAMS
 from .query import DONE, Limited, Query, State
-from .tools import CsvWriter, JsonlWriter, flatten
+from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 
 __all__ = ["main"]
 
@@ -71,7 +71,7 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
     (
         ("--checkpoint",),
         "FILE",
-        "Record progress in FILE. If FILE exists, continue from it and append to the output.",
+        "Record progress in FILE. If FILE exists, continue from it and add to what earlier runs wrote.",
     ),
     (
         ("--skip-errors",),
@@ -825,7 +825,7 @@ class _Stream:
 
     def __init__(
         self,
-        stream: IO[str],
+        stream: IO[str] | LateFile,
         *,
         array: bool,
         close: bool,
@@ -838,8 +838,6 @@ class _Stream:
         self._indent = indent
         self._color = color
         self.count = 0
-        if array:
-            stream.write("[")
 
     def write(self, item: Any) -> None:
         try:
@@ -854,24 +852,31 @@ class _Stream:
         level = 1 if self._array and self._indent is not None else 0
         text = _render(item, indent=self._indent, color=self._color, level=level, ascii=ascii)
         if self._array:
-            self._stream.write(("," if self.count else "") + "\n  " + text)
+            self._stream.write(("," if self.count else "[") + "\n  " + text)
         else:
             self._stream.write(text + "\n")
             self._stream.flush()
 
     def close(self) -> None:
         if self._array:
-            self._stream.write("\n]\n" if self.count else "]\n")
+            self._stream.write("\n]\n" if self.count else "[]\n")
         if self._close:
             self._stream.close()
 
+    def _leave(self) -> bool:
+        """Close after a failure before the first item, and say whether a file is as it was."""
+        if isinstance(self._stream, LateFile):
+            return self._stream.leave()
+        self.close()
+        return False
 
-def _is_terminal(stream: IO[str]) -> bool:
+
+def _is_terminal(stream: IO[str] | LateFile) -> bool:
     isatty = getattr(stream, "isatty", None)
     return bool(isatty and isatty())
 
 
-def _style(settings: _Settings, stream: IO[str]) -> tuple[int | None, bool]:
+def _style(settings: _Settings, stream: IO[str] | LateFile) -> tuple[int | None, bool]:
     """How to show JSON on ``stream``: the indent (or ``None``) and whether to colour it."""
     terminal = _is_terminal(stream)
     pretty = settings.pretty == "always" or (settings.pretty == "auto" and terminal)
@@ -906,9 +911,7 @@ def _writer(
         raise UsageError("a JSON array cannot be added to; use jsonl or csv")
     if fmt == "jsonl" and settings.pretty != "always" and settings.color != "always":
         return JsonlWriter(output, append=append)
-    Path(output).parent.mkdir(parents=True, exist_ok=True)
-    mode = "a" if append else "w"
-    stream = Path(output).open(mode, encoding="utf-8")  # noqa: SIM115 - closed by the writer
+    stream = LateFile(Path(output), append=append, encoding="utf-8")
     indent, color = _style(settings, stream)
     return _Stream(stream, array=fmt == "json", close=True, indent=indent, color=color)
 
@@ -1350,7 +1353,9 @@ def _run(
             return 0
         query = query.resume(resumed)
         stderr.write(f"continuing from {checkpoint_path}\n")
-    writer = _writer(settings, settings.append or resumed is not None, stdout, columns)
+    # Runs that gave no items left the output as it was, so there is nothing
+    # of theirs in it to add to, wherever the checkpoint continues from.
+    writer = _writer(settings, settings.append or before > 0, stdout, columns)
     # CsvWriter has its own rule for nested values, which keeps a list in one cell.
     flat = settings.flatten and not isinstance(writer, CsvWriter)
     iterator = iter(query)
@@ -1375,6 +1380,7 @@ def _run(
     message = ""
     stopped: BaseException | None = None
     finished = False
+    kept = False
     try:
         for item in iterator:
             pending.add(
@@ -1401,7 +1407,10 @@ def _run(
         try:
             pending.flush()
         finally:
-            writer.close()
+            if finished or writer.count:
+                writer.close()
+            else:
+                kept = writer._leave()
     except BrokenPipeError as exc:
         stopped = stopped or exc
     except BaseException:
@@ -1416,14 +1425,21 @@ def _run(
             written = dict(DONE)
     if checkpoint_path:
         _save_checkpoint(checkpoint_path, words, source, written, before + writer.count)
+    untouched = ""
+    if kept and settings.output and not before:
+        state = "is as it was" if Path(settings.output).exists() else "was not created"
+        untouched = f"no items to write, so {settings.output} {state}\n"
     if stopped is not None:
         if checkpoint_path and not isinstance(stopped, BrokenPipeError):
             stderr.write(f"progress saved to {checkpoint_path}\n")
+        stderr.write(untouched)
         raise stopped
     stderr.write(message)
     if checkpoint_path and status:
         stderr.write(f"progress saved to {checkpoint_path}; run the same command to continue\n")
-    if settings.output and resumed is not None:
+    if untouched:
+        stderr.write(untouched)
+    elif settings.output and before:
         stderr.write(
             f"wrote {_plural(writer.count, 'more item', 'more items')} to {settings.output}, "
             f"{before + writer.count:,} in all\n"

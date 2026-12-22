@@ -75,12 +75,26 @@ sheet's contents to a website. Import the file with every column as text, or
 check such cells first.
 
 **JSON** is written to a temporary file that takes the place of the old one
-once it is complete, so a failure part way leaves the earlier file as it was.
+once it is complete, so the file is never left half written.
 
 Some APIs cut text off in the middle of an emoji and send half of it, which
 no file can hold as it is. The writers keep it as the API sent it: JSON Lines
 and JSON hold the JSON escape `\ud83d`, and a CSV cell holds the same six
 characters.
+
+## When a run fails
+
+These rules are the same for all three formats:
+
+- A query that fails before its first item, for example because a token has
+  expired, leaves the file as an earlier run wrote it. If there was no file,
+  none is made.
+- A query that fails after some items replaces the file with those items. A
+  [resumable query](resuming.md) then adds the rest when it is run again.
+- A query that ends without any items replaces the file with an empty one,
+  which is `[]` in JSON.
+
+With `append=True`, what the file already holds is kept in every case.
 
 ## One item at a time
 
@@ -99,6 +113,12 @@ with JsonlWriter("items.jsonl", append=True) as out:
 know its columns until it has seen every item, so it keeps rows in a
 temporary file and writes the CSV when it is closed; memory use stays flat
 however many items there are.
+
+An exception that leaves the `with` block before the first item leaves the
+file as it was. `close()` cannot tell a failure from an end without items, so
+a loop that calls it instead of using `with` replaces the file either way.
+`JsonlWriter` checks that it can write to the path when it is made, before
+any request is sent.
 
 With a {meth}`~socialreaper.Query.resumable` query, give `CsvWriter` the
 query's iterator as `progress`. Otherwise the query saves its progress while

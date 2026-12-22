@@ -19,6 +19,7 @@ import csv
 import json
 import logging
 import os
+import stat
 import tempfile
 from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
@@ -86,19 +87,85 @@ def flatten(
     return flat
 
 
+class LateFile:
+    """A text file that is opened, and so replaced, when it is first written to or closed.
+
+    Until then a file already at the path stays as it was, and :meth:`leave`
+    keeps it after a failure. That the path can be written is checked at
+    once, without changing or creating a file there.
+    """
+
+    def __init__(
+        self, path: Path, *, append: bool, encoding: str, newline: str | None = None
+    ) -> None:
+        self._path = path
+        self._append = append
+        self._encoding = encoding
+        self._newline = newline
+        self._file: IO[str] | None = None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            regular = stat.S_ISREG(path.stat().st_mode)
+        except FileNotFoundError:
+            try:
+                with tempfile.TemporaryFile(dir=path.resolve().parent):
+                    pass
+            except OSError as exc:
+                raise OSError(exc.errno, exc.strerror, str(path)) from exc
+        else:
+            if regular:
+                path.open("ab").close()
+            else:
+                # A pipe or a device holds nothing to keep, and whatever reads
+                # a pipe would take a file closed after a check for its end.
+                self._open()
+
+    def _open(self) -> IO[str]:
+        if self._file is None:
+            self._file = self._path.open(
+                "a" if self._append else "w", encoding=self._encoding, newline=self._newline
+            )
+        return self._file
+
+    def write(self, text: str) -> None:
+        self._open().write(text)
+
+    def flush(self) -> None:
+        self._open().flush()
+
+    def isatty(self) -> bool:
+        return self._file is not None and self._file.isatty()
+
+    def close(self) -> None:
+        """Close the file, which is empty if nothing was written, or as it was with ``append``."""
+        self._open().close()
+
+    def leave(self) -> bool:
+        """Close without writing, and say whether the file is as it was."""
+        if self._file is None:
+            return True
+        self._file.close()
+        return False
+
+
 class JsonlWriter:
     """Writes items to a JSON Lines file, one JSON object per line.
 
     Each item is written and flushed as it arrives, so a collection that
     stops half way keeps what it had, and ``append=True`` adds to it later.
+
+    A file already at ``path`` is replaced at the first item, or when the
+    writer closes without one. An exception that leaves a ``with`` block
+    before the first item leaves the file as it was. A path that cannot be
+    written is an error at once.
     """
 
     def __init__(self, path: StrPath, *, append: bool = False, encoding: str = "utf-8") -> None:
         self.path = Path(path)
         self.count = 0
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._file: IO[str] | None = self.path.open(
-            "a" if append else "w", encoding=encoding, newline="\n"
+        self._encoding = encoding
+        self._file: LateFile | None = LateFile(
+            self.path, append=append, encoding=encoding, newline="\n"
         )
 
     def write(self, item: Any) -> None:
@@ -109,14 +176,20 @@ class JsonlWriter:
         """
         if self._file is None:
             raise ValueError("the writer is closed")
-        _write_json_line(self._file, item)
+        self._file.write(_json_text(item, None, self._encoding) + "\n")
         self._file.flush()
         self.count += 1
 
     def close(self) -> None:
-        if self._file is not None:
-            self._file.close()
-            self._file = None
+        """Close the file. If no item was written, this empties it, unless ``append`` was given."""
+        file, self._file = self._file, None
+        if file is not None:
+            file.close()
+
+    def _leave(self) -> bool:
+        """Close after a failure before the first item, and say whether the file is as it was."""
+        file, self._file = self._file, None
+        return file is not None and file.leave()
 
     def __enter__(self) -> Self:
         return self
@@ -127,7 +200,10 @@ class JsonlWriter:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        self.close()
+        if exc_type is not None and not self.count:
+            self._leave()
+        else:
+            self.close()
 
 
 class CsvWriter:
@@ -138,6 +214,10 @@ class CsvWriter:
     columns, rows are kept in a temporary file as they arrive and the CSV is
     written by :meth:`close`, once every key has been seen. The temporary
     file keeps memory use flat however many items there are.
+
+    An exception that leaves a ``with`` block after some items writes those
+    items. One that leaves it before the first item leaves a file already at
+    ``path`` as it was.
 
     Text that ``encoding`` cannot hold, such as half of an emoji that an API
     cut off, is written as a backslash escape like ``\\ud83d``.
@@ -249,6 +329,15 @@ class CsvWriter:
         if self._held is not None:
             self._held._save()
 
+    def _leave(self) -> bool:
+        """Close after a failure before the first item, and say that the file is as it was."""
+        spool, self._spool = self._spool, None
+        if spool is not None:
+            spool.close()
+            if self._held is not None:
+                self._held._save()
+        return True
+
     def _has_rows(self) -> bool:
         return self.path.is_file() and self.path.stat().st_size > 0
 
@@ -338,7 +427,10 @@ class CsvWriter:
         exc: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        self.close()
+        if exc_type is not None and not self.count:
+            self._leave()
+        else:
+            self.close()
 
 
 def write_csv(
@@ -354,14 +446,16 @@ def write_csv(
 ) -> int:
     """Write items to a CSV file and return how many rows were written.
 
-    ``items`` can be a query, which is collected as it is written. A
+    ``items`` can be a query, which is collected as it is written. If it
+    fails after some items, those are written, and if it fails before the
+    first, a file already at ``path`` stays as it was. A
     :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
     run adds to the file, and its progress is saved once the file is written.
     See :class:`CsvWriter` for the parameters.
     """
     append = append or _continuing(items)
     iterator = iter(items)
-    writer = CsvWriter(
+    with CsvWriter(
         path,
         fields=fields,
         append=append,
@@ -370,20 +464,18 @@ def write_csv(
         headers=headers,
         encoding=encoding,
         progress=iterator if isinstance(iterator, QueryIterator) else None,
-    )
-    try:
+    ) as writer:
         for item in iterator:
             writer.write(item)
-    finally:
-        writer.close()
     return writer.count
 
 
 def write_jsonl(items: Iterable[Any], path: StrPath, *, append: bool = False) -> int:
     """Write items to a JSON Lines file and return how many were written.
 
-    A :meth:`~socialreaper.Query.resumable` query that is continuing an
-    earlier run adds to the file.
+    If ``items`` is a query that fails before its first item, a file already
+    at ``path`` stays as it was. A :meth:`~socialreaper.Query.resumable`
+    query that is continuing an earlier run adds to the file.
     """
     append = append or _continuing(items)
     iterator = iter(items)
@@ -401,8 +493,9 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
     """Write items to a file as one JSON array and return how many were written.
 
     The file is written when the items run out, or when collecting them fails,
-    with what was collected. It is written to a temporary file first, which
-    then takes its place, so the file is never left half written. A
+    with what was collected. If that is nothing, a file already at ``path``
+    stays as it was. The items go to a temporary file first, which then takes
+    its place, so the file is never left half written. A
     :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
     run adds to the array already in the file, and its progress is saved once
     the file is written.
@@ -414,10 +507,13 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
     iterator = iter(items)
     held = _hold(iterator)
     data: list[Any] = []
+    failed = True
     try:
         data.extend(iterator)
+        failed = False
     finally:
-        _replace(target, _json_array(earlier + data, indent) + "\n")
+        if data or not failed:
+            _replace(target, _json_array(earlier + data, indent) + "\n")
         if held is not None:
             held._save()
     return len(data)

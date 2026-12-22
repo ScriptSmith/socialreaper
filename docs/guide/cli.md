@@ -97,6 +97,11 @@ time left. It needs the `cli` extra; `--progress never` turns it off.
 
 These options can go anywhere on the line.
 
+A run that fails, or is stopped, before its first item leaves the file that
+`-o` names as it was, and says so. One that fails after some items writes
+those, and one that ends without any items leaves the file empty (`[]` in
+JSON).
+
 In CSV, each value of a nested object has a column, such as `user.name`, and
 a list goes into one cell as JSON. See [](saving.md).
 
@@ -127,7 +132,8 @@ With `--checkpoint FILE`, progress is recorded in the file as the collection
 runs. If the run stops, because of an error, a quota, Ctrl-C, `kill` or a
 crash, run the same command again: it continues from where it stopped and adds
 to the output. When the collection has finished, running it again does
-nothing.
+nothing. Output is added to only once an earlier run has written some: if
+they all stopped before their first item, the file is replaced as usual.
 
 - JSON Lines output, to a file or to standard output, gets the items a page
   at a time, just before the next request, and progress is recorded right

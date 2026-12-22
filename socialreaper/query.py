@@ -799,6 +799,14 @@ class _Progress:
         self.before = int(data.get("items") or 0)
         return data.get("checkpoint")
 
+    def has_output(self) -> bool:
+        """Whether the file says that earlier runs gave items, or that one finished with none."""
+        try:
+            data = json.loads(self.read() or "{}")
+            return data["items"] > 0 or _is_done(data["checkpoint"])
+        except (KeyError, TypeError, ValueError):
+            return False
+
     def save(self, checkpoint: State | None, items: int) -> None:
         data = {
             "version": _PROGRESS_VERSION,
@@ -1115,8 +1123,14 @@ class Query(Generic[T]):
 
     @property
     def continuing(self) -> bool:
-        """Whether a :meth:`resumable` query has progress from an earlier run to continue."""
-        return self._progress is not None and self._progress.path.is_file()
+        """Whether a :meth:`resumable` query is to add to the output of earlier runs.
+
+        True once they have given any items, or one of them has finished.
+        Runs that failed before their first item leave a progress file too,
+        and the next run continues from it, but they have no output to add
+        to: a file already there holds something older, and is replaced.
+        """
+        return self._progress is not None and self._progress.has_output()
 
     def collect(self) -> list[T]:
         """Collect every item into a list."""
@@ -1176,7 +1190,7 @@ class Query(Generic[T]):
         skipped: the item the loop was on when it stopped comes again, and
         after a hard crash so may the items of the last few seconds. The
         writers in :mod:`socialreaper.tools` add to their file, instead of
-        replacing it, when given a query that is continuing. A
+        replacing it, when given a query that is :attr:`continuing`. A
         :class:`~socialreaper.tools.CsvWriter` in a loop of your own needs
         the iterator as its ``progress``; see there.
 

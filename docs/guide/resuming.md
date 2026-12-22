@@ -29,6 +29,10 @@ stopped, and the writer adds to `comments.jsonl` instead of replacing it.
 Once the query has finished, running the script again collects nothing; delete
 the progress file to start over.
 
+A run that stops before its first item leaves `comments.jsonl` as it was. If
+that is a file from some earlier collection, the next run does not add to it:
+it replaces the file once it has an item, or ends without any.
+
 The same works for a loop of your own:
 
 ```python
@@ -75,6 +79,10 @@ write_csv(query.select("id", text="snippet.topLevelComment.snippet.textOriginal"
 
 Something else around the items needs `append=query.continuing`, and a CSV
 also needs a `CsvWriter` given the query's iterator, as above.
+{attr}`~socialreaper.Query.continuing` is true once earlier runs have given
+any items, or one has finished. It counts the items that the loop has asked
+past, whether it wrote them or not, so leave items out with `where` instead
+of in the loop.
 
 Use one progress file per query. The file records which query it belongs to,
 and a different query refuses it with a `ConfigurationError`. A query is known

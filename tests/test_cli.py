@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -443,6 +444,168 @@ def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
     ids = [c["id"] for c in lines((tmp_path / "c.jsonl").read_text())]
     assert ids == [f"p{p}c{c}" for p in range(5) for c in range(3)]
     assert json.loads((tmp_path / "state.json").read_text())["checkpoint"] == {"done": True}
+
+
+OUTPUTS = [("p.jsonl",), ("p.json",), ("p.csv",), ("p.txt", "--pretty", "always")]
+
+
+def saved_ids(path: Path) -> list[str]:
+    text = path.read_text()
+    if path.suffix == ".csv":
+        return [row["id"] for row in csv.DictReader(text.splitlines())]
+    return re.findall(r'"id": "(\w+)"', text)
+
+
+def stop_on_request(number: int, how: str) -> Callable[[CliToy], None]:
+    """Fail, or be stopped by Ctrl-C or ``kill``, at request ``number``."""
+    if how == "error":
+        return fail_on_request(number)
+
+    def on_create(client: CliToy) -> None:
+        server = client.server
+
+        def handle(request: Request):
+            if len(server.paths) == number - 1:
+                if how == "terminate":
+                    os.kill(os.getpid(), signal.SIGTERM)
+                    time.sleep(5)
+                raise KeyboardInterrupt
+            return server(request)
+
+        client._transport._handler = handle
+
+    return on_create
+
+
+@pytest.mark.parametrize("output", OUTPUTS)
+@pytest.mark.parametrize(("how", "expected"), [("error", 1), ("ctrl-c", 130), ("terminate", 130)])
+def test_a_run_that_fails_before_its_first_item_leaves_the_output(
+    tmp_path, monkeypatch, output, how, expected
+):
+    argv = ["toy", "posts", "-o", *output]
+    path = tmp_path / output[0]
+    assert run(*argv)[0] == 0
+    before = path.read_bytes()
+    monkeypatch.setattr(CliToy, "on_create", stop_on_request(1, how))
+    status, out, err = run(*argv)
+    assert (status, out) == (expected, "")
+    assert err.endswith(f"no items to write, so {output[0]} is as it was\n")
+    assert "wrote" not in err
+    assert path.read_bytes() == before
+    if output[0] != "p.json":
+        assert run(*argv, "--append")[0] == expected
+        assert path.read_bytes() == before
+    # A file that was not there is not made.
+    path.unlink()
+    status, _, err = run(*argv)
+    assert status == expected
+    assert err.endswith(f"no items to write, so {output[0]} was not created\n")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_an_expired_token_leaves_the_output(tmp_path):
+    for name in ("p.jsonl", "p.json", "p.csv"):
+        assert run("toy", "posts", "-o", name)[0] == 0
+        before = (tmp_path / name).read_bytes()
+        status, _, err = run("toy", "--token", "expired", "posts", "-o", name)
+        assert status == 1
+        assert "bad token" in err
+        assert (tmp_path / name).read_bytes() == before
+
+
+def test_a_run_stopped_by_an_unexpected_error_says_that_it_left_the_output(tmp_path, monkeypatch):
+    (tmp_path / "p.jsonl").write_text("old")
+    monkeypatch.setattr(CliToy, "on_create", odd_response_on_request(1))
+    err = io.StringIO()
+    argv = ["toy", "posts", "-o", "p.jsonl"]
+    with pytest.raises(KeyError):
+        main(argv, platforms={"toy": CliToy}, stdout=io.StringIO(), stderr=err)
+    assert err.getvalue() == "no items to write, so p.jsonl is as it was\n"
+    assert (tmp_path / "p.jsonl").read_text() == "old"
+
+
+@pytest.mark.parametrize("output", OUTPUTS)
+def test_a_run_that_fails_after_some_items_writes_them(tmp_path, monkeypatch, output):
+    argv = ["toy", "posts", "comments", "-o", *output]
+    assert run(*argv)[0] == 0
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    status, _, err = run(*argv)
+    assert status == 1
+    assert err.endswith(f"wrote 5 items to {output[0]}\n")
+    assert saved_ids(tmp_path / output[0]) == ALL_COMMENTS[:5]
+
+
+@pytest.mark.parametrize("output", OUTPUTS)
+def test_a_run_that_ends_without_items_empties_the_output(tmp_path, monkeypatch, output):
+    argv = ["toy", "posts", "-o", *output]
+    assert run(*argv)[0] == 0
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.posts.clear())
+    status, _, err = run(*argv)
+    assert (status, err) == (0, f"wrote 0 items to {output[0]}\n")
+    empty = {"p.json": "[]\n", "p.csv": "\n"}.get(output[0], "")
+    assert (tmp_path / output[0]).read_text() == empty
+
+
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+def test_a_run_adds_to_the_output_only_once_earlier_runs_gave_items(tmp_path, monkeypatch, name):
+    argv = ["toy", "posts", "comments", "-o", name]
+    assert run("toy", "posts", "-o", name)[0] == 0
+    before = (tmp_path / name).read_bytes()
+    argv += ["--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
+    for _ in range(2):
+        status, _, err = run(*argv)
+        assert status == 1
+        assert f"no items to write, so {name} is as it was" in err
+        assert (tmp_path / name).read_bytes() == before
+        assert json.loads((tmp_path / "state.json").read_text())["items"] == 0
+
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    status, _, err = run(*argv)
+    assert status == 1
+    assert f"wrote 5 items to {name}\n" in err
+    assert saved_ids(tmp_path / name) == ALL_COMMENTS[:5]
+
+    # Another failure before a new item changes nothing.
+    before = (tmp_path / name).read_bytes()
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
+    status, _, err = run(*argv)
+    assert status == 1
+    assert f"wrote 0 more items to {name}, 5 in all" in err
+    assert (tmp_path / name).read_bytes() == before
+
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0, err
+    assert f"wrote 10 more items to {name}, 15 in all" in err
+    assert saved_ids(tmp_path / name) == ALL_COMMENTS
+
+
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+def test_a_checkpoint_without_items_is_resumed_and_the_output_replaced(tmp_path, monkeypatch, name):
+    argv = ["toy", "posts", "comments", "-o", name, "--checkpoint", "state.json"]
+    state = tmp_path / "state.json"
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
+    assert run(*argv)[0] == 1
+    # Progress can be made without items, such as past parents that have none.
+    state.write_text(json.dumps({**json.loads(state.read_text()), "items": 0}))
+    before = (tmp_path / name).read_bytes()
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
+    assert run(*argv)[0] == 1
+    assert (tmp_path / name).read_bytes() == before
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0, err
+    assert err == f"continuing from state.json\nwrote 10 items to {name}\n"
+    assert saved_ids(tmp_path / name) == ALL_COMMENTS[5:]
+
+
+@pytest.mark.parametrize("name", ["x.jsonl", "x.json"])
+def test_output_that_cannot_be_written_stops_the_run_before_any_request(tmp_path, name):
+    (tmp_path / name).mkdir()
+    with pytest.raises(IsADirectoryError):
+        run("toy", "posts", "-o", name)
+    assert SERVERS[-1].paths == []
 
 
 def test_a_checkpoint_belongs_to_one_command(tmp_path):

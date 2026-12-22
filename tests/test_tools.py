@@ -7,12 +7,14 @@ import csv
 import http.server
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 
 import pytest
 
-from socialreaper import ConfigurationError, NetworkError, NotFoundError, Retry
+from socialreaper import ApiError, ConfigurationError, NetworkError, NotFoundError, Retry
+from socialreaper.testing import json_response
 from socialreaper.tools import (
     CsvWriter,
     JsonlWriter,
@@ -568,6 +570,229 @@ def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
     with CsvWriter(tmp_path / "plain.csv", progress=iter(client.posts())) as out:
         out.write({"id": "x"})
     assert [row["id"] for row in rows(tmp_path / "plain.csv")] == ["x"]
+
+
+# -- runs that fail ------------------------------------------------------------
+
+WRITERS = [(write_jsonl, "items.jsonl"), (write_csv, "items.csv"), (write_json, "items.json")]
+
+
+def saved_ids(path: Path) -> list[str]:
+    if path.suffix == ".csv":
+        return [row["id"] for row in rows(path)]
+    text = path.read_text()
+    items = json.loads(text) if path.suffix == ".json" else map(json.loads, text.splitlines())
+    return [item["id"] for item in items]
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+@pytest.mark.parametrize("failure", [ApiError, KeyboardInterrupt])
+def test_a_run_that_fails_before_its_first_item_leaves_the_file(tmp_path, write, name, failure):
+    client, _, _ = toy(retry=Retry(attempts=0))
+    path = tmp_path / name
+    write(client.posts(), path)
+    before = path.read_bytes()
+
+    def fail(request):
+        if failure is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return json_response({"error": {"message": "expired"}}, 401)
+
+    client._transport._handler = fail
+    with pytest.raises(failure):
+        write(client.posts(), path)
+    assert path.read_bytes() == before
+    # A file that was not there is not made.
+    with pytest.raises(failure):
+        write(client.posts(), tmp_path / f"new-{name}")
+    assert [file.name for file in tmp_path.iterdir()] == [name]
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+def test_a_run_that_fails_after_some_items_writes_them(tmp_path, write, name):
+    client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
+    path = tmp_path / name
+    write(client.posts(), path)
+    server.broken.add("p1")
+    with pytest.raises(NotFoundError):
+        write(client.posts().comments(), path)
+    assert saved_ids(path) == ["p0c0", "p0c1"]
+
+
+@pytest.mark.parametrize(
+    ("write", "name", "empty"),
+    [(write_jsonl, "x.jsonl", ""), (write_csv, "x.csv", "\n"), (write_json, "x.json", "[]\n")],
+)
+def test_a_run_that_ends_without_items_empties_the_file(tmp_path, write, name, empty):
+    client, server, _ = toy()
+    write(client.posts(), tmp_path / name)
+    server.posts.clear()
+    assert write(client.posts(), tmp_path / name) == 0
+    assert (tmp_path / name).read_text() == empty
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+def test_a_query_adds_to_a_file_only_once_earlier_runs_gave_items(tmp_path, write, name):
+    client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
+    path, progress = tmp_path / name, tmp_path / "progress.json"
+    write([{"id": "old"}], path)
+    before = path.read_bytes()
+    query = client.posts().comments().resumable(progress)
+    for _ in range(2):
+        server.failures.append(500)
+        with pytest.raises(ApiError):
+            write(query, path)
+        assert path.read_bytes() == before
+        assert json.loads(progress.read_text())["items"] == 0
+        assert not query.continuing
+    server.broken.add("p1")
+    with pytest.raises(NotFoundError):
+        write(query, path)
+    assert saved_ids(path) == EVERYTHING[:2]
+    assert query.continuing
+    # Another failure before a new item changes nothing.
+    before = path.read_bytes()
+    with pytest.raises(NotFoundError):
+        write(query, path)
+    assert path.read_bytes() == before
+    server.broken.clear()
+    assert write(query, path) == 4
+    assert saved_ids(path) == EVERYTHING
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+def test_progress_without_items_is_resumed_and_the_file_replaced(tmp_path, write, name):
+    client, _, _ = toy(ToyServer(posts=3, comments=2))
+    path, progress = tmp_path / name, tmp_path / "progress.json"
+    write([{"id": "old"}], path)
+    query = client.posts().comments().resumable(progress)
+    iterator = iter(query)
+    next(iterator), next(iterator)
+    iterator.save_progress()
+    # Progress can be made without items, such as past parents that have none.
+    progress.write_text(json.dumps({**json.loads(progress.read_text()), "items": 0}))
+    assert not query.continuing
+    assert write(query, path) == 4
+    assert saved_ids(path) == EVERYTHING[2:]
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+def test_a_finished_query_without_items_leaves_what_others_wrote(tmp_path, write, name):
+    client, _, _ = toy(ToyServer(posts=0))
+    path = tmp_path / name
+    query = client.posts().resumable(tmp_path / "progress.json")
+    assert write(query, path) == 0
+    # A script that puts another query's items into the same file, run again.
+    write([{"id": "other"}], path)
+    assert query.continuing
+    assert write(query, path) == 0
+    assert saved_ids(path) == ["other"]
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", "{}", '{"items": null}'])
+def test_a_file_that_is_no_progress_file_is_nothing_to_continue(tmp_path, text):
+    path, progress = tmp_path / "items.jsonl", tmp_path / "progress.json"
+    path.write_text("old")
+    progress.write_text(text)
+    query = toy()[0].posts().resumable(progress)
+    assert not query.continuing
+    with pytest.raises(ConfigurationError, match="not a progress file"):
+        write_jsonl(query, path)
+    assert path.read_text() == "old"
+
+
+@pytest.mark.parametrize("writer", [JsonlWriter, CsvWriter])
+@pytest.mark.parametrize("append", [False, True])
+def test_a_with_block_that_fails_before_the_first_write_leaves_the_file(tmp_path, writer, append):
+    path = tmp_path / "items"
+
+    def block(count: int) -> None:
+        with writer(path, append=append) as out:
+            for number in range(count):
+                out.write({"id": number})
+            raise RuntimeError("failed")
+
+    with pytest.raises(RuntimeError):
+        block(0)
+    assert not path.exists()
+    path.write_text("id\n")
+    with pytest.raises(RuntimeError):
+        block(0)
+    assert path.read_text() == "id\n"
+    with pytest.raises(RuntimeError):
+        block(2)
+    new = "0\n1\n" if writer is CsvWriter else '{"id": 0}\n{"id": 1}\n'
+    header_row = "id\n" if append or writer is CsvWriter else ""
+    assert path.read_text() == header_row + new
+
+
+@pytest.mark.parametrize(("writer", "empty"), [(JsonlWriter, ""), (CsvWriter, "\n")])
+def test_closing_a_writer_without_items_empties_the_file(tmp_path, writer, empty):
+    path = tmp_path / "items"
+    path.write_text("old\n")
+    out = writer(path)
+    assert path.read_text() == "old\n"
+    out.close()
+    out.close()
+    assert path.read_text() == empty
+    out = writer(path, append=True)
+    out.close()
+    assert path.read_text() == empty
+
+
+def test_an_item_that_cannot_be_written_as_json_leaves_the_file(tmp_path):
+    path = tmp_path / "items.jsonl"
+    path.write_text("old")
+    with pytest.raises(TypeError):
+        write_jsonl([{"a": object()}], path)
+    assert path.read_text() == "old"
+
+
+def _read_only(folder: Path) -> Path:
+    folder.mkdir()
+    folder.chmod(0o500)
+    if os.access(folder, os.W_OK):
+        pytest.skip("this user can write anywhere")
+    return folder / "items.jsonl"
+
+
+def _read_only_file(folder: Path) -> Path:
+    folder.mkdir()
+    path = folder / "items.jsonl"
+    path.write_text("old")
+    path.chmod(0o400)
+    if os.access(path, os.W_OK):
+        pytest.skip("this user can write anywhere")
+    return path
+
+
+def _directory(folder: Path) -> Path:
+    (folder / "items.jsonl").mkdir(parents=True)
+    return folder / "items.jsonl"
+
+
+@pytest.mark.parametrize("make", [_read_only, _read_only_file, _directory])
+def test_jsonl_that_cannot_be_written_is_an_error_before_any_request(tmp_path, make):
+    client, server, _ = toy()
+    path = make(tmp_path / "out")
+    with pytest.raises(OSError, match=r"items\.jsonl") as caught:
+        write_jsonl(client.posts(), path)
+    assert isinstance(caught.value, (PermissionError, IsADirectoryError))
+    assert server.paths == []
+    path.parent.chmod(0o700)
+    assert [file.name for file in path.parent.iterdir()] in ([], ["items.jsonl"])
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_jsonl_into_a_named_pipe(tmp_path):
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    read: list[str] = []
+    reader = threading.Thread(target=lambda: read.append(path.read_text()), daemon=True)
+    reader.start()
+    assert write_jsonl([{"id": 1}, {"id": 2}], path) == 2
+    reader.join(timeout=10)
+    assert read == ['{"id": 1}\n{"id": 2}\n']
 
 
 # -- text that a file cannot hold ------------------------------------------------
