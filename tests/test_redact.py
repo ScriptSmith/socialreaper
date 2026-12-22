@@ -1,4 +1,9 @@
-"""Credentials stay out of everything that is printed and saved."""
+"""Credentials stay out of everything that is printed and saved.
+
+The last tests here go over every place in ``PLACES`` for every way in ``WAYS`` to give a
+credential, and the same for the command line. A new place where text leaves the library
+goes into ``PLACES``, and a new way to give a credential into ``WAYS`` or ``COMMANDS``.
+"""
 
 from __future__ import annotations
 
@@ -8,9 +13,11 @@ import logging
 import pickle
 import re
 import time
+from collections.abc import Callable
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
+import httpx
 import pytest
 
 from socialreaper import (
@@ -25,12 +32,19 @@ from socialreaper import (
     Response,
     cli,
 )
-from socialreaper.auth import Auth, QueryAuth
+from socialreaper.auth import Auth, BearerAuth, CookieAuth, HeaderAuth, QueryAuth
 from socialreaper.http import Headers
-from socialreaper.query import Page
+from socialreaper.query import Limited, Page, Paged, Query
 from socialreaper.redact import BY_NAME, Redactor
 from socialreaper.retry import Retry
-from socialreaper.testing import MockTransport, Scrubber, instant, json_response
+from socialreaper.testing import (
+    Cassette,
+    MockTransport,
+    RecordingTransport,
+    Scrubber,
+    instant,
+    json_response,
+)
 from socialreaper.tools import download
 from socialreaper.transport import HttpxTransport
 
@@ -557,3 +571,150 @@ def test_a_transport_of_httpx_is_covered_whoever_makes_it(caplog):
         client.fetch("a", params={"q": 1})
         transport.close()
     assert "a?q=1&app_key=REDACTED " in caplog.text
+
+
+# -- every way to give a credential, in every place where text leaves the library --
+
+ENCODED = quote(SECRET, safe="")
+
+
+class Repeats(Client):
+    """Gives one page and then an error. Its API puts whatever it was sent into both."""
+
+    base_url = "https://listed.test"
+    name = "repeats"
+
+    def __init__(self, auth: Auth | None = None, **options: Any) -> None:
+        self.sent = ""
+        self.cassette = Cassette("unused")
+        inner = HttpxTransport(httpx.Client(transport=httpx.MockTransport(self.answer)))
+        recording = RecordingTransport(inner, self.cassette, Scrubber([SECRET]))
+        super().__init__(auth, transport=recording, retry=Retry(attempts=0), **options)
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        parts = (request.url, dict(request.headers), request.content.decode())
+        self.sent += " ".join(unquote(str(part)) for part in parts)
+        headers = {"X-Echo": SECRET, "Link": f"<{request.url}>; rel=self"}
+        if "page" in request.url.params:
+            error = {"message": f"page 2 is not for {SECRET} or {ENCODED}", "code": SECRET}
+            return httpx.Response(400, json={"error": error}, headers=headers)
+        body = {"items": [{"id": 1}], "next": str(request.url.copy_merge_params({"page": 2}))}
+        return httpx.Response(200, json=body, headers=headers)
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        following = Request.from_url(body["next"])
+        request = response.request.replace(url=following.url, params=following.params)
+        return Page(body["items"], request)
+
+    def posts(self, path: str, *, my_api_key: str | None = None, **params: Any) -> Query[Item]:
+        """A list that takes a key of its own."""
+        request = Request.get(path, my_api_key=my_api_key, **params)
+        return Query(self, Paged(request, self._page))
+
+
+class Run:
+    """A query that stopped at an error on its second page."""
+
+    def __init__(self, auth: Auth | None, given: dict[str, Any], folder: Any, log: Any) -> None:
+        self.client = client = Repeats(auth)
+        self.file = folder / "run.checkpoint"
+        self.request = Request("POST", **{"url": "https://listed.test/x", **given})
+        query = Query(client, Limited(Paged(self.request, client._page), None))
+        iterator = iter(query.resumable(self.file, every=0))
+        assert next(iterator) == {"id": 1}
+        iterator.save_checkpoint()
+        self.first = self.file.read_text()
+        self.checkpoint = iterator.checkpoint
+        with pytest.raises(BadRequestError) as caught:
+            next(iterator)
+        self.error = caught.value
+        self.log = log
+        client.cassette.path = folder / "cassette.json"
+        client.cassette.save()
+
+    def logged(self, name: str) -> str:
+        return "\n".join(r.getMessage() for r in self.log.records if r.name == name)
+
+
+#: A client's auth, and what the caller puts into the request.
+WAYS: dict[str, tuple[Auth | None, dict[str, Any]]] = {
+    "parameter": (None, {"params": {"my_api_key": SECRET}}),
+    "parameter that can be a cursor": (None, {"params": {"token": SECRET}}),
+    "header": (None, {"headers": {"X-RapidAPI-Key": SECRET}}),
+    "Authorization": (None, {"headers": {"authorization": f"Bearer {SECRET}"}}),
+    "json": (None, {"json": {"auth": {"client_secret": SECRET}}}),
+    "data": (None, {"data": {"password": SECRET}}),
+    "query of the URL": (None, {"url": f"https://listed.test/x?auth-token={ENCODED}"}),
+    "password of the URL": (None, {"url": f"https://me:{ENCODED}@listed.test/x"}),
+    "BearerAuth": (BearerAuth(SECRET), {}),
+    "CookieAuth": (CookieAuth({"session": SECRET}), {"headers": {"X-Session": SECRET}}),
+    "HeaderAuth with a name of its own": (HeaderAuth("X-App", SECRET), {"json": {"q": SECRET}}),
+    "QueryAuth with a name of its own": (QueryAuth("app_key", SECRET), {}),
+}
+
+#: What each place has to show of a run, so that no test passes on an empty text.
+PLACES: dict[str, tuple[str, Callable[[Run], str]]] = {
+    "describe": ("POST ", lambda run: run.error.request.describe()),
+    "repr of the request": ("Request(", lambda run: repr(run.error.request)),
+    "repr of the response": ("status=400", lambda run: repr(run.error.response)),
+    "error": ("page 2 is not for REDACTED or REDACTED", lambda run: str(run.error)),
+    "repr of the error": ("page 2", lambda run: f"{run.error!r} {run.error.args}"),
+    "code of the error": ("REDACTED", lambda run: str(run.error.code)),
+    "error after a pickle": ("page 2", lambda run: str(pickle.loads(pickle.dumps(run.error)))),  # noqa: S301
+    "log of socialreaper": ("repeats: POST ", lambda run: run.logged("socialreaper")),
+    "log of httpx": ('"HTTP/1.1 400', lambda run: run.logged("httpx")),
+    "checkpoint": ('"page": "2"', lambda run: json.dumps(run.checkpoint)),
+    "checkpoint of the error": ('"page": "2"', lambda run: json.dumps(run.error.checkpoint)),
+    "file of resumable()": ('"page": "2"', lambda run: run.first + run.file.read_text()),
+    "cassette": ('"page": "2"', lambda run: run.client.cassette.path.read_text()),
+}
+
+
+@pytest.mark.parametrize("place", PLACES)
+@pytest.mark.parametrize("way", WAYS)
+def test_no_way_to_give_a_credential_shows_it_in_any_place(tmp_path, caplog, way, place):
+    caplog.set_level(logging.DEBUG)
+    run = Run(*WAYS[way], tmp_path, caplog)
+    marker, text = PLACES[place][0], PLACES[place][1](run)
+    assert SECRET in run.client.sent
+    assert marker in text
+    # Neither as it is, nor encoded, nor a part of it.
+    assert "s3cret" not in text
+    assert "Pass" not in text
+
+
+#: Words of a command that has a credential in them. The client's auth adds app_key itself.
+COMMANDS = {
+    "parameter": ["paginate", "x", f"auth-token={SECRET}"],
+    "-P": ["posts", "x", "-P", f"X-Api-Key={SECRET}"],
+    "parameter of the auth": ["paginate", "x", f"app_key={SECRET}"],
+    "parameter with the value of the auth": ["paginate", "x", f"q={SECRET}"],
+    "query of a URL": ["paginate", f"https://listed.test/x?a=1&access_token={ENCODED}"],
+    "password of a URL": ["paginate", f"https://me:{ENCODED}@listed.test/x"],
+    "option": ["posts", "x", "--my-api-key", SECRET],
+    "option with =": ["posts", "x", f"--my-api-key={SECRET}"],
+}
+
+
+@pytest.mark.parametrize("way", COMMANDS)
+def test_no_way_to_give_the_command_a_credential_shows_it(tmp_path, caplog, way):
+    caplog.set_level(logging.DEBUG)
+    clients: list[Repeats] = []
+
+    class Held(Repeats):
+        def __init__(self, **options: Any) -> None:
+            super().__init__(QueryAuth("app_key", SECRET), **options)
+            clients.append(self)
+
+    file, out, err = tmp_path / "run.checkpoint", io.StringIO(), io.StringIO()
+    words = ["repeats", *COMMANDS[way], "--checkpoint", str(file)]
+    assert cli.main(words, platforms={"repeats": Held}, stdout=out, stderr=err) == 1
+    assert SECRET in clients[0].sent
+    saved = file.read_text()
+    assert '"page": "2"' in saved
+    assert '"command": ["repeats", ' in saved
+    assert "page 2 is not for REDACTED" in err.getvalue()
+    for text in (saved, err.getvalue(), caplog.text):
+        assert "s3cret" not in text
+        assert "Pass" not in text
