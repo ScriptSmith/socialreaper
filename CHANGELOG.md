@@ -74,7 +74,6 @@ is final. The old names are gone without aliases.
   `direction="asc"` on GitHub, still works. `newest_first` is no API's own name,
   so it only gives a warning, and so does another platform's name, such as
   `order="asc"` in a Bluesky search.
-  so it only gives a warning.
 - YouTube takes addresses on its own sites only, as other platforms do.
   `youtube.video("https://example.com/watch?v=...")` raises `ConfigurationError`,
   where the id was read from an address on any site. `comment_thread()` takes the
