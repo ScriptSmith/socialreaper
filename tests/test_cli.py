@@ -21,10 +21,22 @@ from typing import Any, ClassVar, Unpack
 
 import pytest
 
-from socialreaper import ClientOptions, Item, Query, Request, Retry, cli
+from socialreaper import (
+    BlockedError,
+    ClientOptions,
+    ConfigurationError,
+    Item,
+    Query,
+    QuotaExceededError,
+    Request,
+    Retry,
+    SchemaError,
+    cli,
+)
 from socialreaper.cli import main
 from socialreaper.query import Limited, Paged
 from socialreaper.testing import MockTransport, instant, json_response
+from socialreaper.transport import TransportError
 
 from .test_openapi import DOCUMENT
 from .toy import Posts, Toy, ToyServer
@@ -520,7 +532,7 @@ def test_a_positional_that_looks_like_a_step_is_an_argument_when_one_is_required
 def test_settings_after_the_platform_and_credentials_from_env(monkeypatch, tmp_path):
     (tmp_path / ".env").write_text("SOCIALREAPER_TOY_TOKEN=wrong-token\n")
     status, _, err = run("toy", "posts")
-    assert status == 1
+    assert status == 4
     assert "bad token" in err
     assert run("toy", "--token", "good-token", "posts", "--limit", "1")[0] == 0
     (tmp_path / "other.env").write_text("SOCIALREAPER_TOY_TOKEN=good-token\n")
@@ -598,7 +610,7 @@ def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
     argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_the_fifth_request)
     status, _, err = run(*argv)
-    assert status == 1
+    assert status == 3
     assert "progress saved to state.json" in err
     saved = json.loads((tmp_path / "state.json").read_text())
     assert saved["items"] > 0
@@ -646,7 +658,7 @@ def stop_on_request(number: int, how: str) -> Callable[[CliToy], None]:
 
 
 @pytest.mark.parametrize("output", OUTPUTS)
-@pytest.mark.parametrize(("how", "expected"), [("error", 1), ("ctrl-c", 130), ("terminate", 130)])
+@pytest.mark.parametrize(("how", "expected"), [("error", 3), ("ctrl-c", 130), ("terminate", 130)])
 def test_a_run_that_fails_before_its_first_item_leaves_the_output(
     tmp_path, monkeypatch, output, how, expected
 ):
@@ -676,7 +688,7 @@ def test_an_expired_token_leaves_the_output(tmp_path):
         assert run("toy", "posts", "-o", name)[0] == 0
         before = (tmp_path / name).read_bytes()
         status, _, err = run("toy", "--token", "expired", "posts", "-o", name)
-        assert status == 1
+        assert status == 4
         assert "bad token" in err
         assert (tmp_path / name).read_bytes() == before
 
@@ -698,7 +710,7 @@ def test_a_run_that_fails_after_some_items_writes_them(tmp_path, monkeypatch, ou
     assert run(*argv)[0] == 0
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     status, _, err = run(*argv)
-    assert status == 1
+    assert status == 3
     assert err.endswith(f"wrote 5 items to {output[0]}\n")
     assert saved_ids(tmp_path / output[0]) == ALL_COMMENTS[:5]
 
@@ -723,14 +735,14 @@ def test_a_run_adds_to_the_output_only_once_earlier_runs_gave_items(tmp_path, mo
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
     for _ in range(2):
         status, _, err = run(*argv)
-        assert status == 1
+        assert status == 3
         assert f"no items to write, so {name} is as it was" in err
         assert (tmp_path / name).read_bytes() == before
         assert json.loads((tmp_path / "state.json").read_text())["items"] == 0
 
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     status, _, err = run(*argv)
-    assert status == 1
+    assert status == 3
     assert f"wrote 5 items to {name}\n" in err
     assert saved_ids(tmp_path / name) == ALL_COMMENTS[:5]
 
@@ -738,7 +750,7 @@ def test_a_run_adds_to_the_output_only_once_earlier_runs_gave_items(tmp_path, mo
     before = (tmp_path / name).read_bytes()
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
     status, _, err = run(*argv)
-    assert status == 1
+    assert status == 3
     assert f"wrote 0 more items to {name}, 5 in all" in err
     assert (tmp_path / name).read_bytes() == before
 
@@ -754,12 +766,12 @@ def test_a_checkpoint_without_items_is_resumed_and_the_output_replaced(tmp_path,
     argv = ["toy", "posts", "comments", "-o", name, "--checkpoint", "state.json"]
     state = tmp_path / "state.json"
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run(*argv)[0] == 1
+    assert run(*argv)[0] == 3
     # Progress can be made without items, such as past parents that have none.
     state.write_text(json.dumps({**json.loads(state.read_text()), "items": 0}))
     before = (tmp_path / name).read_bytes()
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(1))
-    assert run(*argv)[0] == 1
+    assert run(*argv)[0] == 3
     assert (tmp_path / name).read_bytes() == before
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv)
@@ -920,9 +932,144 @@ def test_skip_errors(monkeypatch):
     status, _, err = run(*argv)
     assert status == 1
     assert "no such post" in err
-    status, out, _ = run(*argv, "--skip-errors")
-    assert status == 0
+    status, out, err = run(*argv, "--skip-errors")
+    assert (status, err) == (0, "wrote 2 items; skipped 1 error\n")
     assert [c["id"] for c in lines(out)] == ["p0c0", "p2c0"]
+    status, _, err = run(*argv, "--skip-errors", "-o", "c.jsonl")
+    assert (status, err) == (0, "wrote 2 items to c.jsonl; skipped 1 error\n")
+    # Nothing was wrong with a run that had nothing to skip.
+    monkeypatch.setattr(CliToy, "on_create", lambda client: client.server.posts.clear())
+    assert run(*argv, "--skip-errors") == (0, "", "")
+
+
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv", "c.json"])
+def test_a_run_that_skipped_everything_has_failed(tmp_path, monkeypatch, name):
+    def all_broken(client: CliToy) -> None:
+        client.server.broken.update(post["id"] for post in client.server.posts)
+
+    argv = ["toy", "posts", "comments", "--skip-errors"]
+    monkeypatch.setattr(CliToy, "on_create", all_broken)
+    assert run(*argv) == (1, "", "wrote 0 items; skipped 5 errors\n")
+    (tmp_path / name).write_text("old")
+    status, _, err = run(*argv, "-o", name)
+    assert status == 1
+    assert err == f"no items to write, so {name} is as it was; skipped 5 errors\n"
+    assert (tmp_path / name).read_text() == "old"
+
+
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+def test_a_checkpoint_does_not_get_past_a_run_that_skipped_everything(tmp_path, monkeypatch, name):
+    def break_from(first: int, stop: int | None = None) -> Callable[[CliToy], None]:
+        def on_create(client: CliToy) -> None:
+            client.server.broken.update(f"p{number}" for number in range(first, 5))
+            for number in range(first):
+                client.server.comments[f"p{number}"].clear()
+            if stop:
+                fail_on_request(stop)(client)
+
+        return on_create
+
+    argv = ["toy", "posts", "comments", "--skip-errors", "-o", name, "--checkpoint", "state.json"]
+    state = tmp_path / "state.json"
+    monkeypatch.setattr(CliToy, "on_create", break_from(0))
+    for _ in range(2):
+        status, _, err = run(*argv)
+        assert status == 1
+        assert "state.json is no further; run the same command to try again\n" in err
+        assert "skipped 5 errors" in err
+        assert "progress saved" not in err
+        assert json.loads(state.read_text())["checkpoint"] is None
+
+    # Progress that an earlier run made without items is kept.
+    monkeypatch.setattr(CliToy, "on_create", break_from(2, stop=5))
+    assert run(*argv)[0] == 3
+    place = json.loads(state.read_text())["checkpoint"]
+    assert place is not None
+    monkeypatch.setattr(CliToy, "on_create", break_from(2))
+    status, _, err = run(*argv)
+    assert status == 1
+    assert json.loads(state.read_text())["checkpoint"] == place
+    assert not (tmp_path / name).exists()
+
+    monkeypatch.setattr(CliToy, "on_create", None)
+    status, _, err = run(*argv)
+    assert status == 0, err
+    assert saved_ids(tmp_path / name) == ALL_COMMENTS[6:]
+
+
+def test_skipping_the_rest_after_earlier_items_finishes_the_collection(tmp_path, monkeypatch):
+    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", fail_on_request(4))
+    assert run(*argv, "--skip-errors")[0] == 3
+    written = file_ids(tmp_path / "c.jsonl")
+    assert written == ALL_COMMENTS[:3]
+    monkeypatch.setattr(
+        CliToy, "on_create", lambda client: client.server.broken.update(["p1", "p2", "p3", "p4"])
+    )
+    status, _, err = run(*argv, "--skip-errors")
+    assert status == 0, err
+    assert err.endswith("wrote 0 more items to c.jsonl, 3 in all; skipped 4 errors\n")
+    assert json.loads((tmp_path / "state.json").read_text())["checkpoint"] == {"done": True}
+
+
+def answers_with(answer: Any) -> Callable[[CliToy], None]:
+    """Make each client the command line creates get ``answer`` for every request."""
+
+    def on_create(client: CliToy) -> None:
+        def handle(request: Request):
+            client.server.failures.append(answer)
+            return client.server(request)
+
+        client._transport._handler = handle
+
+    return on_create
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (500, 3),
+        (503, 3),
+        ((429, {"Retry-After": "86400"}), 3),
+        (429, 3),
+        (TransportError("connection refused"), 3),
+        (TransportError("a header that cannot be sent", retryable=False), 1),
+        (401, 4),
+        (403, 1),
+        (404, 1),
+        (400, 1),
+    ],
+)
+def test_the_exit_status_says_whether_trying_again_later_helps(monkeypatch, answer, expected):
+    monkeypatch.setattr(CliToy, "on_create", answers_with(answer))
+    for argv in (("posts",), ("posts", "-o", "p.jsonl"), ("fetch", "posts"), ("paginate", "posts")):
+        status, _, err = run("toy", *argv)
+        assert status == expected, (argv, err)
+        assert err.startswith("error: toy: "), argv
+
+
+def test_the_exit_status_of_each_kind_of_error():
+    assert cli._status(QuotaExceededError("used up")) == 3
+    assert cli._status(BlockedError("not from here")) == 1
+    assert cli._status(SchemaError("no cursor")) == 1
+    assert cli._status(ConfigurationError("a wrong argument")) == 2
+    assert cli._status(cli.UsageError("a wrong word")) == 2
+
+
+def test_missing_credentials_have_an_exit_status_of_their_own(monkeypatch):
+    for name in [name for name in os.environ if name.startswith("SOCIALREAPER_")]:
+        monkeypatch.delenv(name)
+    for argv, message in [
+        # Found by from_env, by a constructor, by a step and by a header's check.
+        (("youtube", "video", "x"), "needs SOCIALREAPER_YOUTUBE_API_KEY to be set"),
+        (("twitch", "--client-id", "x", "user", "x"), "needs a client_secret or an access_token"),
+        (("github", "search-code", "x"), "Code search needs a token"),
+        (("bluesky", "timeline"), "timeline needs an identifier and an app_password"),
+        (("github", "--token", "x\u2026", "user", "x"), "has a character outside ASCII"),
+    ]:
+        out, err = io.StringIO(), io.StringIO()
+        assert main(list(argv), stdout=out, stderr=err) == 4, (argv, err.getvalue())
+        assert message in err.getvalue()
 
 
 def test_help_at_every_level():
@@ -931,6 +1078,7 @@ def test_help_at_every_level():
     assert "usage: socialreaper" in out
     assert "toy" in out
     assert "--checkpoint FILE" in out
+    assert "exit status: 0 success, 1 failed, 2 wrong command line" in out
     assert run("--help")[1] == out
 
     _, out, _ = run("toy", "--help")
@@ -1331,7 +1479,7 @@ def test_select_keeps_the_key_that_with_parent_adds():
 def test_select_into_a_csv_that_continues(tmp_path, monkeypatch):
     argv = ["toy", "posts", "comments", "-o", "c.csv", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run(*argv, "--select", "id,parent=post")[0] == 1
+    assert run(*argv, "--select", "id,parent=post")[0] == 3
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv, "--select", "id,parent=post")
     assert status == 0, err
@@ -1459,7 +1607,7 @@ def test_resuming_leaves_another_output_file_alone(tmp_path, monkeypatch):
     (tmp_path / "all.jsonl").write_text(earlier)
     checkpoint = ["--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run("toy", "posts", "comments", "-o", "part.jsonl", *checkpoint)[0] == 1
+    assert run("toy", "posts", "comments", "-o", "part.jsonl", *checkpoint)[0] == 3
     part = file_ids(tmp_path / "part.jsonl")
 
     monkeypatch.setattr(CliToy, "on_create", None)
@@ -1473,7 +1621,7 @@ def test_resuming_leaves_another_output_file_alone(tmp_path, monkeypatch):
 def test_an_output_file_that_changed_in_between_is_not_cut(tmp_path, monkeypatch):
     argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run(*argv)[0] == 1
+    assert run(*argv)[0] == 3
     # Something else rewrote the file in between.
     replaced = json.dumps({"id": "other", "text": "x" * 500}) + "\n"
     (tmp_path / "c.jsonl").write_text(replaced)
@@ -1490,7 +1638,7 @@ def test_commands_that_share_an_output_file_keep_each_others_lines(tmp_path, mon
         run_until_killed(tmp_path, "request", 5, *first)
     else:
         monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-        assert run(*first)[0] == 1
+        assert run(*first)[0] == 3
         monkeypatch.setattr(CliToy, "on_create", None)
     assert file_ids(tmp_path / "all.jsonl") == ALL_COMMENTS[:5]
     second = ["toy", "posts", "-o", "all.jsonl", "--append", "--checkpoint", "b.state"]
@@ -1512,7 +1660,7 @@ def test_commands_that_share_an_output_file_keep_each_others_lines(tmp_path, mon
 def test_total_can_change_between_runs(tmp_path, monkeypatch, first, second, expected):
     argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run(*argv, *first)[0] == 1
+    assert run(*argv, *first)[0] == 3
     assert len(file_ids(tmp_path / "c.jsonl")) == 5
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv, *second)
@@ -1523,7 +1671,7 @@ def test_total_can_change_between_runs(tmp_path, monkeypatch, first, second, exp
 def test_total_can_be_dropped_from_a_one_step_command(tmp_path, monkeypatch):
     argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(2))
-    assert run(*argv, "--total", "4")[0] == 1
+    assert run(*argv, "--total", "4")[0] == 3
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv)
     assert status == 0, err
@@ -1548,7 +1696,7 @@ def test_a_checkpoint_from_another_version_is_refused(tmp_path):
 def test_a_checkpoint_keeps_no_credentials(tmp_path, monkeypatch):
     steps = ["posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run("toy", "--token", "good-token", *steps)[0] == 1
+    assert run("toy", "--token", "good-token", *steps)[0] == 3
     assert "good-token" not in (tmp_path / "state.json").read_text()
 
     # Settings, a renewed token among them, can change between runs.
@@ -1566,7 +1714,7 @@ def test_a_checkpoint_keeps_no_credentials(tmp_path, monkeypatch):
 def test_a_checkpoint_belongs_to_where_the_data_came_from(tmp_path, monkeypatch):
     steps = ["posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run("toy", "--region", "eu", *steps)[0] == 1
+    assert run("toy", "--region", "eu", *steps)[0] == 3
 
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run("toy", "--region", "us", *steps)
@@ -1602,7 +1750,7 @@ def test_progress_is_saved_whatever_stops_the_run(tmp_path, monkeypatch):
             return [row["id"] for row in csv.DictReader(file)]
 
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-    assert run(*argv)[0] == 1
+    assert run(*argv)[0] == 3
     monkeypatch.setattr(CliToy, "on_create", odd_response_on_request(6))
     err = io.StringIO()
     with pytest.raises(KeyError):
@@ -1734,7 +1882,7 @@ def test_help_needs_no_credentials(monkeypatch):
     monkeypatch.setattr(CliToy, "on_create", made.append)
     locked = {"locked": Locked}
     status, _, err = run("locked", "posts", platforms=locked)
-    assert status == 2
+    assert status == 4
     assert "SOCIALREAPER_LOCKED_TOKEN" in err
     for argv, start in [
         (("locked", "posts", "--help"), "usage: ... posts [options]"),
@@ -1944,7 +2092,7 @@ def test_a_checkpoint_keeps_no_credential_parameters(tmp_path, monkeypatch):
             clients.append(client)
 
         monkeypatch.setattr(CliToy, "on_create", failing)
-        assert run(*argv)[0] == 1
+        assert run(*argv)[0] == 3
         assert "SECRET" not in (tmp_path / "state.json").read_text()
 
         # A renewed credential is the same command.
@@ -1978,7 +2126,7 @@ def test_a_checkpoint_keeps_no_credential_options(tmp_path, monkeypatch, given):
         clients.append(client)
 
     monkeypatch.setattr(CliToy, "on_create", failing)
-    assert run(*argv, platforms=keyed)[0] == 1
+    assert run(*argv, platforms=keyed)[0] == 3
     assert "SECRET" not in (tmp_path / "state.json").read_text()
 
     monkeypatch.setattr(CliToy, "on_create", clients.append)

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .exceptions import ConfigurationError
+from .exceptions import ConfigurationError, _CredentialsError
 
 if TYPE_CHECKING:
     from .client import Client
@@ -138,7 +138,7 @@ def from_env(
         if required and field not in supplied:
             missing.append(variable)
     if missing:
-        raise ConfigurationError(
+        raise _CredentialsError(
             f"{cls.title or cls.__name__} needs {' and '.join(missing)} to be set in the "
             "environment or in a .env file"
         )

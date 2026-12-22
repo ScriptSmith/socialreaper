@@ -167,10 +167,38 @@ they all stopped before their first item, the file is replaced as usual.
 | `--page-size N` | Ask for at most N items in each request. The default is as many as the API allows, or as few as a step's `--limit` needs. |
 | `-v`, `-vv` | Log waits and retries, or every request, to standard error. |
 
-The exit status is 0 on success, 1 if the API refused or failed, 2 if the
-command line was wrong, 130 if interrupted, and 141 if whatever read the
-output stopped early, as `head` does. That last stop is silent, and with
-`--checkpoint` the items written before it are recorded.
+When `--skip-errors` has skipped something, the last line on standard error
+says how many errors it skipped. If neither this run nor an earlier one with the
+same checkpoint wrote any items, the run has failed. It leaves the output file
+as it was, and its checkpoint does not move on, so the same command tries what
+was skipped again.
+
+## Exit status
+
+Scripts can depend on these:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | The run finished. |
+| 1 | It failed and would fail again: something does not exist or is not allowed, the API refused the request, or `--skip-errors` skipped something and there was nothing to write. |
+| 2 | The command line is wrong, or an argument or a setting has a value it cannot have. |
+| 3 | It stopped, and the same command can go on later: a quota or a spending cap is used up, a rate limit lasts longer than `--max-wait`, the network failed, or the API answered with a 5xx error after every retry. |
+| 4 | Credentials are missing, or the API did not accept them. |
+| 130 | Interrupted, by Ctrl-C or `kill`. |
+| 141 | Whatever read the output stopped early, as `head` does. Nothing is printed, and with `--checkpoint` the items written before it are recorded. |
+
+This continues a long collection every hour until it is finished, and stops at
+any failure that waiting would not help:
+
+```sh
+until socialreaper youtube channel @BBCNews videos comments \
+    -o comments.jsonl --checkpoint comments.state
+do
+    code=$?
+    [ $code -eq 3 ] || exit $code
+    sleep 3600
+done
+```
 
 ## Arguments
 

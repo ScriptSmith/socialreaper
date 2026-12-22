@@ -43,6 +43,7 @@ from ..exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..query import (
@@ -597,7 +598,7 @@ class YouTube(Client):
 
     def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
         if not api_key:
-            raise ConfigurationError("YouTube needs an api_key")
+            raise _CredentialsError("YouTube needs an api_key")
         super().__init__(HeaderAuth("X-Goog-Api-Key", api_key), **options)
 
     # -- hooks ---------------------------------------------------------------

@@ -21,7 +21,13 @@ from typing import Any, ClassVar, Unpack
 
 from ..auth import Auth, BearerAuth, ClientCredentialsAuth
 from ..client import Client, ClientOptions
-from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundError
+from ..exceptions import (
+    ApiError,
+    ConfigurationError,
+    ForbiddenError,
+    NotFoundError,
+    _CredentialsError,
+)
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
 from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
@@ -207,7 +213,7 @@ class Kick(Client):
         elif client_id and client_secret:
             auth = ClientCredentialsAuth(self.TOKEN_URL, client_id, client_secret)
         else:
-            raise ConfigurationError(
+            raise _CredentialsError(
                 "Kick needs a client_id and a client_secret, or an access_token"
             )
         super().__init__(auth, **options)

@@ -50,6 +50,7 @@ from ..exceptions import (
     NotFoundError,
     RateLimitError,
     ServerError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..query import Ending, Fixed, Item, Limited, Node, Page, Paged, Query
@@ -591,7 +592,7 @@ class Facebook(Client):
         **options: Unpack[ClientOptions],
     ) -> None:
         if not access_token:
-            raise ConfigurationError("Facebook needs an access_token")
+            raise _CredentialsError("Facebook needs an access_token")
         auth: Auth = (
             _ProofAuth(access_token, app_secret) if app_secret else BearerAuth(access_token)
         )

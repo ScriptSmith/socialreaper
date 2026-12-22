@@ -42,6 +42,7 @@ from ..exceptions import (
     RateLimitError,
     ResponseError,
     ServerError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
@@ -441,7 +442,7 @@ class Threads(Client):
         **options: Unpack[ClientOptions],
     ) -> None:
         if not access_token:
-            raise ConfigurationError("Threads needs an access_token")
+            raise _CredentialsError("Threads needs an access_token")
         host = urlsplit(options.get("base_url") or self.base_url).netloc.lower()
         self._token = _TokenAuth(access_token, _HOSTS | {host})
         super().__init__(self._token, **options)

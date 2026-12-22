@@ -39,7 +39,18 @@ from urllib.parse import parse_qsl, urlencode
 
 from . import credentials
 from .client import Client, __version__
-from .exceptions import ApiError, ConfigurationError, SocialReaperError
+from .exceptions import (
+    ApiError,
+    AuthenticationError,
+    ConfigurationError,
+    ForbiddenError,
+    NetworkError,
+    NotFoundError,
+    RateLimitError,
+    ServerError,
+    SocialReaperError,
+    _CredentialsError,
+)
 from .http import CREDENTIAL_PARAMS
 from .query import DONE, Limited, Query, State
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
@@ -56,6 +67,16 @@ _TRUE = ("true", "yes", "1")
 _FALSE = ("false", "no", "0")
 
 USAGE = "usage: socialreaper [options] PLATFORM STEP [arguments] [STEP [arguments] ...]"
+
+#: The exit statuses of a run that did not succeed, which scripts depend on. The
+#: guide lists them.
+FAILED = 1
+WRONG_COMMAND = 2
+TRY_LATER = 3
+NO_CREDENTIALS = 4
+INTERRUPTED = 130
+#: As a program stopped by SIGPIPE has, after the reader of the output went away.
+PIPE_CLOSED = 141
 
 #: Options that apply to the whole run. They may appear anywhere on the line.
 #: Modules whose platforms every run adds, as ``--load`` does. Read from the
@@ -139,6 +160,18 @@ OPTIONS: tuple[tuple[tuple[str, ...], str | None, str], ...] = (
 
 class UsageError(SocialReaperError):
     """The command line could not be understood."""
+
+
+def _status(error: SocialReaperError) -> int:
+    """The exit status after ``error`` stopped the run."""
+    if isinstance(error, (AuthenticationError, _CredentialsError)):
+        return NO_CREDENTIALS
+    if isinstance(error, (UsageError, ConfigurationError)):
+        return WRONG_COMMAND
+    if isinstance(error, NetworkError):
+        # A request that the HTTP library refuses to send is refused every time.
+        return TRY_LATER if getattr(error.__cause__, "retryable", True) else FAILED
+    return TRY_LATER if isinstance(error, (RateLimitError, ServerError)) else FAILED
 
 
 class _Help(Exception):
@@ -722,6 +755,9 @@ def _general_help(platforms: Mapping[str, type[Client]]) -> list[str]:
         "",
         "options (anywhere on the line):",
         *_global_options(),
+        "",
+        "exit status: 0 success, 1 failed, 2 wrong command line, 3 stopped but the same",
+        "command can continue later, 4 credentials missing or refused, 130 interrupted.",
         "",
         "Run 'socialreaper PLATFORM --help' for a platform's steps and credentials,",
         "and add --help after any step for its options and what can follow it.",
@@ -1382,8 +1418,11 @@ class _Pending:
         self._hold = hold
         self._items: deque[tuple[Any, State | None]] = deque()
         self._broken = False
+        #: How many items the query has delivered.
+        self.count = 0
 
     def add(self, item: Any, after: State | None) -> None:
+        self.count += 1
         self._items.append((item, after))
         if not self._hold:
             self.flush()
@@ -1468,8 +1507,17 @@ def _run(
     """
     if settings.with_parent:
         query = query.with_parent(settings.with_parent)
+    skipped = 0
+
+    def skip(error: ApiError) -> bool:
+        nonlocal skipped
+        # What skip_errors() skips by itself.
+        chosen = isinstance(error, (NotFoundError, ForbiddenError))
+        skipped += chosen
+        return chosen
+
     if settings.skip_errors:
-        query = query.skip_errors()
+        query = query.skip_errors(skip)
     columns: list[str] | None = None
     if settings.select:
         chosen: dict[str, str | tuple[str, ...]] = dict(_selection(settings.select))
@@ -1535,6 +1583,7 @@ def _run(
     message = ""
     stopped: BaseException | None = None
     finished = False
+    all_skipped = False
     kept = False
     try:
         for item in iterator:
@@ -1544,17 +1593,19 @@ def _run(
             )
             if display is not None:
                 display.advance()
-        finished = True
+        all_skipped = skipped > 0 and not before and not pending.count
+        finished = not all_skipped
+        status = FAILED if all_skipped else 0
     except ApiError as exc:
         message = f"error: {exc}\n"
-        status = 1
+        status = _status(exc)
     except KeyboardInterrupt:
         message = "interrupted\n"
-        status = 130
+        status = INTERRUPTED
     except BaseException as exc:
         # Raised again below, once the output is closed and progress saved.
         stopped = exc
-        status = 1
+        status = FAILED
     finally:
         if display is not None:
             display.stop(finished=status == 0)
@@ -1578,29 +1629,36 @@ def _run(
         if not _reaches(written, total):
             # Only a step's own limit stopped it, and another limit makes another command.
             written = dict(DONE)
+    if all_skipped:
+        # The next run tries what this one skipped again, as after any failure.
+        written = resumed
     if checkpoint_path:
         _save_checkpoint(checkpoint_path, words, source, written, before + writer.count)
     untouched = ""
     if kept and settings.output and not before:
         state = "is as it was" if Path(settings.output).exists() else "was not created"
-        untouched = f"no items to write, so {settings.output} {state}\n"
+        untouched = f"no items to write, so {settings.output} {state}"
     if stopped is not None:
         if checkpoint_path and not isinstance(stopped, BrokenPipeError):
             stderr.write(f"progress saved to {checkpoint_path}\n")
-        stderr.write(untouched)
+        stderr.write(f"{untouched}\n" if untouched else "")
         raise stopped
     stderr.write(message)
-    if checkpoint_path and status:
+    if checkpoint_path and all_skipped:
+        stderr.write(f"{checkpoint_path} is no further; run the same command to try again\n")
+    elif checkpoint_path and status:
         stderr.write(f"progress saved to {checkpoint_path}; run the same command to continue\n")
-    if untouched:
-        stderr.write(untouched)
-    elif settings.output and before:
-        stderr.write(
-            f"wrote {_plural(writer.count, 'more item', 'more items')} to {settings.output}, "
-            f"{before + writer.count:,} in all\n"
-        )
-    elif settings.output:
-        stderr.write(f"wrote {_plural(writer.count, 'item', 'items')} to {settings.output}\n")
+    last = untouched
+    if not last:
+        more = "more " if before else ""
+        last = f"wrote {_plural(writer.count, f'{more}item', f'{more}items')}"
+        if settings.output:
+            last += f" to {settings.output}"
+            last += f", {before + writer.count:,} in all" if before else ""
+    if skipped:
+        last += f"; skipped {_plural(skipped, 'error', 'errors')}"
+    if settings.output or skipped:
+        stderr.write(f"{last}\n")
     return status
 
 
@@ -1764,11 +1822,6 @@ class _ConsoleLines:
 
     def flush(self) -> None:
         pass
-
-
-#: The exit status after the reader of the output went away, as a program
-#: stopped by SIGPIPE has.
-PIPE_CLOSED = 141
 
 
 def _reader_gone(stream: IO[str]) -> int:
@@ -1979,13 +2032,13 @@ def _main(
         return 0
     except (UsageError, ConfigurationError) as exc:
         err.write(f"socialreaper: {exc}\n")
-        return 2
+        return _status(exc)
     except ApiError as exc:
         err.write(f"error: {exc}\n")
-        return 1
+        return _status(exc)
     except KeyboardInterrupt:
         err.write("interrupted\n")
-        return 130
+        return INTERRUPTED
     finally:
         restore_signal()
         if handler is not None:

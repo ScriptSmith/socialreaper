@@ -12,6 +12,7 @@ import pytest
 
 import socialreaper
 from socialreaper import Client, Query, cli, credentials
+from socialreaper.exceptions import _CredentialsError
 from socialreaper.platforms import all_platforms
 
 ROOT = Path(__file__).parent.parent
@@ -242,6 +243,16 @@ def test_cassettes_hold_no_credentials(name):
         match = pattern.search(text)
         assert match is None, f"{path.name}: {match.group(0)[:40] if match else ''}"
         assert len(text) < 120_000, f"{path.name} is {len(text)} bytes; record fewer items"
+
+
+def test_missing_credentials_are_told_apart_from_wrong_arguments():
+    refused = set()
+    for name, cls in PLATFORMS.items():
+        try:
+            cls.from_env(environ={})
+        except _CredentialsError:
+            refused.add(name)
+    assert refused == set(PLATFORMS) - {"bluesky", "github", "hackernews", "stackexchange"}
 
 
 def test_the_command_line_lists_every_platform(capsys):

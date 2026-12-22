@@ -143,6 +143,7 @@ Everything socialreaper raises derives from
 The last four of the "no" rows share the base class
 {class}`~socialreaper.FatalApiError`. Problems found before any request, such
 as a missing credential, raise {class}`~socialreaper.ConfigurationError`.
+The command line has an exit status for each kind, listed in [](cli.md).
 
 An `ApiError` carries what you need to act on it:
 

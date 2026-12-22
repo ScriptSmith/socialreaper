@@ -35,6 +35,7 @@ from ..exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Lookup, Node, Page, Paged, Query
@@ -358,7 +359,7 @@ class X(Client):
 
     def __init__(self, bearer_token: str, **options: Unpack[ClientOptions]) -> None:
         if not bearer_token:
-            raise ConfigurationError("X needs a bearer_token")
+            raise _CredentialsError("X needs a bearer_token")
         super().__init__(BearerAuth(bearer_token), **options)
         # Full-archive search also allows one request a second, which no
         # header reports. Each request reserves its slot, so searches running

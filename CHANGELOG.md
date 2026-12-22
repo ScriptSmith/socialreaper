@@ -82,6 +82,15 @@ is final. The old names are gone without aliases.
 
 - Steps and options have the new names of the section above, as in
   `socialreaper threads post ID` and `bluesky search-profiles`.
+- The exit status is 3 when a run stopped at something temporary, such as a
+  quota, a long rate limit or a network failure, so that a script knows to run
+  the same command later. It is 4 when credentials are missing or refused. Both
+  used to be 1, or 2 for most missing credentials. The
+  [guide](https://socialreaper.readthedocs.io/en/latest/guide/cli.html#exit-status)
+  lists them all.
+- With `--skip-errors`, the last line says how many errors were skipped. A run
+  that skipped some and wrote nothing exits with 1, where it used to exit with
+  0, and its checkpoint does not count as finished.
 - A step that takes several ids or names takes them as words, as in
   `socialreaper hackernews items 1 2 comments`.
 - A run that fails or is stopped before its first item leaves the output file

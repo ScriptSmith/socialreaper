@@ -38,10 +38,10 @@ from ..auth import BearerAuth
 from ..client import Client, ClientOptions
 from ..exceptions import (
     ApiError,
-    ConfigurationError,
     ForbiddenError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
@@ -194,7 +194,7 @@ class Pinterest(Client):
     ) -> None:
         auth = BearerAuth(access_token or "")
         if not auth.value:
-            raise ConfigurationError("Pinterest needs an access_token")
+            raise _CredentialsError("Pinterest needs an access_token")
         if sandbox:
             options["base_url"] = SANDBOX_URL
         super().__init__(auth, **options)

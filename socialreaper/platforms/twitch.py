@@ -23,7 +23,14 @@ from typing import Any, ClassVar, Unpack
 
 from ..auth import Auth, ClientCredentialsAuth, clean_credential
 from ..client import Client, ClientOptions
-from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundError, RateLimitError
+from ..exceptions import (
+    ApiError,
+    ConfigurationError,
+    ForbiddenError,
+    NotFoundError,
+    RateLimitError,
+    _CredentialsError,
+)
 from ..http import Request, Response
 from ..query import Concat, Fixed, Item, Limited, Lookup, Nested, Node, Page, Paged, Query
 from ..ratelimit import RateLimit
@@ -386,7 +393,7 @@ class Twitch(Client):
                 self.TOKEN_URL, client_id, client_secret, headers={"Client-Id": client_id}
             )
         else:
-            raise ConfigurationError("Twitch needs a client_secret or an access_token")
+            raise _CredentialsError("Twitch needs a client_secret or an access_token")
         super().__init__(auth, **options)
 
     # -- hooks ---------------------------------------------------------------

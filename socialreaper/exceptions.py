@@ -49,6 +49,13 @@ class ConfigurationError(SocialReaperError, ValueError):
     """Credentials or arguments are missing or invalid, found before any request."""
 
 
+class _CredentialsError(ConfigurationError):
+    """Credentials are missing, or cannot be sent as they are.
+
+    The command line gives this an exit status of its own.
+    """
+
+
 class ApiError(SocialReaperError):
     """An API request could not be fulfilled.
 

@@ -22,9 +22,9 @@ from urllib.parse import urlsplit
 from .exceptions import (
     ApiError,
     AuthenticationError,
-    ConfigurationError,
     RateLimitError,
     ServerError,
+    _CredentialsError,
 )
 from .http import Effect, Request, Response, Send
 from .transport import hide_param
@@ -57,11 +57,11 @@ def clean_credential(value: str, what: str, *, header: bool = False) -> str:
         return value
     value = value.strip()
     if any(unicodedata.category(character) == "Cc" for character in value):
-        raise ConfigurationError(
+        raise _CredentialsError(
             f"the {what} has a line break or another control character inside it"
         )
     if header and not value.isascii():
-        raise ConfigurationError(
+        raise _CredentialsError(
             f"the {what} has a character outside ASCII inside it, which a header cannot carry"
         )
     return value

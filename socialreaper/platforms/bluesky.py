@@ -38,6 +38,7 @@ from ..exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Effect, Request, Response, Send
 from ..openapi import OpenAPI, Operation
@@ -267,7 +268,7 @@ def _saved(session: Mapping[str, Any] | str | None) -> Mapping[str, Any]:
         except ValueError:
             given = None
     if not isinstance(given, Mapping) or not (given.get("accessJwt") or given.get("refreshJwt")):
-        raise ConfigurationError(
+        raise _CredentialsError(
             "session must be the session of an earlier client, as a dictionary or as JSON "
             "text, with an accessJwt or a refreshJwt"
         )
@@ -618,7 +619,7 @@ class Bluesky(Client):
         **options: Unpack[ClientOptions],
     ) -> None:
         if bool(identifier) != bool(app_password):
-            raise ConfigurationError(
+            raise _CredentialsError(
                 "Bluesky needs an identifier and an app_password together, or neither"
             )
         self._service = service.rstrip("/")
@@ -781,7 +782,7 @@ class Bluesky(Client):
 
     def _session_needed(self, what: str) -> None:
         if self._session is None:
-            raise ConfigurationError(f"{what} needs an identifier and an app_password")
+            raise _CredentialsError(f"{what} needs an identifier and an app_password")
 
     def _items(self, key: str) -> Callable[[Response], Page[Item]]:
         """A page parser for a list whose items are under ``key``."""

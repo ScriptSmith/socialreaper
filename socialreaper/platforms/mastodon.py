@@ -40,6 +40,7 @@ from ..exceptions import (
     ConfigurationError,
     NotFoundError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..query import Fixed, Item, Limited, Node, Page, Paged, Query
@@ -603,7 +604,7 @@ class Mastodon(Client):
             parts = urlsplit(text)
             if parts.netloc.lower() != self._host:
                 if not self._signed_in:
-                    raise ConfigurationError(
+                    raise _CredentialsError(
                         f"{text} is on another server. Looking it up from {self._host} needs "
                         f"an access_token; a client for {parts.netloc} can read it without one."
                     )
