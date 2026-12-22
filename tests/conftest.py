@@ -15,6 +15,9 @@ test's anonymiser to cassettes recorded before it had one.
 from __future__ import annotations
 
 import asyncio
+import errno
+import io
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -65,6 +68,35 @@ def _private_cache(
 ) -> None:
     """Keep downloaded OpenAPI descriptions out of the real cache directory."""
     monkeypatch.setenv("SOCIALREAPER_CACHE_DIR", str(tmp_path_factory.mktemp("cache")))
+
+
+@pytest.fixture
+def temporary(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty temporary directory, for this process and those it starts."""
+    directory = tmp_path_factory.mktemp("temporary")
+    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+    monkeypatch.setenv("TMPDIR", str(directory))
+    return directory
+
+
+@pytest.fixture
+def small_temporary(temporary: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The same, with room for 80 bytes in each file."""
+
+    class Small(io.FileIO):
+        def write(self, data: Any) -> int:
+            room = 80 - self.tell()
+            if room <= 0:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return super().write(bytes(data)[:room])
+
+    real = tempfile.TemporaryFile
+
+    def temporary_file(dir: Path | None = None, **options: Any) -> Any:
+        return Small(temporary / "unnamed", "w+") if dir is None else real(dir=dir, **options)
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", temporary_file)
+    return temporary
 
 
 @pytest.fixture(params=["sync", "async"])

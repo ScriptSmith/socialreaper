@@ -76,7 +76,8 @@ check such cells first.
 
 **JSON** is written to a temporary file that takes the place of the old one
 once it is complete, so the file is never left half written. The same goes for
-a CSV file, unless the new rows can be added at its end.
+a CSV file, unless the new rows can be added at its end. If adding them fails,
+they are taken off again.
 
 A file that is replaced keeps its permissions, and a new one gets those that
 your umask gives. If the path is a symbolic link, the file that it points to is
@@ -106,6 +107,37 @@ With `append=True`, what the file already holds is kept in every case.
 A path that cannot be written, such as a directory or a file that is read-only,
 is an error before any request is sent. The writer classes below check it when
 they are made.
+
+(when-writing-fails)=
+### When the file cannot be written at the end
+
+A CSV or JSON file is written when everything has been collected, and that can
+fail too, for example because the disk is full. A file already at the path then
+stays as it was, and what was collected goes to a JSON Lines file in the
+temporary directory. The error names it:
+
+```text
+OSError: [Errno 28] No space left on device (the rows collected are in
+/tmp/socialreaper-k3x9qa2b.jsonl): 'items.csv'
+```
+
+- Only you can read that file, and nothing deletes it but you or your system.
+- The rows of a CSV are in it as the CSV would have had them: flattened, or cut
+  down to `fields`, and with each list as text. The items of `write_json` are
+  as the API returned them, without those that earlier runs put in the array.
+- A [resumable query](resuming.md) does not count these items as collected. The
+  next run collects them again and its output is complete, so you need the file
+  only if you do not want to run the query again.
+- If the temporary directory has no room either, which is likely when it is on
+  the same disk, the items are lost and the error says so. The environment
+  variable `TMPDIR` names another directory.
+
+`write_jsonl` writes each item as it comes, so its file has every item up to
+the one that failed, which can be there in part.
+
+The rows of a CSV wait in the temporary directory while the query runs. If it
+fills up before the end, the error names that directory, and the rows so far
+are written to the CSV as after any other failure.
 
 ## One item at a time
 

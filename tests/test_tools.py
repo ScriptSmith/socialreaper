@@ -3,18 +3,32 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import csv
+import errno
 import http.server
+import io
 import json
 import logging
 import os
+import stat
 import sys
 import threading
+from collections.abc import Callable
+from datetime import date
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
-from socialreaper import ApiError, ConfigurationError, NetworkError, NotFoundError, Retry
+from socialreaper import (
+    ApiError,
+    ConfigurationError,
+    NetworkError,
+    NotFoundError,
+    Retry,
+    tools,
+)
 from socialreaper.testing import json_response
 from socialreaper.tools import (
     CsvWriter,
@@ -667,6 +681,14 @@ def test_a_csv_writer_saves_the_progress_it_holds_when_the_loop_fails(tmp_path):
 
 # -- runs that fail ------------------------------------------------------------
 
+
+def _raises(error: BaseException) -> Callable[..., NoReturn]:
+    def fail(*args: object, **options: object) -> NoReturn:
+        raise error
+
+    return fail
+
+
 WRITERS = [(write_jsonl, "items.jsonl"), (write_csv, "items.csv"), (write_json, "items.json")]
 
 
@@ -932,7 +954,7 @@ def test_a_resumable_query_gets_past_text_the_file_cannot_hold(tmp_path, write, 
     assert json.loads(progress.read_text())["checkpoint"] == {"done": True}
 
 
-def test_write_json_keeps_the_earlier_file_when_writing_fails(tmp_path):
+def test_write_json_keeps_the_earlier_file_when_writing_fails(tmp_path, temporary):
     path = tmp_path / "items.json"
     write_json([{"a": 1}], path)
     with pytest.raises(TypeError):
@@ -941,7 +963,7 @@ def test_write_json_keeps_the_earlier_file_when_writing_fails(tmp_path):
     assert [file.name for file in tmp_path.iterdir()] == ["items.json"]
 
 
-def test_progress_is_not_saved_when_the_csv_cannot_be_written(tmp_path, monkeypatch):
+def test_progress_is_not_saved_when_the_csv_cannot_be_written(tmp_path, monkeypatch, temporary):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
 
@@ -956,7 +978,7 @@ def test_progress_is_not_saved_when_the_csv_cannot_be_written(tmp_path, monkeypa
     assert write_csv(client.posts().resumable(progress), tmp_path / "posts.csv") == 5
 
 
-def test_progress_is_not_saved_when_the_json_cannot_be_written(tmp_path, monkeypatch):
+def test_progress_is_not_saved_when_the_json_cannot_be_written(tmp_path, monkeypatch, temporary):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
     real_replace = Path.replace
@@ -972,6 +994,164 @@ def test_progress_is_not_saved_when_the_json_cannot_be_written(tmp_path, monkeyp
             write_json(client.posts().resumable(progress), tmp_path / "posts.json")
     assert list(tmp_path.iterdir()) == []
     assert write_json(client.posts().resumable(progress), tmp_path / "posts.json") == 5
+
+
+def _no_room(*args: object, **options: object) -> NoReturn:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+HELD = [
+    (write_csv, "posts.csv", "rows", '["a", "b"]'),
+    (write_json, "posts.json", "items", ["a", "b"]),
+]
+
+
+@pytest.mark.parametrize(("write", "name", "what", "tags"), HELD)
+def test_what_cannot_be_written_is_kept_in_a_file_that_the_error_names(
+    tmp_path, monkeypatch, temporary, write, name, what, tags
+):
+    client, server, _ = toy(ToyServer(posts=2))
+    server.posts[0] |= {"title": CUT, "tags": ["a", "b"]}
+    path, progress = tmp_path / name, tmp_path / "progress.json"
+    query = client.posts().resumable(progress)
+    path.write_text("old")
+    with monkeypatch.context() as patch:
+        patch.setattr(tools, "replacing", _no_room)
+        with pytest.raises(OSError, match="No space left on device") as caught:
+            write(query, path)
+    [kept] = temporary.iterdir()
+    assert (caught.value.errno, caught.value.filename) == (errno.ENOSPC, str(path))
+    assert f"(the {what} collected are in {kept})" in str(caught.value)
+    assert kept.suffix == ".jsonl"
+    assert [json.loads(line) for line in kept.read_text().splitlines()] == [
+        {"id": "p0", "title": CUT, "tags": tags},
+        {"id": "p1", "title": "Post 1"},
+    ]
+    if os.name == "posix":
+        assert stat.S_IMODE(kept.stat().st_mode) == 0o600
+    assert path.read_text() == "old"
+    # The next run collects them again.
+    assert not progress.exists()
+    assert write(query, path) == 2
+    assert saved_ids(path) == ["p0", "p1"]
+    assert list(temporary.iterdir()) == [kept]
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+@pytest.mark.parametrize("write", [write_csv, write_json])
+def test_what_a_full_device_does_not_take_is_kept(temporary, write):
+    with pytest.raises(OSError, match="No space left on device") as caught:
+        write([{"id": 1}], "/dev/full")
+    [kept] = temporary.iterdir()
+    assert str(kept) in str(caught.value)
+    assert kept.read_text() == '{"id": 1}\n'
+
+
+@pytest.mark.parametrize("write", [write_csv, write_json])
+def test_a_run_without_items_has_nothing_to_keep(tmp_path, monkeypatch, temporary, write):
+    monkeypatch.setattr(tools, "replacing", _no_room)
+    with pytest.raises(OSError, match=r"No space left on device$"):
+        write([], tmp_path / "items")
+    assert list(temporary.iterdir()) == []
+
+
+@pytest.mark.parametrize(("write", "name", "what", "tags"), HELD)
+def test_the_first_error_is_raised_when_the_items_cannot_be_kept_either(
+    tmp_path, monkeypatch, temporary, write, name, what, tags
+):
+    class Full(io.BytesIO):
+        write = writelines = _no_room
+
+    def open_full(descriptor: int, mode: str) -> Full:
+        os.close(descriptor)
+        return Full()
+
+    monkeypatch.setattr(tools, "replacing", _raises(OSError(errno.EIO, "Input/output error")))
+    monkeypatch.setattr(os, "fdopen", open_full)
+    with pytest.raises(OSError, match="Input/output error") as caught:
+        write([{"id": 1}], tmp_path / name)
+    assert caught.value.errno == errno.EIO
+    assert (
+        f"(the {what} collected are lost, as {temporary} cannot hold them either: "
+        "No space left on device)"
+    ) in str(caught.value)
+    assert list(temporary.iterdir()) == []
+
+
+@pytest.mark.parametrize("write", [write_csv, write_json])
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, BrokenPipeError])
+def test_a_write_that_is_stopped_has_not_failed(tmp_path, monkeypatch, temporary, write, stop):
+    monkeypatch.setattr(tools, "replacing", _raises(stop()))
+    with pytest.raises(stop):
+        write([{"id": 1}], tmp_path / "items")
+    assert list(temporary.iterdir()) == []
+
+
+def test_rows_for_a_file_in_another_encoding_are_kept(tmp_path, temporary):
+    path = tmp_path / "items.csv"
+    path.write_bytes("id,é\n1,2\n".encode("cp1252"))
+    with pytest.raises(UnicodeDecodeError) as caught:
+        write_csv([{"id": 2}], path, append=True)
+    [kept] = temporary.iterdir()
+    assert caught.value.__notes__ == [
+        f"{path} was not written, and the rows collected are in {kept}"
+    ]
+    assert kept.read_text() == '{"id": 2}\n'
+
+
+def test_items_that_json_cannot_hold_are_kept_as_text(tmp_path, temporary):
+    day = date(2026, 12, 22)
+    with pytest.raises(TypeError, match="not JSON serializable") as caught:
+        write_json([{"id": 1}, {"day": day}], tmp_path / "items.json")
+    [kept] = temporary.iterdir()
+    assert str(kept) in caught.value.__notes__[-1]
+    assert kept.read_text() == '{"id": 1}\n{"day": "2026-12-22"}\n'
+
+
+@pytest.mark.parametrize("failure", [OSError(errno.ENOSPC, "No space"), KeyboardInterrupt()])
+def test_rows_that_are_added_in_part_are_taken_back(tmp_path, monkeypatch, temporary, failure):
+    client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
+    path = tmp_path / "items.csv"
+    query = client.posts().comments().resumable(tmp_path / "progress.json")
+    server.broken.add("p1")
+    with pytest.raises(NotFoundError):
+        write_csv(query, path)
+    server.broken.clear()
+    before = path.read_bytes()
+
+    class Stops(csv.DictWriter):
+        def writerows(self, rows):
+            self.writerow(next(rows))
+            raise failure
+
+    with monkeypatch.context() as patch:
+        patch.setattr(csv, "DictWriter", Stops)
+        with pytest.raises(type(failure)):
+            write_csv(query, path)
+    assert path.read_bytes() == before
+    kept = [saved_ids(file) for file in temporary.iterdir()]
+    assert kept == ([EVERYTHING[2:]] if isinstance(failure, OSError) else [])
+    assert write_csv(query, path) == 4
+    assert saved_ids(path) == EVERYTHING
+
+
+def test_a_full_temporary_directory_is_named_and_the_rows_before_are_written(
+    tmp_path, small_temporary
+):
+    client, _, _ = toy()
+    path, progress = tmp_path / "posts.csv", tmp_path / "progress.json"
+    query = client.posts().resumable(progress)
+    with pytest.raises(OSError, match="No space left on device") as caught:
+        write_csv(query, path)
+    assert caught.value.filename == str(small_temporary)
+    assert f"the rows for {path} wait there" in str(caught.value)
+    # Room for two rows and a part of the third.
+    assert saved_ids(path) == ["p0", "p1"]
+    assert json.loads(progress.read_text())["items"] == 2
+    for ids in (["p0", "p1", "p2", "p3"], ["p0", "p1", "p2", "p3", "p4"]):
+        with contextlib.suppress(OSError):
+            write_csv(query, path)
+        assert saved_ids(path) == ids
 
 
 def test_a_write_that_fails_part_way_saves_the_items_before_it(tmp_path, monkeypatch):

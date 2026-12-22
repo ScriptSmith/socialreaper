@@ -214,6 +214,12 @@ class CsvWriter:
     items. One that leaves it before the first item leaves a file already at
     ``path`` as it was. A path that cannot be written is an error at once.
 
+    If the CSV cannot be written at the end, for example because the disk is
+    full, a file already at ``path`` stays as it was. The rows go to a JSON
+    Lines file in the temporary directory, which only its owner can read, and
+    the error names it. They are there as the CSV would have had them:
+    flattened or cut down to ``fields``, and a list as text.
+
     Text that ``encoding`` cannot hold, such as half of an emoji that an API
     cut off, is written as a backslash escape like ``\\ud83d``.
 
@@ -285,9 +291,8 @@ class CsvWriter:
             self._check_headerless()
         self._special = self._open_special()
         self._held = _hold(progress)
-        self._spool: IO[str] | None = tempfile.TemporaryFile(  # noqa: SIM115
-            "w+", encoding="utf-8", newline="\n"
-        )
+        # Without a buffer, a row is in the file or its write has failed.
+        self._spool: IO[bytes] | None = tempfile.TemporaryFile(buffering=0)  # noqa: SIM115
 
     def write(self, item: Mapping[str, Any]) -> None:
         """Add one row."""
@@ -305,19 +310,41 @@ class CsvWriter:
         else:
             row = dict(item)
         row = {key: _cell(value) for key, value in row.items()}
+        self._hold_row(self._spool, _json_line(row))
         self._seen.update(dict.fromkeys(row))
-        _write_json_line(self._spool, row, default=str)
         self.count += 1
 
+    def _hold_row(self, spool: IO[bytes], line: bytes) -> None:
+        """Add a row to the temporary file, or leave that with the rows before it.
+
+        :raises OSError: If there is no room for it, about the temporary directory.
+        """
+        before = spool.tell()
+        try:
+            rest = memoryview(line)
+            while rest:
+                rest = rest[spool.write(rest) :]
+        except OSError as exc:
+            spool.seek(before)
+            spool.truncate()
+            raise OSError(
+                exc.errno,
+                f"{exc.strerror} (the rows for {self.path} wait there until it is written; "
+                "TMPDIR can name another directory)",
+                tempfile.gettempdir(),
+            ) from exc
+
     def close(self) -> None:
-        """Write the CSV file, then save the progress of the ``progress`` iterator."""
+        """Write the CSV file, then save the progress of the ``progress`` iterator.
+
+        :raises OSError: If the file cannot be written. The error says where
+            the rows are instead, and the progress is not saved.
+        """
         spool, self._spool = self._spool, None
         if spool is None:
             return
-        try:
+        with contextlib.closing(spool), _rescuing(self.path, "rows", _held_lines(spool)):
             self._finish(spool)
-        finally:
-            spool.close()
         if self.count:
             for field in dict.fromkeys(self._fixed or ()):
                 if field not in self._found:
@@ -378,20 +405,25 @@ class CsvWriter:
         with self.path.open("r", encoding=self._encoding, newline="") as file, _long_cells():
             return next(csv.reader(file), None)
 
-    def _finish(self, spool: IO[str]) -> None:
+    def _finish(self, spool: IO[bytes]) -> None:
         new_fields = self._fixed if self._fixed is not None else list(self._seen)
         old_fields = self._existing_fields()
-        spool.seek(0)
-        rows = (json.loads(line) for line in spool)
+        rows = map(json.loads, _held_lines(spool))
 
         if old_fields is not None and set(new_fields) <= set(old_fields):
             encoding, starts_a_line = end_of(self.path, self._encoding)
-            with self.path.open(
-                "a", encoding=encoding, errors="backslashreplace", newline=""
-            ) as file:
-                if self.count and not starts_a_line:
-                    file.write("\n")
-                self._writer(file, old_fields).writerows(rows)
+            size = self.path.stat().st_size
+            try:
+                with self.path.open(
+                    "a", encoding=encoding, errors="backslashreplace", newline=""
+                ) as file:
+                    if self.count and not starts_a_line:
+                        file.write("\n")
+                    self._writer(file, old_fields).writerows(rows)
+            except BaseException:
+                # The next run adds all of the rows again.
+                os.truncate(self.path, size)
+                raise
             return
 
         fields = list(dict.fromkeys([*(old_fields or []), *new_fields]))
@@ -500,6 +532,11 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
     :meth:`~socialreaper.Query.resumable` query that is continuing an earlier
     run adds to the array already in the file, and its progress is saved once
     the file is written.
+
+    If the file cannot be written, for example because the disk is full, the
+    items of this run go to a JSON Lines file in the temporary directory,
+    which only its owner can read. The error names it, and the progress is not
+    saved.
     """
     target = Path(path)
     check_writable(target)
@@ -515,9 +552,10 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
         failed = False
     finally:
         if data or not failed:
-            text = _json_array(earlier + data, indent) + "\n"
-            with replacing(target, encoding="utf-8") as file:
-                file.write(text)
+            with _rescuing(target, "items", map(_json_line, data)):
+                text = _json_array(earlier + data, indent) + "\n"
+                with replacing(target, encoding="utf-8") as file:
+                    file.write(text)
         if held is not None:
             held._save()
     return len(data)
@@ -540,13 +578,69 @@ def _long_cells() -> Generator[None, None, None]:
         csv.field_size_limit(limit)
 
 
-def _write_json_line(file: IO[str], item: Any, **options: Any) -> None:
+def _json_line(item: Any) -> bytes:
+    """``item`` as a line of a temporary file."""
     try:
-        file.write(json.dumps(item, ensure_ascii=False, **options) + "\n")
+        return (json.dumps(item, ensure_ascii=False, default=str) + "\n").encode()
     except UnicodeEncodeError:
-        # The encoding cannot hold some of the text, such as half of a
-        # surrogate pair. JSON escapes keep it exactly as the API sent it.
-        file.write(json.dumps(item, **options) + "\n")
+        # UTF-8 cannot hold some of the text, such as half of a surrogate
+        # pair. JSON escapes keep it exactly as the API sent it.
+        return (json.dumps(item, default=str) + "\n").encode()
+
+
+def _held_lines(file: IO[bytes]) -> Iterator[bytes]:
+    """The lines of a temporary file from its start, leaving it open."""
+    with open(file.fileno(), "rb", closefd=False) as lines:
+        lines.seek(0)
+        yield from lines
+
+
+@contextlib.contextmanager
+def _rescuing(path: Path, what: str, lines: Iterable[bytes]) -> Generator[None, None, None]:
+    """Keep what was collected if the block fails to write it to ``path``, and say where.
+
+    A block that is interrupted has not failed, nor has one that writes to a
+    pipe whose reader has read enough.
+
+    :param what: What was collected, such as rows, for the error.
+    :param lines: The same as lines of JSON, which are read only if they are needed.
+    :raises OSError: As the block does, with where the lines are. An error of
+        another type gets a note about it.
+    """
+    try:
+        yield
+    except BrokenPipeError:
+        raise
+    except Exception as exc:
+        words = _rescue(what, lines)
+        if words and isinstance(exc, OSError) and exc.strerror:
+            raise OSError(exc.errno, f"{exc.strerror} ({words})", str(path)) from exc
+        if words:
+            exc.add_note(f"{path} was not written, and {words}")
+        raise
+
+
+def _rescue(what: str, lines: Iterable[bytes]) -> str:
+    """Write ``lines`` to a file in the temporary directory, and say what became of them."""
+    lines = iter(lines)
+    directory = "the temporary directory"
+    try:
+        first = next(lines, None)
+        if first is None:
+            return ""
+        directory = tempfile.gettempdir()
+        descriptor, name = tempfile.mkstemp(prefix="socialreaper-", suffix=".jsonl")
+        try:
+            with os.fdopen(descriptor, "wb") as file:
+                file.write(first)
+                file.writelines(lines)
+        except BaseException:
+            os.unlink(name)
+            raise
+    except Exception as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else exc
+        return f"the {what} collected are lost, as {directory} cannot hold them either: {reason}"
+    return f"the {what} collected are in {name}"
 
 
 def _json_text(item: Any, indent: int | None, encoding: str = "utf-8") -> str:

@@ -303,6 +303,18 @@ is final. The old names are gone without aliases.
   arrived, and then the error is raised. Those from the last few entries used to
   wait for the rest of their group, and never came if the list failed in every
   run.
+- When a CSV file cannot be written at the end, for example because the disk is
+  full, its rows go to a JSON Lines file in the temporary directory, and the
+  error names it. They used to be lost. The same goes for the items of
+  `write_json`. A resumable query and `--checkpoint` collect them again.
+- New rows that can only be added to a CSV file in part are taken off it again.
+  The next run of a resumable query used to add them a second time.
+- When the temporary directory runs full, where the rows of a CSV wait, the error
+  names it and the rows so far are written. It used to name the output file, and
+  the rows were lost.
+- `-f json` writes each item to its file as it comes, so a run that is killed or
+  finds the disk full leaves all the items before that. The last few used to be
+  missing.
 - Appending to a headerless CSV file no longer drops its first row.
 - A GraphQL connection starts after the `cursor` given in the variables.
 - Bluesky pages with an empty list next to their items no longer come back

@@ -28,6 +28,7 @@ import shlex
 import shutil
 import signal
 import sys
+import tempfile
 import textwrap
 import threading
 import time
@@ -1522,7 +1523,7 @@ class _Stream:
             self._stream.write(("," if self.count else "[") + "\n  " + text)
         else:
             self._stream.write(text + "\n")
-            self._stream.flush()
+        self._stream.flush()
 
     def close(self) -> None:
         if self._array:
@@ -1639,6 +1640,9 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
         raise
     except OSError as exc:
         name = "standard output" if path is None else str(path) or "''"
+        # The rows of a CSV wait in the temporary directory, which can be full as well.
+        if exc.filename is not None and exc.filename == tempfile.tempdir:
+            name = exc.filename
         raise UsageError(f"cannot {doing} {name}: {exc.strerror or exc}") from exc
 
 

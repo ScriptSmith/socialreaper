@@ -35,6 +35,7 @@ from socialreaper import (
     Retry,
     SchemaError,
     cli,
+    tools,
 )
 from socialreaper.cli import main
 from socialreaper.query import Limited, Paged
@@ -3417,9 +3418,16 @@ full = pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/fu
 
 @full
 @every_format
-def test_output_that_runs_out_of_room_is_one_line(tmp_path, fmt):
+def test_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, fmt):
     argv = ["toy", "posts", "comments", "-f", fmt, "-o", "/dev/full"]
-    assert run(*argv) == (2, "", "socialreaper: cannot write /dev/full: No space left on device\n")
+    status, out, err = run(*argv)
+    # The rows of a CSV are the only items that are not written as they come.
+    kept = [f" (the rows collected are in {path})" for path in temporary.iterdir()]
+    assert len(kept) == (fmt == "csv")
+    expected = f"socialreaper: cannot write /dev/full: No space left on device{''.join(kept)}\n"
+    assert (status, out, err) == (2, "", expected)
+    if kept:
+        assert file_ids(next(temporary.iterdir())) == ALL_COMMENTS
     if fmt != "json":
         assert run(*argv, "--checkpoint", "state.json")[0] == 2
         # Nothing was written, so no progress is saved.
@@ -3438,7 +3446,7 @@ raise SystemExit(main(sys.argv[1:], platforms={"toy": CliToy}))
 
 @full
 @pytest.mark.parametrize("argv", [("posts", "-f", "csv"), ("posts",), ("--help",)])
-def test_standard_output_that_runs_out_of_room_is_one_line(tmp_path, argv):
+def test_standard_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, argv):
     with open("/dev/full", "w") as out:
         result = subprocess.run(  # noqa: S603 - runs this interpreter
             [sys.executable, "-c", FULL_SCRIPT, "toy", *argv],
@@ -3450,10 +3458,54 @@ def test_standard_output_that_runs_out_of_room_is_one_line(tmp_path, argv):
             timeout=60,
             check=False,
         )
+    kept = [f" (the rows collected are in {path})" for path in temporary.iterdir()]
+    assert len(kept) == ("csv" in argv)
     assert (result.returncode, result.stderr) == (
         2,
-        "socialreaper: cannot write standard output: No space left on device\n",
+        f"socialreaper: cannot write standard output: No space left on device{''.join(kept)}\n",
     )
+
+
+def test_a_csv_that_cannot_be_written_is_collected_again(tmp_path, monkeypatch, temporary):
+    argv = ["toy", "posts", "comments", "-o", "c.csv", "--checkpoint", "state.json"]
+
+    def no_room(*args: object, **options: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tools, "replacing", no_room)
+        status, _, err = run(*argv)
+    [kept] = temporary.iterdir()
+    assert (status, err) == (
+        2,
+        "socialreaper: cannot write c.csv: No space left on device "
+        f"(the rows collected are in {kept})\n",
+    )
+    assert not (tmp_path / "state.json").exists()
+    assert run(*argv)[0] == 0
+    assert saved_ids(tmp_path / "c.csv") == ALL_COMMENTS
+
+
+def test_a_full_temporary_directory_is_named_and_the_run_can_go_on(tmp_path, small_temporary):
+    argv = ["toy", "posts", "-o", "p.csv", "--checkpoint", "state.json"]
+    status, _, err = run(*argv)
+    assert (status, err) == (
+        2,
+        "progress saved to state.json\n"
+        f"socialreaper: cannot write {small_temporary}: No space left on device (the rows for "
+        "p.csv wait there until it is written; TMPDIR can name another directory)\n",
+    )
+    assert saved_ids(tmp_path / "p.csv") == ["p0", "p1"]
+    while run(*argv)[0] != 0:
+        pass
+    assert saved_ids(tmp_path / "p.csv") == [f"p{n}" for n in range(5)]
+
+
+def test_an_array_holds_every_item_up_to_where_its_run_ended(tmp_path):
+    run_until_killed(tmp_path, "request", 5, "toy", "posts", "comments", "-o", "c.json")
+    text = (tmp_path / "c.json").read_text()
+    # Only the end of the array is missing.
+    assert [item["id"] for item in json.loads(text + "]")] == ALL_COMMENTS[:5]
 
 
 @pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
