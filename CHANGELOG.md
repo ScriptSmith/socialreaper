@@ -558,6 +558,8 @@ is final. The old names are gone without aliases.
   given.
 - With a proxy as GitHub's `base_url`, later pages and the comments of issues go
   through it too. They went to api.github.com without the token.
+- A URL whose scheme is in capitals, as in `fetch("HTTPS://api.github.com/user")`, is
+  taken for a URL. It used to be added to the base URL like a path.
 - YouTube `replies(text_format="html")` uses the replies it already has.
 - Concurrent signed-out Bluesky searches all move to the session after a
   refusal.

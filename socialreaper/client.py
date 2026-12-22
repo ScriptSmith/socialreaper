@@ -44,6 +44,7 @@ from .http import (
     Response,
     Send,
     Sleep,
+    lower_scheme,
     split_query,
     url_problem,
 )
@@ -252,7 +253,7 @@ class Client:
                 "page_size must be a number of 1 or more, or None for the most each endpoint allows"
             )
         self._auth: Auth = auth or NoAuth()
-        self._base_url = (base_url or self.base_url).rstrip("/")
+        self._base_url = lower_scheme(base_url or self.base_url).rstrip("/")
         for name, url in (("base_url", self._base_url), ("proxy", str(proxy or ""))):
             if problem := url_problem(url):
                 raise ConfigurationError(f"{name} {problem}")
@@ -1054,7 +1055,7 @@ class Client:
         The description's server is used unless the client was given its own
         ``base_url`` (a sandbox, an Enterprise server), which then wins.
         """
-        overridden = self._base_url != type(self).base_url.rstrip("/")
+        overridden = self._base_url != lower_scheme(type(self).base_url).rstrip("/")
         server = self._base_url if overridden or not spec.server else spec.server
         return operation.request(server, **arguments)
 

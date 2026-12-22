@@ -39,7 +39,7 @@ from ..exceptions import (
     RateLimitError,
     _CredentialsError,
 )
-from ..http import Effect, Request, Response, Send
+from ..http import Effect, Request, Response, Send, lower_scheme
 from ..openapi import OpenAPI, Operation
 from ..query import (
     DONE,
@@ -678,7 +678,7 @@ class Bluesky(Client):
             raise _CredentialsError(
                 "Bluesky needs an identifier and an app_password together, or neither"
             )
-        self._service = service.rstrip("/")
+        self._service = lower_scheme(service).rstrip("/")
         split_url(self._service, "service")
         self._session: _Session | None = None
         if identifier or session:

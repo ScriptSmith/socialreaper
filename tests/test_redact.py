@@ -238,7 +238,7 @@ def test_a_password_that_is_not_encoded_is_in_no_message(tmp_path, fetch, url, c
         refused(ConfigurationError, Listed, base_url=url),
         refused(ConfigurationError, Listed, proxy=url),
     ]
-    scheme = url.partition("//")[0]
+    scheme = url.partition("//")[0].lower()
     assert [str(error) for error in raised] == [
         f"listed: the URL {problem} [GET {scheme}//REDACTED]",
         f"the URL {problem} [GET {scheme}//REDACTED]",

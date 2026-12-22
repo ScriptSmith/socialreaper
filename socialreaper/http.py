@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import json as jsonlib
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias, cast
@@ -74,6 +75,17 @@ def split_query(url: str, drop: Iterable[str] = ()) -> tuple[str, dict[str, str 
     return bare, params
 
 
+_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def lower_scheme(url: str) -> str:
+    """``url`` with its scheme in lower case, so that ``HTTP://`` is found where ``http://`` is.
+
+    A path comes back as it is.
+    """
+    return _SCHEME.sub(lambda scheme: scheme[0].lower(), url)
+
+
 def url_problem(url: str) -> str | None:
     """What is wrong with ``url`` if nothing can be sent there, without any part of it.
 
@@ -101,7 +113,8 @@ class Request:
     A query string in ``url`` is moved into ``params``, in its order and
     before them, so that adding a parameter later cannot lose it. A
     parameter in ``params`` wins over one of the same name in the query
-    string. The fragment is dropped, since it never reaches the server.
+    string. The fragment is dropped, since it never reaches the server. The
+    scheme of ``url`` is written in lower case.
 
     Its ``repr`` hides credentials in the URL, the parameters, the headers and
     the body, in case a caller puts one there.
@@ -121,8 +134,8 @@ class Request:
         params = clean_params(self.params)
         url, found = split_query(self.url)
         if url != self.url:
-            object.__setattr__(self, "url", url)
             params = {**found, **params}
+        object.__setattr__(self, "url", lower_scheme(url))
         object.__setattr__(self, "params", params)
         object.__setattr__(self, "headers", dict(self.headers))
         if self.data is not None:

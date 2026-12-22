@@ -30,6 +30,7 @@ from socialreaper import (
     Bluesky,
     Client,
     ConfigurationError,
+    Facebook,
     ForbiddenError,
     GitHub,
     HackerNews,
@@ -151,6 +152,28 @@ def test_absolute_urls_are_left_alone():
     client = Client(transport=MockTransport([json_response({"ok": True})]))
     assert client.fetch("https://elsewhere.test/x") == {"ok": True}
     assert client._transport.requests[0].url == "https://elsewhere.test/x"
+
+
+@pytest.mark.parametrize("url", ["HTTPS://elsewhere.test/X", "Https://elsewhere.test/X"])
+def test_the_scheme_of_a_url_can_be_in_capitals(url):
+    clients = [Client(base_url="https://api.test"), Toy(), Bluesky(), Facebook("t"), GitHub()]
+    clients += [HackerNews(), StackExchange(), Threads("t"), Tumblr("t"), X("t"), YouTube("t")]
+    for client in clients:
+        client._transport = MockTransport(lambda request: json_response({}))
+        client.fetch(url)
+        assert client._transport.requests[0].url == "https://elsewhere.test/X", client
+    assert Request.get("a/HTTPS://b.test").url == "a/HTTPS://b.test"
+
+
+def test_a_base_url_and_a_redirect_can_have_a_scheme_in_capitals():
+    transport = redirecting("HTTPS://api.test/v1/next")
+    auth = QueryAuth("api_key", "k")
+    client = Client(auth, base_url="HTTPS://api.test/v1", transport=transport)
+    client.fetch("start")
+    assert [(request.url, dict(request.params)) for request in transport.requests] == [
+        ("https://api.test/v1/start", {"api_key": "k"}),
+        ("https://api.test/v1/next", {"api_key": "k"}),
+    ]
 
 
 def test_a_relative_url_without_a_base_url_is_a_configuration_error():

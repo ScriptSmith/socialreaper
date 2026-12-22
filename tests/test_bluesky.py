@@ -436,8 +436,9 @@ def test_the_login_loses_the_whitespace_around_it():
     }
 
 
-def test_an_account_on_its_own_server_logs_in_there():
-    client, transport = signed_in(session(), FEED_PAGE, service="https://pds.example/")
+@pytest.mark.parametrize("service", ["https://pds.example/", "HTTPS://pds.example"])
+def test_an_account_on_its_own_server_logs_in_there(service):
+    client, transport = signed_in(session(), FEED_PAGE, service=service)
     client.profile("me.example").likes().collect()
     assert [request.url for request in transport.requests] == [
         "https://pds.example/xrpc/com.atproto.server.createSession",
