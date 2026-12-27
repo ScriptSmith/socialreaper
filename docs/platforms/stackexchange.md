@@ -36,10 +36,10 @@ as `stackoverflow`, `superuser`, `math` or `meta.stackexchange`, or a domain
 such as `askubuntu.com`. `se.sites()` lists them all.
 
 The key is sent as the `key` query parameter. Stack Exchange has announced
-that keys will move to an `Authorization` header, with no date set. In
-December 2026 a key sent that way raised the quota but left the limit of 25
-pages in place, so the query parameter is used until that changes. The client
-logs a warning if a response shows that the key was ignored.
+that keys will move to an `Authorization` header, with no date set. A key sent
+that way raises the quota but leaves the limit of 25 pages in place, so the
+query parameter is used until that changes. The client logs a warning if a
+response shows that the key was ignored.
 
 ## Examples
 
@@ -120,11 +120,9 @@ or an answer was posted, and later edits do not count.
 
 `since` is included and `until` is left out. Stack Exchange's
 [documentation](https://api.stackoverflowteams.com/docs/min-max) says that both are
-included, but on 22 December 2026 a question posted in the very second of `until`
-was left out of the three lists that were tried: `questions()`, and a user's
-`questions()` and `tags()`. Those `tags()` also showed that `since` is included. The
-other lists were not tried. To include what was posted in the second of `until`,
-give a time one second later.
+included, but `questions()`, and a user's `questions()` and `tags()`, leave out what
+was posted in the very second of `until`. To include it, give a time one second
+later.
 
 `question(id)`, `answer(id)` and `user(id)`, and the lookups by `ids`, skip
 their own request when only their edges are used. A lookup by `ids` with
@@ -174,9 +172,8 @@ se = StackExchange(key="...", filter=created["items"][0]["filter"])
 
 The documentation calls filter ids permanent, and they can be kept in code.
 All existing ids did stop working once, in February 2025, and were restored.
-Check what a custom filter returns before relying on it: in December 2026,
-adding certain question fields made the API leave `content_license` out of
-questions.
+Check what a custom filter returns before relying on it: adding certain question
+fields can make the API leave `content_license` out of questions.
 
 Text other than bodies, such as titles and display names, comes HTML-encoded
 (`&quot;` for a quotation mark) under the built-in filters. A filter created
@@ -209,13 +206,6 @@ with `"unsafe": "true"` returns it raw.
   that is smaller.
 - A deleted user's posts keep an `owner` with `user_type` set to
   `does_not_exist` and no `user_id`.
-
-## Checked against the live API
-
-On 17 December 2026 the module was run against the live API. That covers
-questions by tag, search and id, answers and comments, users and what follows
-from them, tags, sites, `similar()`, and resuming. On 22 December 2026 the ends of
-a date range were tried on three lists, as [Methods](#methods) says.
 
 ## Reference
 

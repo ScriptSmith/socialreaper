@@ -23,11 +23,9 @@ Read this before using the module:
 - Some things are not in the API at all: follower lists, likes, another
   user's replies, like and repost counts on other people's posts, and looking
   a post up by its URL.
-- This module has been checked against the live API only in part. The token
-  available when it was written had expired, so only the embed endpoint and
-  the error answers for bad tokens, missing resources and bad parameters were
-  verified. The rest follows Meta's documentation, its sample app and its
-  Postman collection, and the test recordings for it were written by hand.
+- Apart from the embed codes and the answers to requests that Meta refuses, this
+  module follows Meta's documentation, its sample app and its Postman collection,
+  and has not been run against the live API.
 
 ## Credentials
 
@@ -183,8 +181,7 @@ put in them.
   client raises `QuotaExceededError` and does not retry.
 - Meta documents an `X-Business-Use-Case-Usage` header that says how long a
   throttled app has to wait. The client waits that long when it is there, and
-  otherwise backs off and tries a few times. No throttled answer could be
-  captured for this module, so this follows the documentation only.
+  otherwise backs off and tries a few times.
 - The HTTP status says little: nearly every failure is a 400. Errors are
   classified by Meta's error code instead. Code 190 is a bad or expired token
   (`AuthenticationError`), 10 and the 200s a missing permission or review

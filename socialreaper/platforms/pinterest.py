@@ -12,9 +12,6 @@ Pinterest answers 403 ``PINNER_DATA_ACCESS_DENIED`` when they read the boards
 or pins of a personal account, the token owner's own included. Business
 accounts are not affected.
 
-Checked against the production API on 17 December 2026 with a "production
-limited" test token of an application with Trial access.
-
 Needs an application that Pinterest has approved (see
 https://developers.pinterest.com/docs/getting-started/connect-app/) and an
 access token for it with the ``user_accounts:read``, ``boards:read`` and

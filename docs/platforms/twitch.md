@@ -115,12 +115,6 @@ which is not. `since` alone covers one week, and `until` needs `since`.
 - A user, video or clip that does not exist is left out of batch lookups and
   raises `NotFoundError` for a single lookup.
 
-## Checked against the live API
-
-On 17 December 2026 the module was run against the live API with an app's id
-and secret. That covers users, channels, streams, games, clips, videos, emotes,
-schedules, searches, and the answers for a user and a game that do not exist.
-
 ## Reference
 
 ```{eval-rst}

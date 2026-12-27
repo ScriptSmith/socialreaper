@@ -161,8 +161,8 @@ through it use Kick's default page size.
 - `categories(name)` matches the start of a name, ignoring case: `"chess"`
   finds "Chess Arena" but `"chatting"` does not find "Just Chatting". Kick also
   has a `tag` filter, which can be passed as
-  `categories(params={"tag": "..."})`. What it matches is not documented, and when
-  tried it returned categories that do not list the tag.
+  `categories(params={"tag": "..."})`. What it matches is not documented, and it
+  can return categories that do not list the tag.
 - A channel, user or category that does not exist is left out of lookups of
   several and raises `NotFoundError` for a single lookup. Kick returns lookups
   in its own order, not the order asked for.
@@ -171,13 +171,6 @@ through it use Kick's default page size.
 - With an app token, `stream.url`, `stream.key` and a user's `email` are empty.
   Kick answers an app token with 401 on the endpoints that need a user token
   (KICKs, channel rewards, ads); the client raises `ForbiddenError` for those.
-
-## Checked against the live API
-
-On 17 December 2026 the module was run against the live API with an app's id
-and secret. That covers channels and users by name and id, categories,
-livestreams and what follows from them, the statistics, and the answers for a
-channel, a user and a category that do not exist.
 
 ## Reference
 

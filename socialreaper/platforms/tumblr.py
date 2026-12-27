@@ -505,8 +505,8 @@ class Tumblr(Client):
                 following = self._next(request, holder) if items else None
                 if following is not None and request.params.get("sort") == "asc":
                     # A list sorted oldest first has a next link when there is
-                    # more, but the link leads to an empty page (seen in
-                    # December 2026). The time of the last post leads on.
+                    # more, but the link leads to an empty page. The time of
+                    # the last post leads on.
                     following = _after_last(request, items)
                 return Page(items, following)
         blog = data.get("blog")

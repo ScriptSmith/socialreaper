@@ -21,8 +21,7 @@ A personal access token is free and needs no review: see GitHub's
 [Managing your personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 The module only reads public data, so the token needs no permissions or
 scopes beyond the read access to public repositories that every token has.
-Either kind works; the module was checked with a classic token. GitHub
-deletes tokens that have not been used for a year.
+Either kind works. GitHub deletes tokens that have not been used for a year.
 
 | Constructor argument | Environment variable |
 | --- | --- |
@@ -213,20 +212,6 @@ such as the one for your Enterprise Server version.
   names an unknown field, raises `BadRequestError` at once.
 - The default API version, `2026-03-10`, no longer returns some old fields,
   among them `merge_commit_sha` on pull requests and the singular `assignee`.
-
-## Checked against the live API
-
-On 16 and 17 December 2026 every method in the tables above was run against
-api.github.com, along with `call` and `paginate`: without a token, and with a
-classic personal access token for those that need one. So were the answers
-to bad credentials, a missing repository, a bad search, an unsupported API
-version, GraphQL without a token, and GraphQL queries on a missing repository
-or with an unknown field. `stargazers()` was run only on a repository the
-token cannot administer, where it gets a 404.
-
-Not checked live: fine-grained tokens, an exhausted rate limit, a secondary
-limit or a search that ran out of time (the client follows GitHub's
-documentation for these), and GraphQL's rate-limit error.
 
 ## Reference
 

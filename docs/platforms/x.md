@@ -36,8 +36,8 @@ The token does not expire. It is sent as it is, percent signs included.
 ## What it costs
 
 X has no free tier for reading. Credits are bought in the console and every
-object a response contains takes some of them. In December 2026 the prices
-were:
+object a response contains takes some of them. These are the prices, which X
+can change:
 
 | Returned | Price |
 | --- | --- |
@@ -47,8 +47,7 @@ were:
 
 An object is charged once per UTC day however often it is fetched, and a
 request that fails costs nothing. An account can read 3 million posts a
-month. Users that an expansion adds are presumably charged as users; that was
-not measured.
+month. Users that an expansion adds are presumably charged as users.
 
 Three things in this module follow from that:
 
@@ -232,23 +231,14 @@ second set of names. Everything read this way is billed in the same way.
   search covers 7 days. Full-archive search looks at the last 30 days unless
   given `since`.
 - With `exclude`, X removes reposts and replies after choosing a page, and a
-  small page can end the list early. In December 2026 a request for 5 of
-  @XDevelopers' own posts returned 4 and no next page, and a request for 10
-  returned 10 and a next page. Pass a larger `max_results` if a query comes
-  back short.
+  small page can end the list early. Pass a larger `max_results` in `params` if a
+  query comes back short.
 - A search page can be empty and still be followed by more. The client keeps
   going until X stops giving a next page.
-- In search queries `OR` binds tighter than a space, since December 2026.
+- In search queries `OR` binds tighter than a space.
   `cat OR dog -is:retweet` means `(cat OR dog) -is:retweet`. Put parentheses
   around every group. A query may be 512 characters long, or 1,024 for the
   full archive.
-
-## Checked against the live API
-
-On 17 December 2026 lookups of users and posts, a user's posts, the search of
-the last 7 days, and resuming were run against the live API with a bearer
-token. The search of every post since 2006 (`archive=True`) was not run, since
-X bills each post it returns. Its test follows X's documentation.
 
 ## Reference
 

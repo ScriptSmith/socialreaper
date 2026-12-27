@@ -202,9 +202,7 @@ the underlying API method goes in `params` by its own name, for example
 - A channel, video or playlist that does not exist raises `NotFoundError` for
   a single lookup and is left out of `channels([...])` and `videos([...])`.
 - The uploads playlist may not reach back to a large channel's oldest
-  videos: on 2026-12-17 the playlist of BBC News, a channel with 35,101
-  videos, gave its size as 20,000 items. It was not paged through to see
-  where it ends.
+  videos. For one with 35,000 videos the API gives its size as 20,000.
 - Counts are strings (`"viewCount": "15133"`), search result titles are
   HTML-escaped, and a channel's `subscriberCount` is rounded to three
   significant figures.
@@ -212,25 +210,6 @@ the underlying API method goes in `params` by its own name, for example
   `region_code` is given.
 - Replies fetched by `replies()` do not carry `snippet.videoId`; the thread
   does. `with_parent()` adds the thread's id to each reply.
-
-## Checked against the live API
-
-Every method and edge on this page except `search(...).comments()` was run
-against the real API on 2026-12-17 with an API key, and the test recordings
-come from those runs, apart from search pagination, recorded the day before.
-They cover channel lookups by handle, id and legacy username; video lookups,
-including ids that do not exist; a channel's uploads, videos, playlists,
-comments and search; a chain from a channel's videos to their comments that
-skips a live broadcast with comments turned off; comment threads by video and
-by id, with replies fetched past the five a thread holds; search results
-turned into videos; the popular chart; `fetch()`, `paginate()` and resuming
-from a checkpoint. The `commentsDisabled`, `videoNotFound` and
-`playlistNotFound` errors were captured the same day. So was the
-`processingFailure` that the API returns for `sort="relevance"` with
-`search_terms`, a combination the client refuses before sending.
-
-Not seen live: throttling (`rateLimitExceeded`). The `quotaExceeded` error
-body was captured on 2026-12-16 from a project that had no quota.
 
 ## Reference
 

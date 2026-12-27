@@ -205,14 +205,6 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   endpoints but are not tested. GoToSocial needs a token for nearly
   everything.
 
-## Checked against the live API
-
-On 17 December 2026 the module was run against mastodon.social. That covers
-accounts and statuses there and on another server, followers, hashtags with
-filters, searches, the directory, trends, and resuming. `timeline()` is the
-exception. That server has its public timeline switched off, so its test
-follows Mastodon's documentation.
-
 ## Reference
 
 ```{eval-rst}

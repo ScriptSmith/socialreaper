@@ -428,9 +428,8 @@ class Kick(Client):
         """Categories, in order of id: all of them, those found by name, or a lookup by id.
 
         Kick also takes a ``tag`` parameter here. What it matches is not
-        documented, and when tried it returned categories that do not list the
-        tag, so it is not among the arguments here. It can be given as an extra
-        parameter.
+        documented, and it can return categories that do not list the tag, so it
+        is not among the arguments here. It can be given in ``params``.
 
         :param name: Only categories whose name starts with this text, or with
             any of several. Case is ignored. Kick asks for at least three

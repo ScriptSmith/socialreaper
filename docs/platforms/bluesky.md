@@ -204,8 +204,7 @@ session goes to `service`.
   `until`.
 - **Replies are cut at about 200.** `replies()` and `thread()` read a post's
   thread in one response, and Bluesky shortens that response for busy posts
-  without saying so: 197 direct replies came back for a post with 931, and 95
-  for one with 96. Compare with the post's `replyCount`. A reply that was
+  without saying so. Compare with the post's `replyCount`. A reply that was
   deleted or is blocked appears as a stub with a `uri` and no `post`, and
   steps chained after `replies()`, such as `.replies()` or `.likes()`, pass
   over it.
@@ -217,8 +216,8 @@ session goes to `service`.
   waits on. The public servers send no such headers; Bluesky calls their
   limits generous. The main one caches each answer for about 30 seconds, so
   a count can lag by that much.
-- **About ten logins a day** per account, seen in Bluesky's response headers
-  in December 2026 (its documentation says more). Running out raises
+- **About ten logins a day** per account, by Bluesky's response headers (its
+  documentation says more). Running out raises
   `QuotaExceededError`; public data stays readable meanwhile.
 - Posts can be edited. An edited post has `editedAt`.
 - A profile, post, feed or list that does not exist raises `NotFoundError`
@@ -226,16 +225,6 @@ session goes to `service`.
   an account that Bluesky has suspended or that its owner has deactivated.
   If that happens to the account the credentials belong to, its requests
   raise `AuthenticationError` instead, which `skip_errors()` never skips.
-
-## Checked against the live API
-
-On 17 December 2026 the module was run against Bluesky's public API. That
-covers profiles, their posts, followers and follows, a post with its replies,
-likes and thread, feeds, lists, searches, `call` and `paginate`, resuming, and
-the answers for things that do not exist. A search was also followed past its
-first page with a session. For `timeline()` and an account's own `likes()` the
-tests use responses put together by hand, since a recording would hold
-somebody's private feed.
 
 ## Reference
 

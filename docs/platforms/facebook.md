@@ -5,9 +5,8 @@ replies, reactions, photos, albums, videos and insights. Any other object or
 edge of the graph is reachable by name with `node()` and `edge()`.
 
 What a token reads depends on its permissions and on what Meta has approved
-its app for. There are three levels, below. Only the first has been run
-against the live API (on 2026-12-17); the other two follow Meta's
-documentation, and their test recordings were written by hand.
+its app for. There are three levels, below. For the second and the third this
+module follows Meta's documentation and has not been run against the live API.
 
 ## What a token can read
 

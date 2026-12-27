@@ -170,9 +170,8 @@ class Users(_Query):
         :param exclude: Leave out ``replies``, ``reposts`` or both. Quote posts
             stay. X removes these after it has chosen a page, so with a small
             ``limit`` it can return fewer posts than it has and no further
-            page: asked for 5 of @XDevelopers' it gave 4 and stopped, asked for
-            10 it gave 10 and went on (December 2026). If that happens, give
-            the API's ``max_results`` a higher value, up to 100.
+            page. If that happens, give the API's ``max_results`` a higher
+            value in ``params``, up to 100.
         :param since: Only posts made at or after this time.
         :param until: Only posts made before this time.
         :param since_id: Only posts newer than this one, by its id or its address.

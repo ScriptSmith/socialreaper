@@ -566,7 +566,7 @@ class StackExchange(Client):
     ) -> None:
         # The key goes in the query string. The Authorization header that the
         # documentation now asks for raises the quota but leaves the limit of
-        # 25 pages in place (seen in December 2026).
+        # 25 pages in place.
         super().__init__(QueryAuth("key", key) if key else None, **options)
         self.site = filled(site, "site")
         self.filter = filter
