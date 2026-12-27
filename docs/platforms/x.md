@@ -36,8 +36,8 @@ The token does not expire. It is sent as it is, percent signs included.
 ## What it costs
 
 X has no free tier for reading. Credits are bought in the console and every
-object a response contains takes some of them. In December 2026 the prices
-were:
+object a response contains takes some of them. These are the prices, which X
+can change:
 
 | Returned | Price |
 | --- | --- |
@@ -47,8 +47,7 @@ were:
 
 An object is charged once per UTC day however often it is fetched, and a
 request that fails costs nothing. An account can read 3 million posts a
-month. Users that an expansion adds are presumably charged as users; that was
-not measured.
+month. Users that an expansion adds are presumably charged as users.
 
 Three things in this module follow from that:
 
@@ -65,10 +64,11 @@ Three things in this module follow from that:
   pays for a page of 100.
 - No expansions are asked for unless you name them.
 
-A query that continues from a checkpoint, or from a progress file of
+A query that continues from a checkpoint, or from a checkpoint file of
 `resumable()` or `--checkpoint`, asks again for the page it stopped in and
 skips the posts it already gave. X bills that page again, unless both runs
-fall on the same UTC day.
+fall on the same UTC day. `users()` and `posts()` ask only for the ids and
+names that are still to come.
 
 `x.fetch("usage/credits")` returns the balance in dollars and
 `x.fetch("usage/tweets")` the number of posts read in the billing month.
@@ -115,8 +115,8 @@ asynchronously:
 query = x.search(
     "from:XDevelopers OR from:API",
     archive=True,
-    start_time="2026-02-01",
-    end_time="2026-03-01",
+    since="2026-02-01",
+    until="2026-03-01",
     limit=None,
 )
 async for post in query:
@@ -129,15 +129,23 @@ async for post in query:
 | --- | --- |
 | `user(username)`, `user(id=...)`, `users(usernames, ids=...)` | users |
 | `post(id)`, `posts(ids)` | posts |
-| `search(query, limit=..., archive=False, start_time=, end_time=, since_id=, until_id=, sort_order=)` | posts |
+| `search(query, limit=..., archive=False, since=, until=, since_id=, until_id=, sort=)` | posts |
 
 | From | Edges |
 | --- | --- |
-| users | `posts(limit=..., exclude=, start_time=, end_time=, since_id=, until_id=)` |
+| users | `posts(limit=..., exclude=, since=, until=, since_id=, until_id=)` |
 
-A positional string is a username, with or without the `@`. `user(id=...)`
-skips the lookup request when only `.posts()` is used, which saves the price
-of a user.
+A user is named by the username, with or without the `@`, or by the address of
+the profile on x.com or twitter.com. `x.user(12)` is refused, because 12 could
+be the id of one user and the username of another: write `id=12` or `"12"`.
+`user(id=...)` skips the lookup request when only `.posts()` is used, which
+saves the price of a user.
+
+A post is named by its id or its address: `x.post("20")` and
+`x.post("https://x.com/jack/status/20")` are the same post.
+
+`since` and `until` are times, of which `since` is inclusive and `until` is
+not. `since_id` and `until_id` are posts, and neither post is included.
 
 ### Fields and expansions
 
@@ -147,7 +155,7 @@ fuller set on every post (`created_at`, `author_id`, `conversation_id`,
 `entities`, `attachments`, `note_tweet`) and a similar set on every user.
 More fields on an object cost nothing.
 
-| Keyword | Sent as | On |
+| Argument | Sent as | On |
 | --- | --- | --- |
 | `fields` | `tweet.fields` | `post()`, `posts()`, `search()`, `.posts()` |
 | `fields` | `user.fields` | `user()`, `users()` |
@@ -155,9 +163,9 @@ More fields on an object cost nothing.
 | `media_fields` | `media.fields` | methods that return posts |
 | `expansions` | `expansions` | every method |
 
-Each takes a list or a comma-separated string. Any other keyword goes to the
-API as it is, and one that ends in `_fields` is sent with a dot, so
-`poll_fields=["options"]` becomes `poll.fields=options`.
+Each takes a list or a comma-separated string. Any other parameter goes in
+`params` under X's own name, and takes a list as well:
+`params={"poll.fields": ["options"]}`.
 
 The text of a post longer than 280 characters is cut short in `text` and
 complete in `note_tweet.text`. A repost's `text` is the `RT @user: ...` form;
@@ -186,8 +194,8 @@ and then some keys and values change:
 | `includes.tweets` | `includes.posts` |
 | a user's `public_metrics.tweet_count` | `public_metrics.post_count` |
 
-Passing `post_fields=[...]` to a method switches that query to the second
-set, and the client then leaves its own `tweet.fields` out.
+Passing `params={"post.fields": [...]}` to a method switches that query to the
+second set, and the client then leaves its own `tweet.fields` out.
 
 ### Other endpoints
 
@@ -221,15 +229,13 @@ second set of names. Everything read this way is billed in the same way.
   `NotFoundError` for a single lookup. X answers both with HTTP 200.
 - A timeline goes back 3,200 posts, or 800 when replies are excluded. Recent
   search covers 7 days. Full-archive search looks at the last 30 days unless
-  given a `start_time`.
+  given `since`.
 - With `exclude`, X removes reposts and replies after choosing a page, and a
-  small page can end the list early. In December 2026 a request for 5 of
-  @XDevelopers' own posts returned 4 and no next page, and a request for 10
-  returned 10 and a next page. Pass a larger `max_results` if a query comes
-  back short.
+  small page can end the list early. Pass a larger `max_results` in `params` if a
+  query comes back short.
 - A search page can be empty and still be followed by more. The client keeps
   going until X stops giving a next page.
-- In search queries `OR` binds tighter than a space, since December 2026.
+- In search queries `OR` binds tighter than a space.
   `cat OR dog -is:retweet` means `(cat OR dog) -is:retweet`. Put parentheses
   around every group. A query may be 512 characters long, or 1,024 for the
   full archive.

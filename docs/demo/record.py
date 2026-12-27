@@ -168,7 +168,7 @@ def demo(r):
     r.wait_for(" 700 items")
     time.sleep(0.15)
     r.send("\x03")
-    r.wait_for("progress saved to")
+    r.wait_for("checkpoint saved to")
     r.wait_prompt(PROMPT)
     time.sleep(1.8)
     r.send("\x1b[A")

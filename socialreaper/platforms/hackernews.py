@@ -20,15 +20,15 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Unpack
-from urllib.parse import quote, urlsplit
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
+from urllib.parse import urlsplit
 
 from ..client import Client, ClientOptions
 from ..exceptions import ApiError, ConfigurationError, NotFoundError, RateLimitError
 from ..http import Request, Response
 from ..query import (
     DONE,
+    Common,
     Concat,
     Emit,
     Fixed,
@@ -39,20 +39,36 @@ from ..query import (
     Page,
     Paged,
     Query,
+    Skippable,
     _fits,
-    _restored,
-    _saved,
 )
-from ..util import listify, unique
+from ..util import (
+    When,
+    epoch,
+    filled_list,
+    handle,
+    named,
+    refuse_empty,
+    segment,
+    split_list,
+    unique,
+)
+from ._several import several
 
 if TYPE_CHECKING:
     from ..query import Flow, State
 
 __all__ = ["HackerNews"]
 
-When = datetime | date | int | float | str | None
 Ids = int | str | Iterable[int | str]
 
+#: The host of Hacker News itself.
+SITE = "news.ycombinator.com"
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "item": ("/item?id={id:d}",),
+    "user": ("/user?id={name}", "/submitted?id={name}", "/threads?id={name}"),
+}
 #: The search API.
 SEARCH_URL = "https://hn.algolia.com/api/v1"
 #: Most hits in one page of search results, and most hits one search returns in all.
@@ -72,9 +88,8 @@ _SEARCH_PATHS = frozenset({"search", "search_by_date", "items", "users"})
 _TITLE = re.compile(r"<title>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _WINDOW = re.compile(r"created_at_i<=\d+")
 
-# The keys in the checkpoints of the two nodes below.
-_WALK = frozenset({"stack", "count"})
-_BY_DATE = frozenset({"request", "index", "count", "second", "given"})
+# The key in the checkpoints of _Walk.
+_WALK = frozenset({"stack"})
 
 
 class _Query(Query[Item]):
@@ -86,15 +101,27 @@ class Items(_Query):
 
     Items from the official API have the fields it documents: ``id``,
     ``type``, ``by``, ``time``, ``text``, ``kids`` and so on. Search results
-    and the comments of :meth:`thread` come from the search API and have its
-    fields instead: ``objectID`` or ``id``, ``author``, ``created_at_i``, and
-    others. Every edge works from either kind.
+    and the comments of :meth:`conversation` come from the search API and
+    have its fields instead: ``objectID`` or ``id``, ``author``,
+    ``created_at_i``, and others. Every edge works from either kind.
     """
+
+    _common = Common(
+        id=["id", "objectID"],
+        # A story's own ``url`` is what it links to.
+        url=lambda item: f"https://{SITE}/item?id={segment(_item_id(item))}",
+        author=["by", "author"],
+        created_at=["time", "created_at_i"],
+        title="title",
+        text=["text", "story_text", "comment_text"],
+    )
 
     def _key(self, item: Item) -> Any:
         return _item_id(item)
 
-    def comments(self, *, limit: int | None = None, direct: bool = False, **params: Any) -> Items:
+    def comments(
+        self, *, limit: int | None = None, direct: bool = False, params: Mapping[str, Any] = {}
+    ) -> Items:
         """Every comment under each item, in the order Hacker News shows them.
 
         The comments come from the official API, one request each, depth
@@ -102,14 +129,14 @@ class Items(_Query):
         Dead and deleted comments are included as the API returns them, with
         ``dead`` or ``deleted`` set to true; a deleted one has no ``by`` or
         ``text``. Replies to a deleted comment are still collected. For a
-        long thread, :meth:`thread` is much faster.
+        long thread, :meth:`conversation` is much faster.
 
         :param limit: Most comments per item. The requests stop there too.
         :param direct: Only the replies to the item itself, without the replies to those.
         """
-        return self._each(lambda item: _Walk(item, limit, direct, params), Items)
+        return self._each(lambda item: Limited(_Walk(item, direct, params), limit), Items)
 
-    def thread(self, *, limit: int | None = None, **params: Any) -> Items:
+    def conversation(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """Every comment under each item, from the search API in one request per item.
 
         Compared with :meth:`comments`, the search API leaves out dead and
@@ -127,12 +154,12 @@ class Items(_Query):
         """
         client = self._client
         return self._each(
-            lambda item: client._thread(self._key(item), limit, params),
+            lambda item: client._conversation(self._key(item), limit, params),
             Items,
             skip=(NotFoundError,),
         )
 
-    def authors(self, **params: Any) -> Users:
+    def authors(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The profile of the user who posted each item.
 
         Each author is looked up once for every 100 items. Deleted items have
@@ -140,11 +167,10 @@ class Items(_Query):
         """
         client = self._client
 
-        def child(items: list[Item]) -> Node[Item]:
-            names = unique(name for name in map(_author, items) if name)
-            return Concat([client._found(f"user/{_segment(name)}.json", params) for name in names])
+        def fetch(names: list[str]) -> Node[Item]:
+            return Concat([client._found(f"user/{segment(name)}.json", params) for name in names])
 
-        return self._each(child, Users, batch=BATCH)
+        return self._look_up(fetch, Users, size=BATCH, wants=lambda item: _author(item) or None)
 
 
 class Users(_Query):
@@ -155,12 +181,12 @@ class Users(_Query):
     posted, newest first.
     """
 
-    def submissions(self, *, limit: int | None = None, **params: Any) -> Items:
+    def submissions(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """What each user has posted, newest first: stories, comments, polls and jobs.
 
         Fetched from the official API one request per item, dead and deleted
         items included. For only stories or only comments, or a date range,
-        :meth:`HackerNews.search` with ``author=`` is quicker.
+        :meth:`HackerNews.search` with ``author`` is quicker.
 
         :param limit: Most items per user. The requests stop there too.
         """
@@ -180,22 +206,18 @@ class _Walk(Node[Item]):
     """
 
     root: Item
-    limit: int | None = None
     direct: bool = False
     params: Mapping[str, Any] = field(default_factory=dict)
 
     def _request(self, id: Any) -> Request:
-        return Request("GET", f"item/{_segment(id)}.json", self.params)
+        return Request("GET", f"item/{segment(id)}.json", self.params)
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         state = _fits(state, "comments", _WALK, "stack")
         if state and state.get("done"):
             return None
-        if self.limit is not None and self.limit <= 0:
-            return state
         if state:
             stack = list(state["stack"])
-            count = int(state.get("count", 0))
         else:
             if _official(self.root):
                 kids = self.root.get("kids")
@@ -205,9 +227,6 @@ class _Walk(Node[Item]):
                 body = response.json()
                 kids = body.get("kids") if isinstance(body, dict) else None
             stack = list(reversed(kids or []))
-            count = 0
-        if self.limit is not None and count >= self.limit:
-            return {"stack": stack, "count": count} if stack else None
         while stack:
             response = yield from client._exchange(self._request(stack.pop()))
             item = response.json()
@@ -215,78 +234,29 @@ class _Walk(Node[Item]):
                 continue
             if not self.direct:
                 stack.extend(reversed(item.get("kids") or []))
-            count += 1
-            after: State = {"stack": list(stack), "count": count} if stack else DONE
-            yield Emit(item, after)
-            if after is DONE:
-                return None
-            if self.limit is not None and count >= self.limit:
-                return after
+            yield Emit(item, {"stack": list(stack)} if stack else DONE)
         return None
 
 
-@dataclass(frozen=True)
-class _ByDate(Node[Item]):
-    """A search sorted by date, which carries on past the cap as new searches.
+def _by_date_page(client: HackerNews, response: Response, carry: State) -> Page[Item]:
+    """A page of a search sorted by date, without the hits an earlier page gave.
 
-    Pages as :class:`~socialreaper.query.Paged` does. A search past the cap
-    starts again at the second of the last hit, so it can give hits from that
-    second that came before the cap, on an earlier page. The checkpoint holds
-    the ids given from the latest second, and those are left out.
+    A search past the cap starts again at the second of the last hit, so it can
+    give hits from that second that came before the cap. ``carry`` holds the
+    latest second and the ids given from it.
     """
-
-    request: Request
-    limit: int | None = None
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        state = _fits(state, "date-sorted search", _BY_DATE, "request")
-        if state and state.get("done"):
-            return None
-        request: Request | None = self.request
-        index = count = 0
-        second: Any = None
-        given: list[Any] = []
-        if state:
-            request = _restored(state["request"], self.request)
-            index = int(state.get("index", 0))
-            count = int(state.get("count", 0))
-            second, given = state.get("second"), list(state.get("given") or [])
-        if self.limit is not None and count >= self.limit:
-            return state or {"request": _saved(self.request), "index": 0, "count": 0}
-        while request is not None:
-            response = yield from client._exchange(request)
-            page = client._page(response)
-            following = page.next if page.next != request else None
-            for position in range(index, len(page.items)):
-                hit = page.items[position]
-                when, key = hit.get("created_at_i"), _item_id(hit)
-                if when == second and key in given:
-                    continue
-                if when == second:
-                    given.append(key)
-                else:
-                    second, given = when, [key]
-                count += 1
-                where: Request | None = None
-                if position + 1 < len(page.items):
-                    where, start = request, position + 1
-                elif following is not None:
-                    where, start = following, 0
-                after: State = DONE
-                if where is not None:
-                    after = {
-                        "request": _saved(where),
-                        "index": start,
-                        "count": count,
-                        "second": second,
-                        "given": list(given),
-                    }
-                yield Emit(hit, after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
-            index = 0
-            request = following
-        return None
+    page = client._page(response)
+    second, given = carry["second"], list(carry["given"])
+    hits: list[Item] = []
+    for hit in page.items:
+        when, key = hit.get("created_at_i"), _item_id(hit)
+        if when != second:
+            second, given = when, []
+        elif key in given:
+            continue
+        given.append(key)
+        hits.append(hit)
+    return Page(hits, page.next, {"second": second, "given": given}, capped=page.capped)
 
 
 def _official(item: Any) -> bool:
@@ -305,15 +275,20 @@ def _item_id(item: Any) -> Any:
         return value
 
 
+def _typed_id(value: Any) -> Any:
+    """The id of an item, from the id or the address of the item's page."""
+    return named(value, "item", _ADDRESSES, SITE)
+
+
+def _username(value: Any) -> str:
+    """A username, from the name or the address of one of the user's pages."""
+    return handle(named(value, "user", _ADDRESSES, SITE))
+
+
 def _author(item: Any) -> str | None:
     if not isinstance(item, dict):
         return None
     return item.get("by") or item.get("author")
-
-
-def _segment(value: Any) -> str:
-    """A value made safe to use as one segment of a URL path."""
-    return quote(str(value), safe="")
 
 
 def _number(value: Any) -> int:
@@ -323,41 +298,28 @@ def _number(value: Any) -> int:
         return 0
 
 
-def _epoch(value: When) -> int | None:
+def _seconds(value: When) -> int | None:
     """A time as the search API filters on it: whole seconds since 1970."""
-    if value is None:
-        return None
-    if isinstance(value, bool):
+    found = epoch(value)
+    if isinstance(found, str):
         raise ConfigurationError(f"{value!r} is not a time")
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str):
-        text = value.strip()
-        if text.lstrip("-").isdigit():
-            return int(text)
-        try:
-            value = datetime.fromisoformat(text)
-        except ValueError as exc:
-            raise ConfigurationError(f"{text!r} is not a time") from exc
-    elif not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
-
-
-def _conditions(value: Any) -> list[str]:
-    """The conditions in a ``numericFilters`` value, a string or a list of them."""
-    return [
-        part.strip() for text in listify(value) for part in str(text).split(",") if part.strip()
-    ]
+    return found
 
 
 def _by_date(request: Request) -> bool:
-    return urlsplit(request.url).path.rstrip("/").endswith("search_by_date")
+    return request.url.rstrip("/").endswith("search_by_date")
 
 
-def _older(request: Request, hits: list[Item]) -> Page[Item]:
+def _capped(body: dict[str, Any], why: str) -> str:
+    """What to say of a search that ends at the cap, with ``why`` it does or what to do."""
+    about = "" if body.get("exhaustiveNbHits", True) else "about "
+    return (
+        f"a search ends at its first {HITS:,} hits, and {about}{_number(body.get('nbHits')):,} "
+        f"match; {why}"
+    )
+
+
+def _older(request: Request, body: dict[str, Any], hits: list[Item]) -> Page[Item]:
     """The last page before the cap, and a new search for what is older than it.
 
     The cap may cut the second of the last hit in two, so the hits from that
@@ -365,8 +327,9 @@ def _older(request: Request, hits: list[Item]) -> Page[Item]:
     """
     last = hits[-1].get("created_at_i")
     if not isinstance(last, int):
-        return Page(hits)
-    current = _conditions(request.params.get("numericFilters"))
+        why = "without created_at_i in the hits it cannot go on to the rest"
+        return Page(hits, capped=_capped(body, why))
+    current = split_list(request.params.get("numericFilters"))
     bound = f"created_at_i<={last}"
     if bound in current:
         # A whole search's worth of hits in one second: move on without the rest of it.
@@ -398,7 +361,7 @@ def _message(response: Response) -> str:
         return str(body.get("message") or body.get("error") or "")
     # The search API's own error pages are HTML.
     title = _TITLE.search(response.text)
-    return title.group(1).strip() if title else response.text.strip()[:200]
+    return title.group(1).strip() if title else response._preview()
 
 
 class HackerNews(Client):
@@ -408,6 +371,10 @@ class HackerNews(Client):
     when they start with ``search``, ``search_by_date``, ``items`` or
     ``users``, and to the official API otherwise, with ``.json`` added if it
     is missing: ``hn.fetch("maxitem")``, ``hn.fetch("items/8863")``.
+
+    On the command line::
+
+        socialreaper hackernews top --limit 5 comments
 
     :param search_interval: Least seconds between requests to the search
         API. The default keeps one client under that API's limit of 10,000
@@ -470,6 +437,19 @@ class HackerNews(Client):
             return self._hits(response.request, body, hits)
         return Page([body])
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        # A search by date carries on past the cap as a new search, which
+        # can give hits again that _by_date_page leaves out.
+        if _by_date(request):
+            return self._dated(request, limit)
+        return super()._paged(request, limit)
+
+    def _dated(self, request: Request, limit: int | None) -> Node[Item]:
+        def parse(response: Response, carry: State) -> Page[Item]:
+            return _by_date_page(self, response, carry)
+
+        return Limited(Paged(request, parse, carry={"second": None, "given": []}), limit)
+
     def _hits(self, request: Request, body: dict[str, Any], hits: list[Item]) -> Page[Item]:
         if not hits:
             return Page([])
@@ -478,11 +458,14 @@ class HackerNews(Client):
         if page * size + len(hits) < HITS:
             more = page + 1 < _number(body.get("nbPages"))
             return Page(hits, request.with_params(page=page + 1) if more else None)
+        if _number(body.get("nbHits")) <= HITS:
+            return Page(hits)
         # A search stops at 1,000 hits. Sorted by date, it can carry on as a
         # new search for what is older than the last hit.
-        if not _by_date(request) or _number(body.get("nbHits")) <= HITS:
-            return Page(hits)
-        return _older(request, hits)
+        if not _by_date(request):
+            why = "sort it by date, or split it into periods, to get the rest"
+            return Page(hits, capped=_capped(body, why))
+        return _older(request, body, hits)
 
     def _error(self, response: Response) -> ApiError | None:
         if response.ok:
@@ -491,13 +474,13 @@ class HackerNews(Client):
         if response.status == 401:
             # The official API's answer to a path outside the published ones.
             # There are no credentials that could change it.
-            return self._fail(response, NotFoundError, message=message)
+            return self._failure(response, NotFoundError, message=message)
         if response.status == 429:
             wait = self._retry_after(response)
             if wait is None and self._bucket(response.request) == self._search_host:
                 wait = SEARCH_BACKOFF
-            return self._fail(response, RateLimitError, message=message, retry_after=wait)
-        return self._fail(response, message=message)
+            return self._failure(response, RateLimitError, message=message, retry_after=wait)
+        return self._failure(response, message=message)
 
     # -- building blocks -----------------------------------------------------
 
@@ -511,29 +494,33 @@ class HackerNews(Client):
         def parse(response: Response) -> Page[Item]:
             body = response.json()
             if body is None:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page([body])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
+
+    def _user(self, name: str, params: Mapping[str, Any]) -> Node[Item]:
+        """A node for one user's profile."""
+        return self._one(f"user/{segment(name)}.json", "user", params)
 
     def _items(self, ids: Node[Any], limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """The items whose ids ``ids`` yields, one request each. Missing ones are left out."""
-        node: Node[Item] = Nested(ids, lambda id: self._found(f"item/{_segment(id)}.json", params))
+        node: Node[Item] = Nested(ids, lambda id: self._found(f"item/{segment(id)}.json", params))
         return node if limit is None else Limited(node, limit)
 
     def _listing(self, name: str, limit: int | None, params: Mapping[str, Any]) -> Items:
         ids = Paged(Request("GET", f"{name}.json", params), self._page)
         return Items(self, self._items(ids, limit, {}))
 
-    def _thread(self, id: Any, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
+    def _conversation(self, id: Any, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         def parse(response: Response) -> Page[Item]:
             return Page(_flatten(response.json()))
 
-        return Paged(Request("GET", f"items/{_segment(id)}", params), parse, limit)
+        return Limited(Paged(Request("GET", f"items/{segment(id)}", params), parse), limit)
 
     # -- starting points -----------------------------------------------------
 
-    def top(self, *, limit: int | None = None, **params: Any) -> Items:
+    def top(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The stories on the front page and the pages after it, in order, up to 500.
 
         Job ads appear among them as items of type ``job``.
@@ -542,69 +529,87 @@ class HackerNews(Client):
         """
         return self._listing("topstories", limit, params)
 
-    def new(self, *, limit: int | None = None, **params: Any) -> Items:
+    def new(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The newest stories, newest first, up to 500.
 
         :param limit: Most stories to return.
         """
         return self._listing("newstories", limit, params)
 
-    def best(self, *, limit: int | None = None, **params: Any) -> Items:
+    def best(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The stories on the "best" page, the highest voted of recent days, up to 200.
 
         :param limit: Most stories to return.
         """
         return self._listing("beststories", limit, params)
 
-    def ask(self, *, limit: int | None = None, **params: Any) -> Items:
+    def ask(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The Ask HN stories on the "ask" page, up to 200.
 
         :param limit: Most stories to return.
         """
         return self._listing("askstories", limit, params)
 
-    def show(self, *, limit: int | None = None, **params: Any) -> Items:
+    def show(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The Show HN stories on the "show" page, up to 200.
 
         :param limit: Most stories to return.
         """
         return self._listing("showstories", limit, params)
 
-    def jobs(self, *, limit: int | None = None, **params: Any) -> Items:
+    def jobs(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The job ads on the "jobs" page, newest first, up to 200.
 
         :param limit: Most job ads to return.
         """
         return self._listing("jobstories", limit, params)
 
-    def item(self, id: int | str, **params: Any) -> Items:
-        """One item by id: a story, comment, job, poll or poll option.
+    def item(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Items:
+        """One item, by id or by its address: a story, comment, job, poll or poll option.
 
         A dead or deleted item comes as the API returns it, with ``dead`` or
         ``deleted`` set to true.
 
+        :param id: The item's id, or its address,
+            ``https://news.ycombinator.com/item?id=<id>``.
         :raises NotFoundError: When iterated, if there is no such item.
         """
-        return Items(self, self._one(f"item/{_segment(id)}.json", "item", params))
+        return Items(self, self._one(f"item/{segment(_typed_id(id))}.json", "item", params))
 
-    def items(self, ids: Ids, **params: Any) -> Items:
-        """Several items by id, one request each. Ids with no item are left out."""
-        return Items(self, self._items(Fixed(unique(listify(ids))), None, params))
+    def items(self, ids: Ids, /, *, params: Mapping[str, Any] = {}) -> Items:
+        """Several items, by id or by address, one request each. Ids with no item are left out.
 
-    def user(self, name: str, **params: Any) -> Users:
-        """One user's profile, by username. Usernames are case-sensitive.
+        :param ids: Item ids, or the addresses of items.
+        """
+        ids = unique(_typed_id(id) for id in split_list(ids))
+        for id in ids:
+            segment(id)  # Refuses a bad one before the first request.
+        return Items(self, self._items(Fixed(ids), None, params))
+
+    def user(self, name: str, /, *, params: Mapping[str, Any] = {}) -> Users:
+        """One user's profile, by username.
 
         Only users who have posted something have a profile.
 
+        :param name: The username, or the address of the user's page. Upper and
+            lower case count.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        return Users(self, self._one(f"user/{_segment(name)}.json", "user", params))
+        return Users(self, self._user(_username(name), params))
+
+    def users(self, names: str | Iterable[str], /, *, params: Mapping[str, Any] = {}) -> Users:
+        """Several users' profiles, one request each. Unknown ones are left out.
+
+        :param names: Usernames or addresses, as for :meth:`user`.
+        """
+        found = map(_username, split_list(names))
+        return Users(self, several(found, lambda name: self._user(name, params), same=str))
 
     def search(
         self,
         query: str | None = None,
         *,
-        sort: str = "relevance",
+        sort: Literal["relevance", "date"] = "relevance",
         tags: str | Iterable[str] | None = None,
         author: str | None = None,
         story: int | str | None = None,
@@ -614,7 +619,7 @@ class HackerNews(Client):
         min_comments: int | None = None,
         numeric_filters: str | Iterable[str] | None = None,
         limit: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Items:
         """Items that match a search, from the search API.
 
@@ -629,19 +634,19 @@ class HackerNews(Client):
         search by relevance stops at 1,000; split it into periods with
         ``since`` and ``until`` to get more.
 
-        Times are a ``datetime``, a ``date``, an ISO 8601 string or seconds
-        since 1970.
+        ``since`` and ``until`` take a date or a time.
 
         :param query: Words to look for in titles, text, URLs and authors.
             Without it, every item that passes the filters.
         :param sort: ``relevance`` (best match first, then points and
             comments) or ``date`` (newest first).
-        :param tags: Only items with all of these tags: ``story``,
-            ``comment``, ``poll``, ``pollopt``, ``job``, ``ask_hn``,
-            ``show_hn`` or ``front_page``. A string is passed as it is, so
+        :param tags: Only items with all of these tags: ``story``, ``comment``,
+            ``poll``, ``pollopt``, ``job``, ``ask_hn``, ``show_hn`` or
+            ``front_page``. One value goes to the API as it is, so
             ``"(story,poll)"`` means either.
-        :param author: Only items posted by this user.
-        :param story: Only items under the story with this id: its comments.
+        :param author: Only items posted by this user, given as for :meth:`user`.
+        :param story: Only items under this story, its comments. Given as for
+            :meth:`item`.
         :param since: Only items posted at or after this time.
         :param until: Only items posted before this time.
         :param min_points: Only items with at least this many points.
@@ -652,15 +657,16 @@ class HackerNews(Client):
         """
         if sort not in ("relevance", "date"):
             raise ConfigurationError('sort must be "relevance" or "date"')
-        labels = [tags] if isinstance(tags, str) else list(tags or ())
-        if author:
-            labels.append(f"author_{author}")
+        refuse_empty(author=author, story=story)
+        labels = filled_list(tags)
+        if author is not None:
+            labels.append(f"author_{_username(author)}")
         if story is not None:
-            labels.append(f"story_{story}")
-        conditions = _conditions(numeric_filters)
+            labels.append(f"story_{_typed_id(story)}")
+        conditions = split_list(numeric_filters)
         for name, operator, value in (
-            ("created_at_i", ">=", _epoch(since)),
-            ("created_at_i", "<", _epoch(until)),
+            ("created_at_i", ">=", _seconds(since)),
+            ("created_at_i", "<", _seconds(until)),
             ("points", ">=", min_points),
             ("num_comments", ">=", min_comments),
         ):
@@ -674,5 +680,5 @@ class HackerNews(Client):
             **params,
         }
         if sort == "date":
-            return Items(self, _ByDate(Request("GET", "search_by_date", options), limit))
-        return Items(self, Paged(Request("GET", "search", options), self._page, limit))
+            return Items(self, self._dated(Request("GET", "search_by_date", options), limit))
+        return Items(self, Limited(Paged(Request("GET", "search", options), self._page), limit))

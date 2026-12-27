@@ -27,8 +27,11 @@ from socialreaper.platforms.hackernews import (
     Users,
     _Walk,
 )
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.query import Limited
+from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import HttpxTransport
+
+from .anonymiser import Anonymiser, Rule
 
 FIREBASE = "https://hacker-news.firebaseio.com/v0"
 SEARCH = "https://hn.algolia.com/api/v1"
@@ -171,7 +174,7 @@ def test_comments_limit_and_direct_replies(hn, first, collect):
 
 def test_thread_from_the_search_api(hn, collect):
     comments = collect(hn.item(STORY).comments())
-    thread = collect(hn.item(STORY).thread())
+    thread = collect(hn.item(STORY).conversation())
     assert {comment["id"] for comment in thread} == {comment["id"] for comment in comments}
     assert all(comment["story_id"] == STORY for comment in thread)
     by_id = {comment["id"]: comment for comment in thread}
@@ -366,7 +369,9 @@ def test_search_keywords_become_tags_and_numeric_filters():
         "points>=100,num_comments>=10",
         "hitsPerPage": "1000",
     }
-    client.search("rust", tags=["story", "show_hn"], since=1767225600, hitsPerPage=50).collect()
+    client.search(
+        "rust", tags=["story", "show_hn"], since=1767225600, params={"hitsPerPage": 50}
+    ).collect()
     assert transport.requests[1].params == {
         "query": "rust",
         "tags": "story,show_hn",
@@ -394,14 +399,40 @@ def test_search_arguments_are_checked():
     assert transport.requests == []
 
 
-def test_a_relevance_search_stops_at_the_cap():
+def test_a_relevance_search_stops_at_the_cap_with_a_warning(caplog):
     client, transport = offline(
         results(hits(500, 2_000_000), size=500, total=5000),
         results(hits(500, 1_999_500, start=500), page=1, size=500, total=5000),
         page_size=500,
     )
-    assert len(client.search("x").collect()) == 1000
+    iterator = iter(client.search("x"))
+    assert len(list(iterator)) == 1000
     assert [request.params.get("page") for request in transport.requests] == [None, "1"]
+    assert iterator.ended == "cap"
+    [message] = caplog.messages
+    assert message.startswith(
+        "hackernews: a search ends at its first 1,000 hits, and 5,000 match; sort it by date, or "
+        "split it into periods, to get the rest [GET search?query=x&"
+    )
+
+
+def test_a_search_has_no_warning_where_it_gives_every_hit(caplog):
+    client, _ = offline(results(hits(1000, 2_000_000), total=1000))
+    iterator = iter(client.search("x"))
+    assert len(list(iterator)) == 1000
+    assert (iterator.ended, caplog.messages) == ("complete", [])
+
+
+def test_a_search_by_date_without_the_dates_stops_at_the_cap(caplog):
+    # It goes on past the cap by the time of the last hit.
+    found = [{"objectID": str(n)} for n in range(1000)]
+    page = results(found, total=2345)
+    body = {**page.json(), "exhaustiveNbHits": False}
+    client, _ = offline(json_response(body))
+    iterator = iter(client.paginate("search_by_date", params={"attributesToRetrieve": "title"}))
+    assert len(list(iterator)) == 1000
+    assert iterator.ended == "cap"
+    assert "about 2,345 match; without created_at_i in the hits" in caplog.text
 
 
 def test_a_search_by_date_carries_on_past_the_cap():
@@ -526,10 +557,43 @@ def test_resuming_comments_repeats_only_the_parent():
     iterator = iter(query)
     assert next(iterator)["id"] == 2
     checkpoint = iterator.checkpoint
-    assert checkpoint["child"] == {"stack": [3, 4], "count": 1}
+    assert checkpoint["child"] == {"inner": {"stack": [3, 4]}, "count": 1}
     before = len(transport.requests)
     assert [c["id"] for c in query.resume(checkpoint)] == [4, 3]
     assert paths(transport)[before:] == ["item/1.json", "item/4.json", "item/3.json"]
+
+
+def test_comments_with_a_limit_of_zero_continue_when_the_limit_is_raised(tmp_path):
+    answers = {
+        "item/1.json": json_response({"id": 1, "type": "story", "time": 1, "kids": [2, 3]}),
+        "item/2.json": comment(2, kids=[4]),
+        "item/3.json": comment(3),
+        "item/4.json": comment(4),
+    }
+    client, transport = routed(answers)
+    progress = tmp_path / "item.json"
+
+    def run(limit: int) -> list[int]:
+        return [c["id"] for c in client.item(1).comments(limit=limit).resumable(progress)]
+
+    assert run(0) == []
+    assert paths(transport) == ["item/1.json"]
+    assert run(2) == [2, 4]
+    assert run(4) == [3]
+
+    # A search result has to be asked for its replies, which a limit of zero
+    # does not need.
+    hit = {"objectID": "1", "created_at_i": 1}
+    client, transport = routed(answers)
+    progress = tmp_path / "hit.json"
+
+    def walk(limit: int) -> list[int]:
+        return [c["id"] for c in Query(client, Limited(_Walk(hit), limit)).resumable(progress)]
+
+    assert walk(0) == []
+    assert transport.requests == []
+    assert walk(2) == [2, 4]
+    assert paths(transport) == ["item/1.json", "item/2.json", "item/4.json"]
 
 
 def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_path):
@@ -548,7 +612,7 @@ def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_p
     progress = tmp_path / "comments.json"
 
     def run(limit: int) -> list[int]:
-        return [c["id"] for c in Query(client, _Walk(story, limit)).resumable(progress)]
+        return [c["id"] for c in Query(client, Limited(_Walk(story), limit)).resumable(progress)]
 
     assert run(2) == [2, 3]
     assert run(4) == [4, 5]
@@ -559,13 +623,14 @@ def test_comments_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_p
 
 
 def test_a_checkpoint_of_another_query_is_refused():
-    other = {"parent": None, "child": {"request": {"method": "GET", "url": "item/2.json"}}}
+    page = {"request": {"method": "GET", "url": "item/2.json"}}
+    other = {"parent": None, "child": {"inner": page, "count": 0}}
     client, _ = routed({"item/1.json": json_response({"id": 1, "type": "story", "time": 1})})
     with pytest.raises(ConfigurationError, match="a comments step cannot continue"):
         client.item(1).comments().resume(other).collect()
     client, _ = offline()
-    with pytest.raises(ConfigurationError, match="a date-sorted search step cannot continue"):
-        client.search("x", sort="date").resume({"skip": 3}).collect()
+    with pytest.raises(ConfigurationError, match="a paged step cannot continue"):
+        client.search("x", sort="date").resume({"inner": {"skip": 3}, "count": 3}).collect()
 
 
 def test_a_query_string_in_a_path_goes_to_the_right_api_and_stays():
@@ -598,7 +663,7 @@ def test_comments_of_search_results_start_from_the_official_api():
     assert paths(transport) == ["search", "item/1.json", "item/2.json"]
 
 
-def test_thread_flattens_the_tree_and_skips_what_search_lacks():
+def test_conversation_flattens_the_tree_and_skips_what_search_lacks():
     tree = {
         "id": 2,
         "children": [
@@ -614,7 +679,7 @@ def test_thread_flattens_the_tree_and_skips_what_search_lacks():
             "items/2": json_response(tree),
         }
     )
-    thread = client.items([1, 2]).thread().collect()
+    thread = client.items([1, 2]).conversation().collect()
     assert [(c["id"], c["children"]) for c in thread] == [(3, [5]), (5, []), (4, [])]
     assert paths(transport) == ["item/1.json", "items/1", "item/2.json", "items/2"]
 
@@ -630,6 +695,15 @@ def test_lists_leave_out_missing_items_and_stop_at_the_limit():
     )
     assert [item["id"] for item in client.top(limit=2)] == [1, 3]
     assert paths(transport) == ["topstories.json", "item/1.json", "item/2.json", "item/3.json"]
+
+
+@pytest.mark.parametrize("name", ["new", "best", "ask", "show", "jobs"])
+def test_each_list_of_stories_has_a_path_of_its_own(name):
+    path = "jobstories.json" if name == "jobs" else f"{name}stories.json"
+    story = {"id": 7, "type": "story", "title": "A made-up story", "time": 1}
+    client, transport = routed({path: json_response([7, 8]), "item/7.json": json_response(story)})
+    assert getattr(client, name)(limit=1).collect() == [story]
+    assert paths(transport) == [path, "item/7.json"]
 
 
 def test_authors_are_looked_up_once_each():
@@ -692,6 +766,7 @@ def test_searches_running_together_on_one_client_are_spaced_out():
     assert client.stats.remaining is None
 
     client.search_interval = 2.0
+    assert client.search_interval == 2.0
     clock.now += 60
     asyncio.run(both())
     assert clock.sleeps[1:] == [pytest.approx(2.0)]
@@ -720,11 +795,13 @@ def test_a_search_by_date_gives_each_hit_once_across_the_cap_with_small_pages():
         )
 
     everything = [str(n) for n in range(1500)]
-    for page_size in (1, 2, 1000):
+    for page_size in (1, 2, 3, 1000):
         client = HackerNews(transport=MockTransport(answer), page_size=page_size)
         instant(client)
         ids = [hit["objectID"] for hit in client.search(sort="date")]
         assert ids == everything, page_size
+        query = client.paginate("search_by_date", params={"hitsPerPage": page_size})
+        assert [hit["objectID"] for hit in query] == everything, page_size
 
     # Resuming at the cap, or just after it, keeps what was given.
     client = HackerNews(transport=MockTransport(answer), page_size=1)
@@ -753,16 +830,14 @@ def test_a_search_by_date_stopped_by_its_limit_continues_when_the_limit_is_raise
     progress = tmp_path / "search.json"
 
     def run(limit: int) -> list[str]:
-        query = client.search("rust", sort="date", limit=limit, api_key="a-made-up-key")
+        query = client.search("rust", sort="date", limit=limit)
         return [hit["objectID"] for hit in query.resumable(progress)]
 
     assert run(4) == ["0", "1", "2", "3"]
-    assert "a-made-up-key" not in progress.read_text()
     transport.requests.clear()
     assert run(8) == ["4", "5", "6", "7"]
     (sent,) = transport.requests
     assert sent.params["page"] == "1"
-    assert sent.params["api_key"] == "a-made-up-key"
     transport.requests.clear()
     assert run(8) == []
     assert transport.requests == []
@@ -772,7 +847,7 @@ def test_query_types():
     client = HackerNews()
     assert isinstance(client.top(), Items)
     assert isinstance(client.item(1).comments(), Items)
-    assert isinstance(client.item(1).thread(), Items)
+    assert isinstance(client.item(1).conversation(), Items)
     assert isinstance(client.search("x"), Items)
     assert isinstance(client.search("x").authors(), Users)
     assert isinstance(client.user("x").submissions(), Items)

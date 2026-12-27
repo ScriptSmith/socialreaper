@@ -12,9 +12,6 @@ Pinterest answers 403 ``PINNER_DATA_ACCESS_DENIED`` when they read the boards
 or pins of a personal account, the token owner's own included. Business
 accounts are not affected.
 
-Checked against the production API on 17 December 2026 with a "production
-limited" test token of an application with Trial access.
-
 Needs an application that Pinterest has approved (see
 https://developers.pinterest.com/docs/getting-started/connect-app/) and an
 access token for it with the ``user_accounts:read``, ``boards:read`` and
@@ -30,24 +27,36 @@ and OAuth tokens 30 days. This client does not renew them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
-from typing import Any, ClassVar, Unpack
-from urllib.parse import quote
+from collections.abc import Generator, Iterable, Mapping
+from typing import Any, ClassVar, Literal, Unpack
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
 from ..exceptions import (
     ApiError,
-    ConfigurationError,
     ForbiddenError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Fixed, Item, Mapped, Node, Page, Paged, Query
+from ..query import (
+    Common,
+    Custom,
+    Fixed,
+    Item,
+    Limited,
+    Mapped,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+    _check_limit,
+)
 from ..ratelimit import RateLimit
-from ..util import compact, listify
+from ..util import compact, named, segment, split_list
 
 __all__ = ["Pinterest"]
 
@@ -59,6 +68,15 @@ PAGE_SIZE = 250
 TRENDS_LIMIT = 50
 
 SANDBOX_URL = "https://api-sandbox.pinterest.com/v5"
+
+#: Pinterest has a host for each country: pinterest.co.uk, de.pinterest.com, pinterest.com.au.
+SITES = ("pinterest.com", "pinterest.{country}", "{country}.pinterest.com")
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "pin": ("/pin/{id:d}/*", "/pin/{title}--{id:d}/*"),
+    # The address of a board has no id in it.
+    "board": (),
+}
 
 #: Pinterest's own error code for a request that went over a rate limit.
 RATE_LIMITED = 8
@@ -85,7 +103,7 @@ class Boards(_Query):
         limit: int | None = None,
         creative_types: Many = None,
         metrics: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Pins:
         """The pins on each board.
 
@@ -99,12 +117,12 @@ class Boards(_Query):
         options = _pin_options(creative_types, metrics)
         return self._each(
             lambda board: client._list(
-                f"boards/{_segment(self._key(board))}/pins", limit, {**options, **params}
+                f"boards/{segment(self._key(board))}/pins", limit, {**options, **params}
             ),
             Pins,
         )
 
-    def sections(self, *, limit: int | None = None, **params: Any) -> Sections:
+    def sections(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Sections:
         """The sections of each board.
 
         Pinterest describes a section with an ``id`` and a ``name`` only.
@@ -117,7 +135,7 @@ class Boards(_Query):
 
         def child(board: Item) -> Node[Item]:
             board_id = str(self._key(board))
-            listing = client._list(f"boards/{_segment(board_id)}/sections", limit, params)
+            listing = client._list(f"boards/{segment(board_id)}/sections", limit, params)
             return Mapped(listing, lambda section: {"board_id": board_id, **section})
 
         return self._each(child, Sections)
@@ -126,7 +144,7 @@ class Boards(_Query):
 class Sections(_Query):
     """Sections of boards, as :meth:`Boards.sections` returns them."""
 
-    def pins(self, *, limit: int | None = None, **params: Any) -> Pins:
+    def pins(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Pins:
         """The pins in each section.
 
         :param limit: Most pins per section.
@@ -134,7 +152,7 @@ class Sections(_Query):
         client = self._client
         return self._each(
             lambda section: client._list(
-                f"boards/{_segment(section['board_id'])}/sections/{_segment(section['id'])}/pins",
+                f"boards/{segment(section['board_id'])}/sections/{segment(section['id'])}/pins",
                 limit,
                 params,
             ),
@@ -145,18 +163,24 @@ class Sections(_Query):
 class Pins(_Query):
     """Pins."""
 
+    _common = Common(
+        id="id",
+        # A pin's own ``link`` is what it links to.
+        url=lambda pin: f"https://www.pinterest.com/pin/{segment(pin['id'])}/",
+        author="board_owner.username",
+        created_at="created_at",
+        title="title",
+        text="description",
+    )
+
 
 def _pin_options(creative_types: Many, metrics: bool) -> dict[str, Any]:
     return compact(
         {
-            "creative_types": listify(creative_types) or None,
+            "creative_types": split_list(creative_types) or None,
             "pin_metrics": True if metrics else None,
         }
     )
-
-
-def _segment(value: Any) -> str:
-    return quote(str(value), safe="")
 
 
 def _number(value: str | None) -> float | None:
@@ -171,6 +195,10 @@ def _number(value: str | None) -> float | None:
 
 class Pinterest(Client):
     """Client for Pinterest API v5. Reads the account that owns the token.
+
+    On the command line::
+
+        socialreaper pinterest boards pins --limit 20
 
     :param access_token: An access token for an approved application, with
         the ``user_accounts:read``, ``boards:read`` and ``pins:read`` scopes.
@@ -194,7 +222,7 @@ class Pinterest(Client):
     ) -> None:
         auth = BearerAuth(access_token or "")
         if not auth.value:
-            raise ConfigurationError("Pinterest needs an access_token")
+            raise _CredentialsError("Pinterest needs an access_token")
         if sandbox:
             options["base_url"] = SANDBOX_URL
         super().__init__(auth, **options)
@@ -257,15 +285,15 @@ class Pinterest(Client):
         if response.status == 429 or code == RATE_LIMITED:
             wait = self._reset_after(response)
             if wait is not None and wait > QUOTA_WAIT:
-                return self._fail(
+                return self._failure(
                     response, QuotaExceededError, message=message, code=code, retry_after=wait
                 )
-            return self._fail(
+            return self._failure(
                 response, RateLimitError, message=message, code=code, retry_after=wait
             )
         if response.status == 401 and code in NOT_ALLOWED:
-            return self._fail(response, ForbiddenError, message=message, code=code)
-        return self._fail(response, message=message, code=code)
+            return self._failure(response, ForbiddenError, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
@@ -279,15 +307,15 @@ class Pinterest(Client):
     def _list(self, path: str, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """A node for a list endpoint, asking for no bigger a page than ``limit`` needs."""
         query = {"page_size": self._page_size(limit, PAGE_SIZE), **params}
-        return Paged(Request("GET", path, query), self._page, limit)
+        return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object. Pinterest answers 404 if there is none."""
-        return Paged(Request("GET", path, params), self._object)
+        return Skippable(Paged(Request("GET", path, params), self._object))
 
     # -- starting points -----------------------------------------------------
 
-    def me(self, **params: Any) -> Query[Item]:
+    def me(self, *, params: Mapping[str, Any] = {}) -> Query[Item]:
         """The account that owns the access token.
 
         One item, with the username, the account type (``PINNER`` or
@@ -296,7 +324,11 @@ class Pinterest(Client):
         return Query(self, self._one("user_account", params))
 
     def boards(
-        self, *, limit: int | None = None, privacy: str | None = None, **params: Any
+        self,
+        *,
+        limit: int | None = None,
+        privacy: Literal["PUBLIC", "PROTECTED", "SECRET", "PUBLIC_AND_SECRET", "ALL"] | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Boards:
         """The account's boards, and group boards it collaborates on.
 
@@ -309,29 +341,29 @@ class Pinterest(Client):
             self, self._list("boards", limit, {**compact({"privacy": privacy}), **params})
         )
 
-    def board(self, id: str, **params: Any) -> Boards:
-        """One of the account's boards, by its numeric id.
+    def board(self, id: str, /, *, params: Mapping[str, Any] = {}) -> Boards:
+        """One of the account's boards, by id.
 
-        The id is the number in the API's own results, not the name in the
-        board's web address. Edges such as ``.pins()`` skip the lookup and go
-        straight to their own request.
+        Edges such as ``.pins()`` skip the lookup and go straight to their own
+        request.
 
+        :param id: The board's numeric id, as the API returns it, not the name
+            in its web address.
         :raises NotFoundError: When iterated, if there is no such board or it
             belongs to another account.
         """
-        query = Boards(self, self._one(f"boards/{_segment(id)}", params))
-        query._known = Fixed([{"id": str(id)}])
-        return query
+        node = self._one(f"boards/{segment(named(id, 'board', _ADDRESSES))}", params)
+        return Boards(self, node, known=Fixed([{"id": str(id)}]))
 
     def pins(
         self,
         *,
         limit: int | None = None,
-        filter: str | None = None,
+        filter: Literal["exclude_native", "exclude_repins", "has_been_promoted"] | None = None,
         creative_types: Many = None,
         include_protected: bool = False,
         metrics: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Pins:
         """The account's pins, whichever board they are on.
 
@@ -354,24 +386,27 @@ class Pinterest(Client):
         )
         return Pins(self, self._list("pins", limit, {**options, **params}))
 
-    def pin(self, id: str, *, metrics: bool = False, **params: Any) -> Pins:
-        """One of the account's pins, by its numeric id.
+    def pin(self, id: str, /, *, metrics: bool = False, params: Mapping[str, Any] = {}) -> Pins:
+        """One of the account's pins, by id or by its address.
 
+        :param id: The pin's numeric id, or its address,
+            ``https://www.pinterest.com/pin/<id>/``.
         :param metrics: Add 90-day and lifetime metrics, under ``pin_metrics``.
             Pinterest leaves them null on pins the account saved from others.
         :raises NotFoundError: When iterated, if there is no such pin or it
             belongs to another account.
         """
         options = _pin_options(None, metrics)
-        return Pins(self, self._one(f"pins/{_segment(id)}", {**options, **params}))
+        path = f"pins/{segment(named(id, 'pin', _ADDRESSES, *SITES))}"
+        return Pins(self, self._one(path, {**options, **params}))
 
     def trending_keywords(
         self,
         region: str = "US",
-        trend_type: str = "growing",
+        trend_type: Literal["growing", "monthly", "yearly", "seasonal"] = "growing",
         *,
         limit: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """Search terms that are trending on Pinterest as a whole, in one region.
 
@@ -388,6 +423,16 @@ class Pinterest(Client):
         :param trend_type: ``growing``, ``monthly``, ``yearly`` or ``seasonal``.
         :param limit: Most keywords to return. Pinterest gives 50 at most.
         """
+        _check_limit(limit)
         options = {} if limit is None else {"limit": max(1, min(limit, TRENDS_LIMIT))}
-        path = f"trends/keywords/{_segment(region)}/top/{_segment(trend_type)}"
-        return Query(self, Paged(Request("GET", path, {**options, **params}), self._page, limit))
+        path = f"trends/keywords/{segment(region)}/top/{segment(trend_type)}"
+        request = Request("GET", path, {**options, **params})
+
+        def keywords() -> Generator[Any, Any, None]:
+            # The list has no pages, and asking for fewer keywords does not
+            # make it end there. A run with a higher limit asks again, and
+            # Custom passes over the keywords that earlier runs gave.
+            response = yield from self._exchange(request)
+            yield from self._page(response).items
+
+        return Query(self, Limited(Custom(keywords), limit))

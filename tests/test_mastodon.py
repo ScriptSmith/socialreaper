@@ -28,7 +28,9 @@ from socialreaper import (
     ServerError,
 )
 from socialreaper.platforms.mastodon import Accounts, Links, Mastodon, Statuses, Tags
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 INSTANCE = "https://mastodon.social"
 API = f"{INSTANCE}/api/v1"
@@ -179,9 +181,11 @@ def test_status_and_who_interacted_with_it(mastodon, first, collect):
 
 
 def test_replies_and_ancestors(mastodon, collect):
+    conversation = collect(mastodon.status(REPLIED_TO).conversation())
+    assert conversation
+    assert conversation[0]["in_reply_to_id"] == REPLIED_TO
     replies = collect(mastodon.status(REPLIED_TO).replies())
-    assert replies
-    assert replies[0]["in_reply_to_id"] == REPLIED_TO
+    assert replies == [r for r in conversation if r["in_reply_to_id"] == REPLIED_TO]
     ancestors = collect(mastodon.status(SELF_REPLY).ancestors())
     assert [status["id"] for status in ancestors] == [SELF_REPLY_PARENT]
     assert ancestors[0]["account"]["id"] == MASTODON
@@ -219,7 +223,8 @@ def test_timeline(pairs, collect):
     assert second_page == {**first_page, "max_id": statuses[1]["id"]}
 
 
-def test_search_accounts(mastodon, collect):
+def test_search_accounts(mastodon, collect, monkeypatch):
+    monkeypatch.setattr("socialreaper.platforms.mastodon.SEARCH", 2)
     accounts = collect(mastodon.search_accounts("mastodon", limit=2))
     assert 0 < len(accounts) <= 2
     assert all(
@@ -227,7 +232,8 @@ def test_search_accounts(mastodon, collect):
     )
 
 
-def test_search_statuses_page_by_offset(singles, collect):
+def test_search_statuses_page_by_offset(singles, collect, monkeypatch):
+    monkeypatch.setattr("socialreaper.platforms.mastodon.SEARCH", 1)
     statuses = collect(singles.search_statuses("mastodon", account_id=MASTODON, limit=2))
     assert len(statuses) == 2
     assert len({status["id"] for status in statuses}) == 2
@@ -237,7 +243,8 @@ def test_search_statuses_page_by_offset(singles, collect):
     assert second_page == {**first_page, "offset": "1"}
 
 
-def test_search_hashtags(mastodon, collect):
+def test_search_hashtags(mastodon, collect, monkeypatch):
+    monkeypatch.setattr("socialreaper.platforms.mastodon.SEARCH", 2)
     tags = collect(mastodon.search_hashtags("mastodon", limit=2))
     assert 0 < len(tags) <= 2
     assert all("mastodon" in tag["name"].lower() for tag in tags)
@@ -366,25 +373,21 @@ def test_from_env_needs_the_instance_and_takes_a_token():
         Mastodon.from_env(environ={})
 
 
-@pytest.mark.parametrize(
-    ("given", "acct"),
-    [
-        ("someone", "someone"),
-        ("@someone", "someone"),
-        ("someone@example.social", "someone"),
-        ("@Someone@Example.Social", "Someone"),
-        ("someone@other.example", "someone@other.example"),
-        ("@someone@other.example", "someone@other.example"),
-        ("https://example.social/@someone", "someone"),
-        ("https://example.social/@someone@other.example", "someone@other.example"),
-        ("https://other.example/@someone", "someone@other.example"),
-        ("https://other.example/users/someone", "someone@other.example"),
-    ],
-)
-def test_account_names(given, acct):
-    client, transport = offline(json_response({"id": "1"}))
-    client.account(given).collect()
-    assert transport.requests[0].params == {"acct": acct}
+def test_several_accounts_by_name_and_by_id():
+    numbers = [str(n) for n in range(50)]
+    client, transport = offline(
+        json_response({"id": "99", "acct": "ann"}),
+        json_response([{"id": n} for n in sorted(numbers[:40]) if n != "7"]),
+        json_response([{"id": n} for n in numbers[40:]]),
+        json_response([{"id": "s1"}]),
+    )
+    query = client.accounts("@ann", ids=[*numbers, 3])
+    found = [account["id"] for account in query]
+    assert found == ["99", *(n for n in sorted(numbers[:40]) if n != "7"), *numbers[40:]]
+    by_name, *by_id = transport.requests
+    assert by_name.url.endswith("/api/v1/accounts/lookup")
+    assert [request.url for request in by_id] == [f"{HOME}/api/v1/accounts"] * 2
+    assert [request.params["id[]"] for request in by_id] == [numbers[:40], numbers[40:]]
 
 
 def test_account_arguments():
@@ -392,9 +395,11 @@ def test_account_arguments():
     for arguments in ({}, {"account": "someone", "id": "1"}):
         with pytest.raises(ConfigurationError, match="an account name or an id"):
             client.account(**arguments)
-    with pytest.raises(ConfigurationError, match="not the address of a profile"):
+    with pytest.raises(ConfigurationError, match="does not name one account"):
         client.account("https://example.social/about")
     with pytest.raises(ConfigurationError, match="not an account name"):
+        client.account("@@")
+    with pytest.raises(ConfigurationError, match="a name is empty"):
         client.account("@")
 
 
@@ -405,7 +410,6 @@ def test_account_arguments():
         "https://example.social/@someone/42",
         "https://example.social/@someone@other.example/42",
         "https://example.social/users/someone/statuses/42",
-        "https://example.social/web/statuses/42",
         "https://EXAMPLE.social/@someone/42/embed",
     ],
 )
@@ -422,7 +426,7 @@ def test_a_status_address_on_another_server_needs_a_token():
     client, transport = offline()
     with pytest.raises(ConfigurationError, match="needs an access_token"):
         client.status("https://other.example/@someone/42")
-    with pytest.raises(ConfigurationError, match="not a status id"):
+    with pytest.raises(ConfigurationError, match="does not name one status"):
         client.status("https://example.social/@someone")
     assert transport.requests == []
 
@@ -459,7 +463,7 @@ def test_an_invalid_token_is_an_authentication_error():
     assert "wrong" not in str(caught.value)
 
     client, _ = offline(
-        json_response({"error": "The access token was revoked"}, 401), access_token="revoked"
+        json_response({"error": "The access token was revoked"}, 401), access_token="old-token"
     )
     with pytest.raises(AuthenticationError, match="revoked"):
         client.account("Mastodon").collect()
@@ -480,7 +484,7 @@ def test_search_needs_a_token_to_page_or_resolve():
     body = {"error": "Search queries pagination is not supported without authentication"}
     client, _ = offline(json_response(body, 401))
     with pytest.raises(AuthenticationError, match="pagination is not supported"):
-        client.search_accounts("mastodon", offset=40).collect()
+        client.search_accounts("mastodon", params={"offset": 40}).collect()
 
 
 def test_a_missing_status_and_a_bad_parameter_and_a_missing_scope():
@@ -550,6 +554,14 @@ def test_throttling_without_a_date_header_uses_the_local_clock():
     )
     assert client.account("someone").collect() == [{"id": "1"}]
     assert sleeps(client) == [30.0]
+
+
+def test_throttling_by_a_window_that_has_ended_backs_off():
+    ended = {"X-RateLimit-Reset": "2026-12-16T07:55:00Z", "Date": "Wed, 16 Dec 2026 07:55:01 GMT"}
+    throttled = json_response({"error": "Too many requests"}, 429, ended)
+    client, _ = offline(throttled, throttled, json_response({"id": "1"}))
+    assert client.account("someone").collect() == [{"id": "1"}]
+    assert sleeps(client) == [1.0, 10.0]
 
 
 def test_throttling_without_any_headers_backs_off():
@@ -645,7 +657,7 @@ def test_min_id_gives_the_one_page_after_it():
         ),
         json_response([]),
     )
-    statuses = client.account(id="5").statuses(min_id="10")
+    statuses = client.account(id="5").statuses(params={"min_id": "10"})
     assert [status["id"] for status in statuses] == ["12", "11"]
     assert transport.requests[1].params == {"min_id": "10", "max_id": "11", "limit": "40"}
 
@@ -694,12 +706,24 @@ def test_the_directory_pages_by_an_offset_the_client_counts():
         json_response([]),
         page_size=2,
     )
-    assert [account["id"] for account in client.directory(order="new")] == ["1", "2", "3", "4"]
+    assert [account["id"] for account in client.directory(sort="new")] == ["1", "2", "3", "4"]
     assert [request.params for request in transport.requests] == [
         {"order": "new", "limit": "2"},
         {"order": "new", "limit": "2", "offset": "2"},
         {"order": "new", "limit": "2", "offset": "3"},
         {"order": "new", "limit": "2", "offset": "4"},
+    ]
+
+
+def test_what_the_directory_is_sorted_by_is_called_order_by_the_api():
+    client, transport = offline(*[json_response([]) for _ in range(3)])
+    client.directory().collect()
+    client.directory(sort="new").collect()
+    client.directory(params={"order": "new"}).collect()
+    assert [request.params for request in transport.requests] == [
+        {"order": "active", "limit": "80"},
+        {"order": "new", "limit": "80"},
+        {"order": "new", "limit": "80"},
     ]
 
 
@@ -714,20 +738,83 @@ def test_search_is_one_page_without_a_token_and_paged_with_one():
             }
         )
 
-    client, transport = offline(results("1", "2"), page_size=2)
+    client, transport = offline(results("1", "2"))
     assert [account["id"] for account in client.search_accounts("mastodon")] == ["1", "2"]
     assert len(transport.requests) == 1
 
     client, transport = offline(
-        results("1", "2"), results("3"), results(), page_size=2, access_token="user-token"
+        results("1", "2"), results("3"), results(), access_token="user-token"
     )
     found = client.search_accounts("mastodon", resolve=True)
     assert [account["id"] for account in found] == ["1", "2", "3"]
     assert [request.params for request in transport.requests] == [
-        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2"},
-        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2", "offset": "2"},
-        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "2", "offset": "3"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "40"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "40", "offset": "2"},
+        {"q": "mastodon", "type": "accounts", "resolve": "true", "limit": "40", "offset": "3"},
     ]
+
+
+SEARCHES = {
+    "accounts": lambda client, limit: client.search_accounts("x", limit=limit),
+    "statuses": lambda client, limit: client.search_statuses("x", limit=limit),
+    "hashtags": lambda client, limit: client.search_hashtags("x", limit=limit),
+}
+
+
+def matches(kind: str, *ids: int, muted: tuple[int, ...] = ()):
+    """An instance that finds ``ids``, and leaves out the muted ones after cutting a page."""
+
+    def answer(request):
+        start = int(request.params.get("offset", 0))
+        cut = ids[start : start + int(request.params["limit"])]
+        return json_response({kind: [{"id": n} for n in cut if n not in muted]})
+
+    return answer
+
+
+@pytest.mark.parametrize("kind", SEARCHES)
+@pytest.mark.parametrize("token", [None, "user-token"])
+def test_a_saved_search_continues_when_its_limit_is_raised(kind, token, tmp_path):
+    def run(limit: int | None) -> list[int]:
+        client, _ = answering(matches(kind, *range(9)), access_token=token)
+        found = SEARCHES[kind](client, limit).resumable(tmp_path / "search.json")
+        return [item["id"] for item in found]
+
+    assert run(2) == [0, 1]
+    assert run(5) == [2, 3, 4]
+
+
+@pytest.mark.parametrize("kind", SEARCHES)
+def test_a_page_size_does_not_cut_a_search_without_a_token_short(kind):
+    client, transport = answering(matches(kind, *range(9)))
+    client.page_size = 2
+    assert len(SEARCHES[kind](client, None).collect()) == 9
+    assert [request.params["limit"] for request in transport.requests] == ["40"]
+
+
+def test_a_search_with_a_limit_looks_past_the_statuses_left_out():
+    answer = matches("statuses", *range(9), muted=(0, 1))
+    client, _ = answering(answer, access_token="user-token")
+    assert client.search_statuses("x", limit=1).collect() == [{"id": 2}]
+
+
+def test_status_search_moves_on_by_the_page_it_asked_for():
+    # Mastodon cuts a page of statuses to the limit, then leaves out those of
+    # accounts the user mutes. Moving on by what came back would ask for some
+    # of the same statuses again.
+    statuses = [{"id": str(n), "muted": n % 7 == 0} for n in range(100)]
+
+    def answer(request):
+        start = int(request.params.get("offset", 0))
+        cut = statuses[start : start + int(request.params["limit"])]
+        shown = [status for status in cut if not status["muted"]]
+        return json_response({"accounts": [], "statuses": shown, "hashtags": []})
+
+    client, transport = answering(answer, access_token="user-token")
+    found = [status["id"] for status in client.search_statuses("x")]
+    assert found == [status["id"] for status in statuses if not status["muted"]]
+    offsets = [request.params.get("offset") for request in transport.requests]
+    assert offsets == [None, "40", "80", "120"]
 
 
 def test_page_sizes_follow_the_limit_and_the_endpoint():
@@ -753,11 +840,25 @@ def test_page_sizes_follow_the_limit_and_the_endpoint():
     assert sizes(lambda c: c.hashtag("python", limit=3), page_size=10) == "3"
 
 
+def test_local_and_remote_together_are_refused():
+    # Mastodon ignores each of the two when it is given both.
+    client, transport = offline(json_response([]))
+    for build in (
+        lambda: client.timeline(local=True, remote=True),
+        lambda: client.hashtag("python", local=True, remote=True),
+        lambda: client.search_hashtags("x").statuses(local=True, remote=True),
+    ):
+        with pytest.raises(ConfigurationError, match="local and remote"):
+            build()
+    client.timeline(remote=True).collect()
+    assert [request.params for request in transport.requests] == [{"remote": "true", "limit": "40"}]
+
+
 def test_extra_parameters_go_to_the_api_and_win():
     client, transport = offline(json_response([]), json_response([]))
-    client.account(id="1").statuses(tagged="#Python", since_id="100").collect()
+    client.account(id="1").statuses(tagged="#Python", params={"since_id": "100"}).collect()
     assert transport.requests[0].params == {"tagged": "Python", "since_id": "100", "limit": "40"}
-    client.hashtag("python", any="django", max_id="200", **{"any[]": "flask"}).collect()
+    client.hashtag("python", any="django", params={"any[]": "flask", "max_id": "200"}).collect()
     assert transport.requests[1].params == {"any[]": "flask", "max_id": "200", "limit": "40"}
 
 
@@ -782,19 +883,21 @@ def test_the_edges_of_a_boost_given_by_id_follow_the_status_it_boosts():
         if path == "statuses/B":
             return json_response({"id": "B", "reblog": {"id": "A"}})
         if path == "statuses/A/context":
-            return json_response({"ancestors": [], "descendants": [{"id": "r1"}]})
+            reply = {"id": "r1", "in_reply_to_id": "A"}
+            return json_response({"ancestors": [], "descendants": [reply]})
         return json_response({"ancestors": [], "descendants": []})
 
     client, transport = answering(answer)
     assert [s["id"] for s in client.status("B").replies()] == ["r1"]
     assert [s["id"] for s in client.status("B").limit(1).replies()] == ["r1"]
+    assert [s["id"] for s in client.status("B").conversation()] == ["r1"]
     assert {request.url for request in transport.requests} == {
         f"{HOME}/api/v1/statuses/B",
         f"{HOME}/api/v1/statuses/A/context",
     }
 
 
-def test_replies_and_ancestors_are_the_two_halves_of_the_context():
+def test_conversation_and_ancestors_are_the_two_halves_of_the_context():
     context = {
         "ancestors": [{"id": "1", "in_reply_to_id": None}, {"id": "2", "in_reply_to_id": "1"}],
         "descendants": [
@@ -809,9 +912,10 @@ def test_replies_and_ancestors_are_the_two_halves_of_the_context():
         )
     )
     status = client.status("3")
-    assert [s["id"] for s in status.replies()] == ["4", "5", "6"]
-    assert [s["id"] for s in status.replies(direct=True)] == ["4", "6"]
-    assert [s["id"] for s in status.replies(limit=2)] == ["4", "5"]
+    assert [s["id"] for s in status.conversation()] == ["4", "5", "6"]
+    assert [s["id"] for s in status.conversation(limit=2)] == ["4", "5"]
+    assert [s["id"] for s in status.replies()] == ["4", "6"]
+    assert [s["id"] for s in status.replies(limit=2)] == ["4", "6"]
     assert [s["id"] for s in status.ancestors()] == ["1", "2"]
     assert {request.url for request in transport.requests} == {
         f"{HOME}/api/v1/statuses/3",
@@ -855,6 +959,7 @@ def test_query_types():
     assert isinstance(client.account("a").following(), Accounts)
     assert isinstance(client.status("1"), Statuses)
     assert isinstance(client.status("1").replies(), Statuses)
+    assert isinstance(client.status("1").conversation(), Statuses)
     assert isinstance(client.status("1").ancestors(), Statuses)
     assert isinstance(client.status("1").reblogged_by(), Accounts)
     assert isinstance(client.status("1").favourited_by(), Accounts)

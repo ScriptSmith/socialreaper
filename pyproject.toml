@@ -1,6 +1,6 @@
 [project]
 name = "socialreaper"
-version = "2.0.0b1"
+version = "2.0.0b2"
 description = "Collect public data from social media platforms through their official APIs"
 readme = "README.md"
 license = "MIT"

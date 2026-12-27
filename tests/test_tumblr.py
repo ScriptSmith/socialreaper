@@ -29,13 +29,13 @@ from socialreaper import (
 )
 from socialreaper.platforms.tumblr import Blogs, Posts, Tumblr
 from socialreaper.testing import (
-    Anonymiser,
     FakeClock,
     MockTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 STAFF_UUID = "t:0aY0xL2Fi1OFJg4YxpmegQ"
 CHANGES_UUID = "t:WX5xItRbCiJH_GJDsIdhAQ"
@@ -239,7 +239,7 @@ def test_blog_posts_follow_pages(tumblr, collect, mode):
 
 def test_posts_of_one_type_oldest_first(tumblr, collect):
     tumblr.page_size = 2
-    posts = collect(tumblr.blog("staff").posts(type="photo", sort="asc", limit=3))
+    posts = collect(tumblr.blog("staff").posts(type="photo", order="asc", limit=3))
     assert len(posts) == 3
     assert len({post["id_string"] for post in posts}) == 3
     assert all(post["original_type"] == "photo" for post in posts)
@@ -251,14 +251,14 @@ def test_posts_of_one_type_oldest_first(tumblr, collect):
 def test_posts_with_all_of_several_tags(tumblr, collect):
     tags = ["features", "community"]
     tumblr.page_size = 1
-    posts = collect(tumblr.blog("staff").posts(tag=tags, sort="asc", limit=2))
+    posts = collect(tumblr.blog("staff").posts(tag=tags, order="asc", limit=2))
     assert 0 < len(posts) <= 2
     assert len({post["id_string"] for post in posts}) == len(posts)
     assert all(set(tags) <= set(post["tags"]) for post in posts)
 
 
 def test_posts_in_the_legacy_format_as_plain_text(tumblr, collect):
-    posts = collect(tumblr.blog("staff").posts(npf=False, filter="text", sort="asc", limit=2))
+    posts = collect(tumblr.blog("staff").posts(npf=False, filter="text", order="asc", limit=2))
     assert len(posts) == 2
     assert all(post["type"] != "blocks" and "content" not in post for post in posts)
     texts = [post.get("body") or post.get("caption") or "" for post in posts]
@@ -269,7 +269,7 @@ def test_posts_in_a_time_range(tumblr, collect):
     # The staff blog posted on 8, 15 and 16 May 2008, and only once in between.
     posts = collect(
         tumblr.blog("staff").posts(
-            after="2008-05-10", before=datetime(2008, 5, 16, tzinfo=UTC), sort="asc", limit=2
+            since="2008-05-10", until=datetime(2008, 5, 16, tzinfo=UTC), order="asc", limit=2
         )
     )
     assert [post["id_string"] for post in posts] == [OLD_STAFF_POST]
@@ -303,10 +303,11 @@ def test_post_notes(tumblr, collect, mode):
 
 
 def test_posts_chain_to_their_notes(tumblr, collect):
-    posts = tumblr.blog("staff").posts(sort="asc", limit=2)
-    notes = collect(posts.notes(limit=2).with_parent("post_id"))
+    posts = tumblr.blog("staff").posts(order="asc", limit=2)
+    # A reblog has a post_id of its own.
+    notes = collect(posts.notes(limit=2).with_parent("parent_post_id"))
     assert len(notes) == 4
-    assert len({note["post_id"] for note in notes}) == 2
+    assert len({note["parent_post_id"] for note in notes}) == 2
     assert all("type" in note and "timestamp" in note for note in notes)
 
 
@@ -348,7 +349,7 @@ def test_generic_calls(tumblr, fetch, collect):
 
 def test_resume_part_way_through(tumblr):
     tumblr.page_size = 1
-    query = tumblr.blog("staff").posts(sort="asc", limit=2)
+    query = tumblr.blog("staff").posts(order="asc", limit=2)
     everything = [post["id_string"] for post in query]
     iterator = iter(query)
     taken = [next(iterator)["id_string"]]
@@ -409,7 +410,7 @@ def test_the_key_is_a_query_parameter_and_stays_out_of_requests():
     assert sent.url == "https://api.tumblr.com/v2/blog/staff/info"
     assert sent.params == {"api_key": "the-api-key"}
     assert sent.headers["User-Agent"].startswith("socialreaper/")
-    assert "api_key" not in query._node.request.params
+    assert "api_key" not in query._node.node.request.params
 
 
 def test_a_bad_key():
@@ -493,6 +494,13 @@ def test_throttling_without_a_spent_window_waits_a_minute():
     client, _, clock = offline(throttled, bare, ok({"blog": {"name": "staff"}}))
     assert client.blog("staff").collect() == [{"name": "staff"}]
     assert clock.sleeps == [60.0, 60.0]
+
+
+def test_throttling_that_says_to_go_on_at_once_backs_off():
+    throttled = failure(429, "Limit Exceeded", [LIMIT_EXCEEDED], headers={"Retry-After": "0"})
+    client, _, clock = offline(throttled, throttled, ok({"blog": {"name": "staff"}}))
+    assert client.blog("staff").collect() == [{"name": "staff"}]
+    assert clock.sleeps == [1.0, 10.0]
 
 
 def test_an_empty_hourly_window_delays_the_next_request():
@@ -593,13 +601,32 @@ def test_a_next_link_replaces_the_place_the_request_started_from():
     client, transport, _ = offline(
         ok({"liked_posts": [{"id": 1}], "_links": link}), ok({"liked_posts": []})
     )
-    client.blog("staff").likes(after=1600000000, offset=0).collect()
+    client.blog("staff").likes(params={"offset": 0}).collect()
     assert transport.requests[1].params == {
         "limit": "20",
         "npf": "true",
         "before": "1700000000",
         "api_key": "the-api-key",
     }
+
+
+@pytest.mark.parametrize("until", [None, 1000])
+def test_likes_stop_at_since_which_tumblr_does_not_take_with_until(until):
+    def answer(request):
+        assert "after" not in request.params
+        before = int(request.params.get("before", 1001))
+        liked = [{"id": n, "liked_timestamp": n} for n in range(before - 1, before - 21, -1)]
+        link = next_link("blog/staff/likes", before=str(before - 20))
+        return ok({"liked_posts": liked, "_links": link})
+
+    transport = MockTransport(answer)
+    client = Tumblr("the-api-key", transport=transport)
+    likes = client.blog("staff").likes(since=950, until=until)
+    assert [post["id"] for post in likes] == list(range(1000 if until is None else 999, 950, -1))
+    assert len(transport.requests) == 3
+    assert len(client.blog("staff").likes(since=950, limit=5).collect()) == 5
+    with pytest.raises(ConfigurationError, match="is not a time"):
+        client.blog("staff").likes(since="last week")
 
 
 def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
@@ -612,7 +639,7 @@ def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
         ok({"posts": [{"id": 5, "timestamp": 500}]}),
         page_size=2,
     )
-    posts = client.blog("staff").posts(sort="asc", before=900, offset=0).collect()
+    posts = client.blog("staff").posts(order="asc", until=900, params={"offset": 0}).collect()
     assert [post["id"] for post in posts] == [1, 2, 3, 4, 5]
     assert transport.requests[1].params == {
         "limit": "2",
@@ -684,7 +711,7 @@ def test_format_options():
     client, transport, _ = offline(*[ok({"posts": [{"id": 1}]}) for _ in range(4)])
     client.blog("staff").posts().collect()
     client.blog("staff").posts(npf=False, filter="raw", notes_info=True, reblog_info=True).collect()
-    client.blog("staff").posts(type="photo", offset=40).collect()
+    client.blog("staff").posts(type="photo", params={"offset": 40}).collect()
     client.post("staff", 7, reblog_info=True).collect()
     plain, legacy, photo, single = transport.requests
     assert plain.params == {"limit": "20", "npf": "true", "api_key": "the-api-key"}
@@ -704,46 +731,33 @@ def test_format_options():
         "reblog_info": "true",
         "api_key": "the-api-key",
     }
-    with pytest.raises(ConfigurationError, match="npf=False"):
+    with pytest.raises(ConfigurationError, match="npf has to be false"):
         client.blog("staff").posts(filter="text")
-    with pytest.raises(ConfigurationError, match="npf=False"):
+    with pytest.raises(ConfigurationError, match="npf has to be false"):
         client.tagged("gif", filter="text")
+
+
+def test_order_is_called_sort_by_the_api():
+    client, transport, _ = offline(*[ok({"posts": []}) for _ in range(3)])
+    blog = client.blog("staff")
+    blog.posts().collect()
+    blog.posts(order="asc").collect()
+    blog.posts(params={"sort": "asc"}).collect()
+    assert [request.params.get("sort") for request in transport.requests] == [None, "asc", "asc"]
+    assert all("order" not in request.params for request in transport.requests)
 
 
 def test_times_become_unix_seconds():
     client, transport, _ = offline(*[ok({"posts": []}) for _ in range(3)], ok([]))
     blog = client.blog("staff")
-    blog.posts(before=datetime(2026, 1, 1, tzinfo=UTC), after="2025-01-01").collect()
-    blog.posts(before=date(2026, 1, 1), after=datetime(2025, 1, 1)).collect()
-    blog.likes(before=1767225600.9, after="1735689600").collect()
-    client.tagged("gif", before="2026-01-01T00:00:00+00:00").collect()
-    for sent in transport.requests[:3]:
+    blog.posts(since="2025-01-01", until=datetime(2026, 1, 1, tzinfo=UTC)).collect()
+    blog.posts(since=datetime(2025, 1, 1), until=date(2026, 1, 1)).collect()
+    blog.likes(since="1735689600", until=1767225600.9).collect()
+    client.tagged("gif", until="2026-01-01T00:00:00+00:00").collect()
+    for sent in transport.requests[:2]:
         assert (sent.params["before"], sent.params["after"]) == ("1767225600", "1735689600")
-    assert transport.requests[3].params["before"] == "1767225600"
-
-
-def test_blogs_can_be_named_in_several_ways():
-    names = {
-        "staff": "staff",
-        " @staff ": "staff",
-        "staff.tumblr.com": "staff.tumblr.com",
-        "staff.tumblr.com/post/1/a-post": "staff.tumblr.com",
-        "https://staff.tumblr.com/post/1/a-post": "staff.tumblr.com",
-        "https://www.davidslog.com/": "www.davidslog.com",
-        "https://www.tumblr.com/staff": "staff",
-        "https://www.tumblr.com/@staff/123": "staff",
-        "https://www.tumblr.com/blog/staff": "staff",
-        "https://www.tumblr.com/blog/view/staff/123": "staff",
-        STAFF_UUID: STAFF_UUID,
-    }
-    client, transport, _ = offline(*[ok({"blog": {}}) for _ in names])
-    for given in names:
-        client.blog(given).collect()
-    urls = [sent.url for sent in transport.requests]
-    assert urls == [f"https://api.tumblr.com/v2/blog/{name}/info" for name in names.values()]
-    for nothing in ("", "  ", "https://www.tumblr.com/", "@"):
-        with pytest.raises(ConfigurationError, match="does not name a blog"):
-            client.blog(nothing)
+    for sent in transport.requests[2:]:
+        assert sent.params["before"] == "1767225600"
 
 
 def test_a_post_that_is_not_there():
@@ -814,7 +828,16 @@ def test_a_featured_tag_is_paged_by_when_its_posts_were_featured():
     assert [sent.params.get("before") for sent in transport.requests] == [None, "900", "800"]
 
 
-def test_tagged_does_not_repeat_a_post_across_a_page_boundary():
+def tagged_ways(client: Tumblr) -> dict[str, Query]:
+    """The tag ``x`` read with ``tagged()`` and with ``paginate()``."""
+    return {
+        "tagged": client.tagged("x"),
+        "paginate": client.paginate("tagged", params={"tag": "x"}),
+    }
+
+
+@pytest.mark.parametrize("way", ["tagged", "paginate"])
+def test_tagged_does_not_repeat_a_post_across_a_page_boundary(way):
     # Tumblr does not always return a page in time order, so "before the
     # last post" can bring back an earlier one.
     client, transport, _ = offline(
@@ -822,11 +845,12 @@ def test_tagged_does_not_repeat_a_post_across_a_page_boundary():
         ok([{"id": 1, "timestamp": 100}, {"id": 0, "timestamp": 50}]),
         ok([]),
     )
-    assert [post["id"] for post in client.tagged("x")] == [3, 1, 2, 0]
+    assert [post["id"] for post in tagged_ways(client)[way]] == [3, 1, 2, 0]
     assert [sent.params.get("before") for sent in transport.requests] == [None, "200", "50"]
 
 
-def test_tagged_does_not_repeat_a_post_that_comes_back_pages_later():
+@pytest.mark.parametrize("way", ["tagged", "paginate"])
+def test_tagged_does_not_repeat_a_post_that_comes_back_pages_later(way):
     # A post older than the rest of its page comes back once the cursor
     # reaches its time, however many pages that takes.
     client, transport, _ = offline(
@@ -835,7 +859,7 @@ def test_tagged_does_not_repeat_a_post_that_comes_back_pages_later():
         ok([{"id": 5, "timestamp": 500}, {"id": 1, "timestamp": 100}, {"id": 0, "timestamp": 50}]),
         ok([]),
     )
-    assert [post["id"] for post in client.tagged("x")] == [9, 1, 8, 7, 6, 5, 0]
+    assert [post["id"] for post in tagged_ways(client)[way]] == [9, 1, 8, 7, 6, 5, 0]
     assert [sent.params.get("before") for sent in transport.requests] == [
         None,
         "800",
@@ -874,7 +898,7 @@ def test_tagged_keeps_its_limit_and_resumes_exactly():
     assert [next(iterator)["id"] for _ in range(3)] == [4, 2, 3]
     checkpoint = json.loads(json.dumps(iterator.checkpoint))
     # The next page asks for posts before 300, which can bring back 2 and 3 but not 4.
-    assert checkpoint["seen"] == {"2": 200, "3": 300}
+    assert checkpoint["inner"]["carry"] == {"2": 200, "3": 300}
     assert [post["id"] for post in query.resume(checkpoint)] == [1, 0]
     assert [sent.params.get("before") for sent in transport.requests] == [None, "300", "100"]
 
@@ -900,7 +924,7 @@ def test_tagged_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path
     progress = tmp_path / "tagged.json"
 
     def run(limit: int) -> list[int]:
-        query = client.tagged("x", limit=limit, api_key="a-made-up-key")
+        query = client.tagged("x", limit=limit, params={"api_key": "a-made-up-key"})
         return [post["id"] for post in query.resumable(progress)]
 
     assert run(2) == [0, 1]
@@ -916,8 +940,8 @@ def test_tagged_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path
 def test_tagged_refuses_a_checkpoint_of_another_query():
     client, transport, _ = offline()
     for other in ({"skip": 3}, {"parent": None, "child": None}):
-        with pytest.raises(ConfigurationError, match="a tagged step cannot continue"):
-            client.tagged("x").resume(other).collect()
+        with pytest.raises(ConfigurationError, match="a paged step cannot continue"):
+            client.tagged("x").resume({"inner": other, "count": 3}).collect()
     assert transport.requests == []
 
 
@@ -951,3 +975,26 @@ def test_query_types():
     assert isinstance(client.post("staff", 1), Posts)
     assert isinstance(client.tagged("gif"), Posts)
     assert isinstance(client.tagged("gif").notes(), Query)
+
+
+@pytest.mark.parametrize(
+    ("fields", "sent"),
+    [
+        (None, None),
+        ("title", "name,title"),
+        (["title", "name"], "title,name"),
+        ("url,name", "url,name"),
+    ],
+)
+def test_several_blogs_always_have_the_name_that_their_steps_need(fields, sent):
+    blog = json_response({"meta": {"status": 200}, "response": {"blog": {"name": "a"}}})
+    client, transport, _ = offline(blog, blog)
+    client.blogs("a,b", fields=fields).collect()
+    assert [request.params.get("fields[blogs]") for request in transport.requests] == [sent] * 2
+
+
+def test_blogs_with_a_uuid_are_told_apart_by_case():
+    blog = json_response({"meta": {"status": 200}, "response": {"blog": {"name": "a"}}})
+    client, transport, _ = offline(blog, blog)
+    client.blogs(["t:abC", "t:abc", "t:abC"]).collect()
+    assert len(transport.requests) == 2

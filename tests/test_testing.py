@@ -3,27 +3,43 @@
 from __future__ import annotations
 
 import asyncio
+import errno
+import importlib.util
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from socialreaper import Client, Request
 from socialreaper.auth import ClientCredentialsAuth
 from socialreaper.testing import (
+    _CREDENTIAL_NAMES,
     REDACTED,
-    Anonymiser,
     Cassette,
     CassetteMismatch,
     MockTransport,
     RecordingTransport,
     ReplayTransport,
-    Rule,
     Scrubber,
     instant,
     json_response,
 )
 from socialreaper.transport import TransportError
+
+from .anonymiser import (
+    Anonymiser,
+    Recording,
+    Rule,
+    _each_string,
+    _fake_handle,
+    _fake_url,
+    _scrub_emails,
+)
 
 SECRET = "sk-live-0123456789"
 
@@ -69,9 +85,7 @@ def test_scrubber_redacts_tokens_inside_next_page_urls():
 
 
 def test_scrubber_hides_every_credential_parameter_inside_links():
-    from socialreaper.http import CREDENTIAL_PARAMS
-
-    for name in sorted(CREDENTIAL_PARAMS):
+    for name in sorted(_CREDENTIAL_NAMES):
         link = f"https://graph.test/v1/me/posts?{name}=0123abcd4567ef&after=XYZ"
         assert Scrubber().text(link) == link.replace("0123abcd4567ef", REDACTED), name
 
@@ -269,6 +283,37 @@ def test_cassette_files_are_stable_and_readable(tmp_path):
     assert json.loads(text)["version"] == 1
 
 
+# Half of an emoji, as an API sends it when it cuts text off in the middle of one.
+CUT = "cut off \ud83d"
+
+
+def test_cassettes_keep_text_cut_off_in_the_middle_of_an_emoji(tmp_path):
+    body = {"text": CUT, "more": "é"}
+    request = Request.get("https://api.test/posts")
+    record(tmp_path, [(request, json_response({"text": "an earlier recording"}))])
+    path = record(tmp_path, [(request, json_response(body))])
+    assert "\\ud83d" in path.read_text(encoding="utf-8")
+    cassette = Cassette.load(path)
+    assert cassette.interactions[0]["response"]["json"] == body
+    assert ReplayTransport(cassette).send(request).json() == body
+
+
+def test_a_cassette_that_cannot_be_written_keeps_the_old_file(tmp_path, monkeypatch):
+    path = record(tmp_path, [(Request.get("https://api.test/a"), json_response({"a": 1}))])
+    before = path.read_bytes()
+
+    def disk_full(self, target):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    cassette = Cassette.load(path)
+    cassette.interactions *= 2
+    monkeypatch.setattr(Path, "replace", disk_full)
+    with pytest.raises(OSError, match="No space"):
+        cassette.save()
+    assert path.read_bytes() == before
+    assert list(path.parent.iterdir()) == [path]
+
+
 def test_empty_values_under_sensitive_names_are_kept():
     assert Scrubber().value({"stream": {"key": "", "token": None, "secret": "x1"}}) == {
         "stream": {"key": "", "token": None, "secret": REDACTED}
@@ -302,7 +347,7 @@ def person(id, handle, **more):
 
 
 def anonymised(*interactions, anonymiser=PEOPLE):
-    cassette = Cassette("unused.json", json.loads(json.dumps(interactions)))
+    cassette = Recording("unused.json", json.loads(json.dumps(interactions)))
     anonymiser.cassette(cassette)
     assert cassette.anonymised
     return cassette.interactions
@@ -340,6 +385,14 @@ def test_anonymiser_replaces_people_the_test_did_not_ask_for():
     # The id is swapped wherever it appears, so a follow-up request still matches.
     assert second["response"]["json"]["next"] == fake["id"]
     assert fake["id"] in second["response"]["headers"]["link"]
+
+
+def test_anonymiser_takes_text_cut_off_in_the_middle_of_an_emoji():
+    stranger = person("7735920001", "alice.example.social", name=f"Alice {CUT}", bio=CUT)
+    [interaction] = anonymised(exchange("https://api.example/followers", body=stranger))
+    fake = interaction["response"]["json"]
+    assert fake["name"].startswith("Person ")
+    assert "\ud83d" not in fake["name"] + fake["bio"]
 
 
 def test_anonymiser_swaps_ids_in_later_requests_and_keeps_their_form():
@@ -420,8 +473,6 @@ def test_anonymiser_swaps_an_id_whether_it_is_a_number_or_a_string():
     ],
 )
 def test_stand_in_handles_keep_the_server_and_none_of_the_name(handle, kept):
-    from socialreaper.testing import _fake_handle
-
     fake = _fake_handle(handle)
     assert fake.endswith(kept)
     assert "dana" not in fake
@@ -429,10 +480,100 @@ def test_stand_in_handles_keep_the_server_and_none_of_the_name(handle, kept):
 
 
 def test_anonymiser_details():
-    from socialreaper.testing import _each_string, _fake_url, _scrub_emails
-
     assert _fake_url("https://dana-smith.example/me.jpg").startswith("https://example.com/")
     assert _fake_url("https://dana-smith.example/me.jpg").endswith(".jpg")
     assert _each_string(["https://a.test/1", 2], _fake_url)[0].startswith("https://example.com/")
     assert _scrub_emails("git@github.com:dana/repo.git") == "git@github.com:dana/repo.git"
     assert _scrub_emails("mail dana@mail.test.") == "mail someone@example.com."
+
+
+# -- this suite's own cassettes ------------------------------------------------
+
+SUITE = """
+import os
+
+import pytest
+
+from socialreaper import HackerNews
+from socialreaper.testing import MockTransport, json_response
+
+from . import conftest
+from .anonymiser import Anonymiser, Rule
+
+ANONYMISE = Anonymiser(Rule(lambda item: "by" in item, names=["by"]))
+
+
+@pytest.fixture
+def hn(make_client, monkeypatch):
+    real = MockTransport(lambda request: json_response({"id": 1, "by": "the API"}))
+    monkeypatch.setattr(conftest, "HttpxTransport", lambda tls: real)
+    return make_client(HackerNews, anonymise=ANONYMISE)
+
+
+def test_item(hn):
+    assert hn.item(1).first()["by"].startswith(os.environ["BY"])
+
+
+def test_story(make_client):
+    make_client(HackerNews)
+
+
+def test_other():
+    pytest.skip("another reason")
+"""
+
+
+@pytest.fixture
+def suite(tmp_path):
+    """Runs pytest on two tests that need a cassette, with this suite's conftest.py."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("__init__.py", "anonymiser.py", "conftest.py"):
+        shutil.copy(Path(__file__).with_name(name), tests)
+    (tests / "test_suite.py").write_text(SUITE, encoding="utf-8")
+    environ = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
+
+    def run(*options: str, by: str = "nobody") -> str:
+        command = [sys.executable, "-m", "pytest", "-ra", "-p", "no:cacheprovider", *options]
+        result = subprocess.run(  # noqa: S603 - runs this interpreter
+            command,
+            cwd=tmp_path,
+            env={**environ, "BY": by},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+    return run
+
+
+def test_recorded_tests_without_a_cassette_are_counted_in_one_line(suite):
+    runs = [()]
+    if importlib.util.find_spec("xdist"):
+        runs.append(("-n", "2"))
+    for options in runs:
+        lines = [line for line in suite(*options).splitlines() if line.startswith("SKIPPED")]
+        recorded, other = sorted(lines, key=lambda line: "another reason" in line)
+        assert re.match(r"SKIPPED \[4\] tests.conftest\.py:1: no cassette for a recorded", recorded)
+        assert "docs/development/index.md" in recorded
+        assert re.match(r"SKIPPED \[1\] tests.test_suite\.py:\d+: another reason", other)
+
+
+def test_a_recording_goes_before_the_cassette_written_by_hand_and_never_over_it(suite, tmp_path):
+    byhand = tmp_path / "tests" / "handwritten" / "hackernews" / "test_item.json"
+    recording = tmp_path / "tests" / "cassettes" / "hackernews" / "test_item.json"
+    request = {"method": "GET", "url": "https://hacker-news.firebaseio.com/v0/item/1.json"}
+    response = {"status": 200, "headers": {}, "json": {"id": 1, "by": "an invented name"}}
+    byhand.parent.mkdir(parents=True)
+    Cassette(byhand, [{"request": request, "response": response}], "Written by hand").save()
+    before = byhand.read_bytes()
+    test = "tests/test_suite.py::test_item"
+    assert "2 passed" in suite(test, "--anonymise", by="an invented name")
+    assert not recording.parent.exists()
+
+    suite(f"{test}[sync]", "--record", by="the API")
+    assert Recording.load(recording).anonymised
+    assert "2 passed" in suite(test, by="Person ")
+    assert byhand.read_bytes() == before

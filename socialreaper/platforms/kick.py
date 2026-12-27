@@ -15,17 +15,34 @@ follower lists, and no search for channels.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, ClassVar, Unpack
 
 from ..auth import Auth, BearerAuth, ClientCredentialsAuth
 from ..client import Client, ClientOptions
-from ..exceptions import ApiError, ConfigurationError, ForbiddenError, NotFoundError
+from ..exceptions import (
+    ApiError,
+    ConfigurationError,
+    ForbiddenError,
+    NotFoundError,
+    _CredentialsError,
+)
 from ..http import Request, Response
 from ..openapi import OpenAPI, Operation
-from ..query import Concat, Fixed, Item, Limited, Nested, Node, Page, Paged, Query
-from ..util import chunks, listify, unique
+from ..query import (
+    Concat,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
+from ..util import chunks, filled, filled_list, handle, named, split_list, unique
 
 __all__ = ["Kick"]
 
@@ -52,6 +69,16 @@ CATEGORY_FILTER = 25
 #: The largest page of categories or livestreams.
 PAGE = 1000
 
+#: The host of Kick's website.
+SITE = "kick.com"
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "channel": ("/{slug}",),
+    # No address has the id of one of these.
+    "user": (),
+    "category": (),
+}
+
 # A valid app token gets the same 401 on these as a bad token gets anywhere.
 _USER_TOKEN_ONLY = ("/v1/kicks/", "/v1/channels/rewards", "/v1/ads/")
 
@@ -66,15 +93,15 @@ class Channels(_Query):
     def _key(self, item: Item) -> Any:
         return _user_id(item)
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who owns each channel."""
         return _users_of(self, params)
 
-    def livestreams(self, **params: Any) -> Livestreams:
+    def livestreams(self, *, params: Mapping[str, Any] = {}) -> Livestreams:
         """The livestream of each channel that is on air now."""
         return _livestreams_of(self, params)
 
-    def categories(self, **params: Any) -> Categories:
+    def categories(self, *, params: Mapping[str, Any] = {}) -> Categories:
         """The category each channel is streaming in. Channels that are off air have none."""
         return _categories_of(self, params)
 
@@ -85,11 +112,11 @@ class Users(_Query):
     def _key(self, item: Item) -> Any:
         return _user_id(item)
 
-    def channels(self, **params: Any) -> Channels:
+    def channels(self, *, params: Mapping[str, Any] = {}) -> Channels:
         """Each user's channel."""
         return _channels_of(self, params)
 
-    def livestreams(self, **params: Any) -> Livestreams:
+    def livestreams(self, *, params: Mapping[str, Any] = {}) -> Livestreams:
         """The livestream of each user who is on air now."""
         return _livestreams_of(self, params)
 
@@ -101,15 +128,15 @@ class Livestreams(_Query):
         # Every edge from a livestream starts from its broadcaster.
         return _user_id(item)
 
-    def channels(self, **params: Any) -> Channels:
+    def channels(self, *, params: Mapping[str, Any] = {}) -> Channels:
         """The channel each livestream is on, with its description and subscriber counts."""
         return _channels_of(self, params)
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who is broadcasting each livestream."""
         return _users_of(self, params)
 
-    def categories(self, **params: Any) -> Categories:
+    def categories(self, *, params: Mapping[str, Any] = {}) -> Categories:
         """The category each livestream is in."""
         return _categories_of(self, params)
 
@@ -122,7 +149,7 @@ class Categories(_Query):
         *,
         limit: int | None = None,
         language: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Livestreams:
         """The livestreams on air in each category, longest-running first.
 
@@ -130,13 +157,20 @@ class Categories(_Query):
         :param language: Only livestreams in this language or these, as codes such as ``en``.
         """
         client = self._client
-        filters = {"language_code": listify(language) or None, **params}
+        filters = {"language_code": split_list(language) or None, **params}
         return self._each(
             lambda category: client._list(
                 LIVESTREAMS, limit, {"category_id": self._key(category), **filters}
             ),
             Livestreams,
         )
+
+
+def _slug(value: Any) -> str:
+    """The slug of a channel, from the slug or the address of the channel."""
+    if "?clip=" in str(value):
+        raise ConfigurationError(f"{value!r} is the address of a clip: give the channel's slug")
+    return handle(named(value, "channel", _ADDRESSES, SITE))
 
 
 def _user_id(item: Item) -> Any:
@@ -147,61 +181,39 @@ def _user_id(item: Item) -> Any:
     return item.get("broadcaster_user_id") or item.get("user_id")
 
 
-def _user_ids(items: Iterable[Item]) -> list[Any]:
-    return unique(found for found in map(_user_id, items) if found is not None)
+def _category_id(item: Item) -> Any:
+    """The id of the category that a channel or a livestream is in, if it is in one."""
+    category = item.get("category")
+    # A channel that is off air has a category with id 0.
+    return category.get("id") or None if isinstance(category, dict) else None
 
 
-def _channels_of(query: _Query, params: dict[str, Any]) -> Channels:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(
-            CHANNELS, "broadcaster_user_id", _user_ids(items), CHANNEL_BATCH, params
-        ),
-        Channels,
-        batch=CHANNEL_BATCH,
-    )
+def _channels_of(query: _Query, params: Mapping[str, Any]) -> Channels:
+    fetch = query._client._fetch(CHANNELS, "broadcaster_user_id", params)
+    return query._look_up(fetch, Channels, size=CHANNEL_BATCH, has=_user_id)
 
 
-def _users_of(query: _Query, params: dict[str, Any]) -> Users:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(USERS, "id", _user_ids(items), USER_BATCH, params),
-        Users,
-        batch=USER_BATCH,
-    )
+def _users_of(query: _Query, params: Mapping[str, Any]) -> Users:
+    fetch = query._client._fetch(USERS, "id", params)
+    return query._look_up(fetch, Users, size=USER_BATCH, has=_user_id)
 
 
-def _livestreams_of(query: _Query, params: dict[str, Any]) -> Livestreams:
-    client = query._client
-    return query._each(
-        lambda items: client._lookup(
-            USER_LIVESTREAMS, "user_id", _user_ids(items), LIVESTREAM_BATCH, params
-        ),
-        Livestreams,
-        batch=LIVESTREAM_BATCH,
-    )
+def _livestreams_of(query: _Query, params: Mapping[str, Any]) -> Livestreams:
+    fetch = query._client._fetch(USER_LIVESTREAMS, "user_id", params)
+    return query._look_up(fetch, Livestreams, size=LIVESTREAM_BATCH, has=_user_id)
 
 
-def _categories_of(query: _Query, params: dict[str, Any]) -> Categories:
-    client = query._client
-
-    def child(items: list[Item]) -> Node[Item]:
-        found = (item.get("category") for item in items)
-        # A channel that is off air has a category with id 0.
-        ids = unique(c["id"] for c in found if isinstance(c, dict) and c.get("id"))
-        return client._lookup(CATEGORIES, "id", ids, CATEGORY_BATCH, params)
-
-    # The category is inside the item, so a stand-in that only holds an id
-    # (see Kick.channel) cannot take the item's place here.
-    return Categories(client, Nested(query._node, child, batch=CATEGORY_BATCH))
-
-
-def _capped(node: Node[Item], limit: int | None) -> Node[Item]:
-    return node if limit is None else Limited(node, limit)
+def _categories_of(query: _Query, params: Mapping[str, Any]) -> Categories:
+    fetch = query._client._fetch(CATEGORIES, "id", params)
+    return query._look_up(fetch, Categories, size=CATEGORY_BATCH, wants=_category_id)
 
 
 class Kick(Client):
     """Client for the Kick public API.
+
+    On the command line::
+
+        socialreaper kick categories chess livestreams --limit 20
 
     :param client_id: The app's client id.
     :param client_secret: The app's client secret. The client uses the two to
@@ -218,6 +230,7 @@ class Kick(Client):
     # Kick does not publish its rate limits or report them in headers.
     min_interval: ClassVar[float] = 1.0
     openapi_url: ClassVar[str | None] = "https://api.kick.com/swagger/doc.json"
+    _page_size_param: ClassVar[str | None] = "limit"
 
     TOKEN_URL: ClassVar[str] = "https://id.kick.com/oauth/token"
 
@@ -233,7 +246,7 @@ class Kick(Client):
         elif client_id and client_secret:
             auth = ClientCredentialsAuth(self.TOKEN_URL, client_id, client_secret)
         else:
-            raise ConfigurationError(
+            raise _CredentialsError(
                 "Kick needs a client_id and a client_secret, or an access_token"
             )
         super().__init__(auth, **options)
@@ -275,10 +288,10 @@ class Kick(Client):
             and any(part in response.request.url for part in _USER_TOKEN_ONLY)
         ):
             # Kick says no more than "Unauthorized", but a new app token would not help.
-            return self._fail(
+            return self._failure(
                 response, ForbiddenError, message="this endpoint needs a user access token"
             )
-        return self._fail(response, message=message)
+        return self._failure(response, message=message)
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
@@ -293,7 +306,7 @@ class Kick(Client):
     def _list(self, path: str, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one of the two endpoints that have pages."""
         request = Request("GET", path, {"limit": self._page_size(limit, PAGE), **params})
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     def _lookup(
         self,
@@ -304,13 +317,16 @@ class Kick(Client):
         params: Mapping[str, Any] | None = None,
     ) -> Node[Item]:
         """A node that looks objects up by id or slug, ``size`` per request."""
-        if not values:
-            return Fixed([])
-        if len(values) <= size:
-            return Paged(Request("GET", path, {field: list(values), **(params or {})}), self._page)
-        return Concat(
-            [self._lookup(path, field, part, size, params) for part in chunks(values, size)]
-        )
+        lookup = Lookup(Fixed(unique(values)), self._fetch(path, field, params or {}), size)
+        if field == "slug":
+            return replace(lookup, has=lambda item: item.get("slug"), same=str.casefold)
+        return lookup if path == CATEGORIES else replace(lookup, has=_user_id)
+
+    def _fetch(
+        self, path: str, field: str, params: Mapping[str, Any]
+    ) -> Callable[[list[Any]], Node[Item]]:
+        """What makes the node for the objects with some ids, in one request."""
+        return lambda ids: Paged(Request("GET", path, {field: ids, **params}), self._page)
 
     def _one(self, path: str, what: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist. Kick answers 200 and no data if not."""
@@ -318,15 +334,19 @@ class Kick(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
 
     # -- starting points -----------------------------------------------------
 
     def channel(
-        self, slug: str | None = None, *, id: int | str | None = None, **params: Any
+        self,
+        slug: str | None = None,
+        *,
+        id: int | str | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Channels:
         """One channel, by its slug or by the id of the user who owns it.
 
@@ -334,57 +354,68 @@ class Kick(Client):
         With ``id``, edges such as ``.livestreams()`` skip the lookup and go
         straight to their own request.
 
-        :param slug: The channel's slug.
+        :param slug: The channel's slug, or its address.
         :param id: The broadcaster's user id, instead of a slug.
         :raises NotFoundError: When iterated, if there is no such channel.
         """
         if (slug is None) == (id is None):
             raise ConfigurationError("give a slug or an id")
-        selector = {"slug": slug} if slug is not None else {"broadcaster_user_id": id}
-        query = Channels(self, self._one(CHANNELS, "channel", {**selector, **params}))
-        if id is not None:
-            query._known = Fixed([{"broadcaster_user_id": id}])
-        return query
+        selector = (
+            {"slug": _slug(slug)} if slug is not None else {"broadcaster_user_id": filled(id)}
+        )
+        node = self._one(CHANNELS, "channel", {**selector, **params})
+        known = None if id is None else Fixed([{"broadcaster_user_id": id}])
+        return Channels(self, node, known=known)
 
-    def channels(self, slugs: Many = None, *, ids: Ids = None, **params: Any) -> Channels:
+    def channels(
+        self, slugs: Many = None, *, ids: Ids = None, params: Mapping[str, Any] = {}
+    ) -> Channels:
         """Several channels, by slug or by broadcaster user id. Unknown ones are left out.
 
         Kick returns them in its own order, not the order asked for.
 
-        :param slugs: Channel slugs.
+        :param slugs: The slugs or the addresses of channels.
         :param ids: Broadcaster user ids.
         """
+        names = [_slug(slug) for slug in split_list(slugs)]
         nodes = [
-            self._lookup(CHANNELS, "slug", listify(slugs), CHANNEL_BATCH, params),
-            self._lookup(CHANNELS, "broadcaster_user_id", listify(ids), CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "slug", names, CHANNEL_BATCH, params),
+            self._lookup(CHANNELS, "broadcaster_user_id", split_list(ids), CHANNEL_BATCH, params),
         ]
         return Channels(self, Concat(nodes))
 
-    def user(self, id: int | str, **params: Any) -> Users:
+    def user(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Users:
         """One user by id.
 
         An app token gets the id, name and profile picture. Kick has no
         lookup of users by name: start from :meth:`channel` and follow
         ``.users()`` instead.
 
+        :param id: The numeric user id.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        query = Users(self, self._one(USERS, "user", {"id": id, **params}))
-        query._known = Fixed([{"user_id": id}])
-        return query
+        node = self._one(USERS, "user", {"id": named(id, "user", _ADDRESSES), **params})
+        return Users(self, node, known=Fixed([{"user_id": id}]))
 
-    def users(self, ids: Ids, **params: Any) -> Users:
-        """Several users by id. Unknown ones are left out."""
-        return Users(self, self._lookup(USERS, "id", listify(ids), USER_BATCH, params))
+    def users(self, ids: Ids, /, *, params: Mapping[str, Any] = {}) -> Users:
+        """Several users by id. Unknown ones are left out.
 
-    def category(self, id: int | str, **params: Any) -> Categories:
+        :param ids: Numeric user ids.
+        """
+        numbers = [named(id, "user", _ADDRESSES) for id in split_list(ids)]
+        return Users(self, self._lookup(USERS, "id", numbers, USER_BATCH, params))
+
+    def category(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Categories:
         """One category by id.
 
+        :param id: The category's numeric id. :meth:`categories` finds it by
+            name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
-        query = Categories(self, self._one(CATEGORIES, "category", {"id": id, **params}))
-        query._known = Fixed([{"id": id}])
-        return query
+        node = self._one(
+            CATEGORIES, "category", {"id": named(id, "category", _ADDRESSES), **params}
+        )
+        return Categories(self, node, known=Fixed([{"id": id}]))
 
     def categories(
         self,
@@ -392,13 +423,13 @@ class Kick(Client):
         *,
         ids: Ids = None,
         limit: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Categories:
         """Categories, in order of id: all of them, those found by name, or a lookup by id.
 
         Kick also takes a ``tag`` parameter here. What it matches is not
-        documented, and when tried it returned categories that do not list
-        the tag, so it has no keyword of its own. Pass ``tag=...`` to try it.
+        documented, and it can return categories that do not list the tag, so it
+        is not among the arguments here. It can be given in ``params``.
 
         :param name: Only categories whose name starts with this text, or with
             any of several. Case is ignored. Kick asks for at least three
@@ -407,12 +438,12 @@ class Kick(Client):
             out. Cannot be combined with ``name``.
         :param limit: Most categories to return.
         """
-        names = listify(name)
+        names = filled_list(name)
         if ids is not None:
             if names:
                 raise ConfigurationError("ids cannot be combined with name")
-            node = self._lookup(CATEGORIES, "id", listify(ids), CATEGORY_BATCH, params)
-            return Categories(self, _capped(node, limit))
+            node = self._lookup(CATEGORIES, "id", split_list(ids), CATEGORY_BATCH, params)
+            return Categories(self, Limited(node, limit))
         filters = {"name": names or None, **params}
         return Categories(self, self._list(CATEGORIES, limit, filters))
 
@@ -423,7 +454,7 @@ class Kick(Client):
         category_id: Ids = None,
         language: Many = None,
         broadcaster_user_id: Ids = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Livestreams:
         """Livestreams that are on air now, longest-running first.
 
@@ -432,21 +463,30 @@ class Kick(Client):
         once. Viewer counts are as of the request that returned them.
 
         :param limit: Most livestreams to return.
-        :param category_id: Only livestreams in this category or these.
+        :param category_id: Only livestreams in this category or these. One
+            request filters by at most 25, and more are asked for 25 at a
+            time. Each group's livestreams then come after the group
+            before's, so the list as a whole is not longest-running first,
+            and a ``limit`` can be reached before the later groups are asked
+            for.
         :param language: Only livestreams in this language or these, as codes such as ``en``.
         :param broadcaster_user_id: Only the livestreams of these users. Cannot
             be combined with ``category_id`` or ``language``.
         """
-        categories, languages = listify(category_id), listify(language)
+        categories, languages = split_list(category_id), split_list(language)
         if broadcaster_user_id is not None:
             if categories or languages:
                 raise ConfigurationError(
                     "broadcaster_user_id cannot be combined with category_id or language"
                 )
             node = self._lookup(
-                USER_LIVESTREAMS, "user_id", listify(broadcaster_user_id), LIVESTREAM_BATCH, params
+                USER_LIVESTREAMS,
+                "user_id",
+                split_list(broadcaster_user_id),
+                LIVESTREAM_BATCH,
+                params,
             )
-            return Livestreams(self, _capped(node, limit))
+            return Livestreams(self, Limited(node, limit))
         filters = {"language_code": languages or None, **params}
         if len(categories) <= CATEGORY_FILTER:
             filters = {"category_id": categories or None, **filters}
@@ -455,8 +495,8 @@ class Kick(Client):
             self._list(LIVESTREAMS, limit, {"category_id": list(part), **filters})
             for part in chunks(categories, CATEGORY_FILTER)
         ]
-        return Livestreams(self, _capped(Concat(nodes), limit))
+        return Livestreams(self, Limited(Concat(nodes), limit))
 
-    def livestream_stats(self, **params: Any) -> Query[Item]:
+    def livestream_stats(self, *, params: Mapping[str, Any] = {}) -> Query[Item]:
         """How many livestreams are on air across Kick, as one item with ``total_count``."""
         return Query(self, Paged(Request("GET", STATS, params), self._page))

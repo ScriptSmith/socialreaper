@@ -35,10 +35,8 @@ import json
 import logging
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
-from typing import Any, ClassVar, TypeVar, Unpack
-from urllib.parse import quote, urlsplit
+from typing import Any, ClassVar, Literal, TypeVar, Unpack
+from urllib.parse import urljoin, urlsplit
 
 from ..auth import Auth, BearerAuth, clean_credential
 from ..client import Client, ClientOptions
@@ -51,19 +49,35 @@ from ..exceptions import (
     NotFoundError,
     RateLimitError,
     ServerError,
+    _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Flow, Item, Node, Page, Paged, Query, State
+from ..query import (
+    Common,
+    Ending,
+    Fixed,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
-from ..util import listify
-from ._graph import SECRETS, without_tokens
+from ..util import When, filled, listify, segment, segments, split_list
+from ._graph import SECRETS, graph_time, without_tokens
+from ._several import several
 
 __all__ = ["Facebook"]
 
 log = logging.getLogger("socialreaper")
 
 Fields = str | Iterable[str] | None
-When = datetime | date | str | int | None
+CommentOrder = Literal["asc", "desc", "chronological", "reverse_chronological"]
+CommentFilter = Literal["toplevel", "stream"]
+Reaction = Literal["LIKE", "LOVE", "WOW", "HAHA", "SORRY", "ANGRY", "NONE"]
+Period = Literal["day", "week", "days_28", "month", "lifetime", "total_over_range"]
 
 #: Most items to ask for in one request: what the API allows on a Page's feeds.
 PAGE = 100
@@ -75,6 +89,8 @@ PAUSE = 300.0
 #: What ``my_pages`` asks for. The API's own default includes each Page's access token.
 MY_PAGE_FIELDS = ("id", "name", "category", "category_list", "tasks")
 
+# What the API calls the two directions of a list of comments.
+_ORDERS = {"asc": "chronological", "desc": "reverse_chronological"}
 _USAGE_KEYS = ("call_count", "total_cputime", "total_time")
 _THROTTLED = frozenset({4, 17, 32, 341, 613, *range(80000, 80015)})
 _VERSIONED = re.compile(r"/?v\d+\.\d+(/|$)")
@@ -107,20 +123,31 @@ class _ProofAuth(BearerAuth):
         return (self.value, self.app_secret, self.proof)
 
 
-@dataclass(frozen=True)
-class _Listing(Paged[Item]):
-    """A paged list that ends, instead of failing, where the API stops paging.
+def _listing(node: Node[Item], limit: int | None) -> Node[Item]:
+    """A list that ends, instead of failing, where the API stops paging.
 
     Lists with tens of thousands of items, comments above all, answer a
     request past a certain depth with an error. The items before it stand.
     """
+    listing = Ending(
+        node,
+        lambda error: isinstance(error, _CursorLimit),
+        "the API pages no further into this list",
+    )
+    return Limited(listing, limit)
 
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        try:
-            return (yield from super().flow(client, state))
-        except _CursorLimit as exc:
-            log.warning("%s: the API pages no further into this list: %s", client.name, exc.message)
-            return None
+
+def _said_in(text: str, page: str = "permalink_url", title: str | None = None) -> Common:
+    """Where a post or the like has its common values: what it says and the address of its page."""
+    return Common(
+        id="id",
+        # Videos have their address without the site.
+        url=lambda item: urljoin("https://www.facebook.com", item[page]),
+        author="from.name",
+        created_at="created_time",
+        title=title,
+        text=text,
+    )
 
 
 class Nodes(Query[Item]):
@@ -129,7 +156,13 @@ class Nodes(Query[Item]):
     _client: Facebook
 
     def edge(
-        self, name: str, *, fields: Fields = None, limit: int | None = None, **params: Any
+        self,
+        name: str,
+        /,
+        *,
+        fields: Fields = None,
+        limit: int | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """The objects on one edge of each object, by the edge's Graph API name.
 
@@ -141,19 +174,25 @@ class Nodes(Query[Item]):
         :param name: The edge, as in ``/{object-id}/{name}``.
         :param fields: Fields to return for each object. The API's defaults if not given.
         :param limit: Most objects per parent.
-        :param params: Further parameters of the edge, sent as they are.
+        :param params: Further parameters of the edge. A ``datetime`` or
+            ``date`` as ``since`` or ``until`` is sent in seconds since 1970,
+            and everything else as it is.
         """
-        return self._follow(name, Nodes, limit, {"fields": _fields(fields), **params})
+        path, mark, query = name.partition("?")
+        edge = f"{segments(path)}{mark}{query}"
+        return self._follow(edge, Nodes, limit, {"fields": _fields(fields), **params})
 
     def _follow(self, name: str, cls: type[Q], limit: int | None, options: dict[str, Any]) -> Q:
         client = self._client
+        times = {key: graph_time(options[key]) for key in ("since", "until") if key in options}
+        options = {**options, **times}
 
         def child(item: Item) -> Node[Item]:
             key = self._key(item)
             if key is None:
                 # Comments read through Page Public Content Access come without an id.
                 return Fixed([])
-            return client._list(f"{_segment(key)}/{name}", limit, options)
+            return client._list(f"{segment(key)}/{name}", limit, options)
 
         return self._each(child, cls)
 
@@ -168,7 +207,7 @@ class Pages(Nodes):
         limit: int | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """The posts each Page published itself, newest first.
 
@@ -180,9 +219,7 @@ class Pages(Nodes):
             too: ``"shares"``, ``"reactions.summary(total_count)"``,
             ``"comments.summary(true)"``.
         :param limit: Most posts per Page.
-        :param since: Only posts made at or after this time: a ``datetime``,
-            a ``date``, Unix seconds, or a string the API understands such as
-            ``"2026-01-31"``.
+        :param since: Only posts made at or after this date or time.
         :param until: Only posts made before this time.
         """
         return _posts_of(self, "posts", fields, limit, since, until, params)
@@ -194,16 +231,26 @@ class Pages(Nodes):
         limit: int | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Everything on each Page's feed: its own posts, visitors' posts and posts that tag it.
 
-        Unpublished posts are included; ask for the ``is_published`` field
-        to tell them apart. Takes the same parameters as :meth:`posts`.
+        Unpublished posts are included; ask for the ``is_published`` field to
+        tell them apart.
+
+        :param fields: Fields to return for each post. Without it the API gives
+            ``id``, ``created_time`` and ``message``. Counts are fields too:
+            ``"shares"``, ``"reactions.summary(total_count)"``,
+            ``"comments.summary(true)"``.
+        :param limit: Most posts per Page.
+        :param since: Only posts made at or after this date or time.
+        :param until: Only posts made before this time.
         """
         return _posts_of(self, "feed", fields, limit, since, until, params)
 
-    def tagged(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Posts:
+    def tagged(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Posts:
         """Public posts by others that tag each Page.
 
         :param fields: Fields to return for each post.
@@ -216,8 +263,8 @@ class Pages(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str = "uploaded",
-        **params: Any,
+        type: Literal["uploaded", "profile", "tagged"] = "uploaded",
+        params: Mapping[str, Any] = {},
     ) -> Photos:
         """Each Page's photos.
 
@@ -229,7 +276,9 @@ class Pages(Nodes):
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("photos", Photos, limit, options)
 
-    def albums(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Albums:
+    def albums(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Albums:
         """Each Page's photo albums.
 
         :param fields: Fields to return for each album.
@@ -242,8 +291,8 @@ class Pages(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str | None = None,
-        **params: Any,
+        type: Literal["uploaded", "tagged"] | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Videos:
         """Each Page's videos.
 
@@ -257,12 +306,12 @@ class Pages(Nodes):
 
     def insights(
         self,
-        metric: str | Iterable[str],
+        metrics: str | Iterable[str],
         *,
-        period: str | None = None,
+        period: Period | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """Each Page's own statistics, one object per metric and period.
 
@@ -270,29 +319,31 @@ class Pages(Nodes):
         with at least 100 likes. One request covers 90 days at most, and the
         API keeps two years.
 
-        :param metric: One metric name or several, such as ``page_follows``
+        :param metrics: One metric name or several, such as ``page_follows``
             or ``page_media_view``. Meta removes metrics often; the current
             list is in its Page Insights reference.
-        :param period: ``day``, ``week``, ``days_28`` or ``lifetime``. All of
-            those a metric has, if not given.
-        :param since: Start of the time range. See :meth:`posts`.
-        :param until: End of the time range.
+        :param period: ``day``, ``week``, ``days_28``, ``month``, ``lifetime`` or
+            ``total_over_range``. All of those a metric has, if not given.
+        :param since: Start of the time range, a date or time.
+        :param until: End of the time range, a date or time.
         """
-        return _insights_of(self, metric, period, since, until, params)
+        return _insights_of(self, metrics, period, since, until, params)
 
 
 class Posts(Nodes):
     """Posts on a Page."""
+
+    _common = _said_in("message")
 
     def comments(
         self,
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each post.
 
@@ -303,10 +354,12 @@ class Posts(Nodes):
         :param fields: Fields to return for each comment. Without it the API
             gives ``id``, ``created_time``, ``message`` and, to a Page token, ``from``.
         :param limit: Most comments per post.
-        :param order: ``chronological`` or ``reverse_chronological``.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead of
+            the API's default. The API's own words for them, ``chronological`` and
+            ``reverse_chronological``, work too.
         :param filter: ``toplevel`` for comments made on the post itself (the
             API's default) or ``stream`` for those and every reply, in one list.
-        :param since: Only comments made at or after this time. See :meth:`Pages.posts`.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -315,8 +368,8 @@ class Posts(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str | None = None,
-        **params: Any,
+        type: Reaction | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """The reactions to each post that the token may see.
 
@@ -326,43 +379,66 @@ class Posts(Nodes):
 
         :param fields: Fields to return for each reaction.
         :param limit: Most reactions per post.
-        :param type: Only ``LIKE``, ``LOVE``, ``WOW``, ``HAHA``, ``SORRY`` or ``ANGRY``.
+        :param type: Only ``LIKE``, ``LOVE``, ``WOW``, ``HAHA``, ``SORRY``,
+            ``ANGRY`` or ``NONE``.
         """
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("reactions", Nodes, limit, options)
 
     def insights(
         self,
-        metric: str | Iterable[str],
+        metrics: str | Iterable[str],
         *,
-        period: str | None = None,
+        period: Period | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
-        """Each post's own statistics, such as ``post_media_view``.
+        """Each post's own statistics, one object per metric and period.
 
-        Takes the same parameters as :meth:`Pages.insights` and has the same
-        requirements.
+        Needs the Page's token, the ``read_insights`` permission and a Page
+        with at least 100 likes. One request covers 90 days at most, and the
+        API keeps two years.
+
+        :param metrics: One metric name or several, such as
+            ``post_media_view``. Meta removes metrics often; the current list
+            is in its Page Insights reference.
+        :param period: ``day``, ``week``, ``days_28``, ``month``, ``lifetime``
+            or ``total_over_range``. All of those a metric has, if not given.
+        :param since: Start of the time range, a date or time.
+        :param until: End of the time range, a date or time.
         """
-        return _insights_of(self, metric, period, since, until, params)
+        return _insights_of(self, metrics, period, since, until, params)
 
 
 class Comments(Nodes):
     """Comments on posts, photos, videos and albums, and replies to comments."""
+
+    _common = _said_in("message")
+
+    def _key(self, item: Item) -> Any:
+        # Comments read through Page Public Content Access come without one, and have no edges.
+        return item.get("id")
 
     def replies(
         self,
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
+        order: CommentOrder | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The replies to each comment.
 
-        Takes the same parameters as :meth:`Posts.comments`, apart from ``filter``.
+        :param fields: Fields to return for each reply. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most replies per comment.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param since: Only replies made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, None, since, params)
 
@@ -371,12 +447,15 @@ class Comments(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: str | None = None,
-        **params: Any,
+        type: Reaction | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """The reactions to each comment that the token may see.
 
-        Takes the same parameters as :meth:`Posts.reactions`.
+        :param fields: Fields to return for each reaction.
+        :param limit: Most reactions per comment.
+        :param type: Only ``LIKE``, ``LOVE``, ``WOW``, ``HAHA``, ``SORRY``,
+            ``ANGRY`` or ``NONE``.
         """
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("reactions", Nodes, limit, options)
@@ -385,19 +464,31 @@ class Comments(Nodes):
 class Photos(Nodes):
     """Photos."""
 
+    _common = _said_in("name", page="link")
+
     def comments(
         self,
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each photo.
 
-        Takes the same parameters as :meth:`Posts.comments`.
+        :param fields: Fields to return for each comment. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most comments per photo.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param filter: ``toplevel`` for comments made on the photo itself (the
+            API's default) or ``stream`` for those and every reply, in one
+            list.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -405,19 +496,31 @@ class Photos(Nodes):
 class Videos(Nodes):
     """Videos."""
 
+    _common = _said_in("description", title="title")
+
     def comments(
         self,
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each video.
 
-        Takes the same parameters as :meth:`Posts.comments`.
+        :param fields: Fields to return for each comment. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most comments per video.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param filter: ``toplevel`` for comments made on the video itself (the
+            API's default) or ``stream`` for those and every reply, in one
+            list.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -425,7 +528,9 @@ class Videos(Nodes):
 class Albums(Nodes):
     """Photo albums."""
 
-    def photos(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Photos:
+    def photos(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Photos:
         """The photos in each album.
 
         :param fields: Fields to return for each photo.
@@ -438,14 +543,24 @@ class Albums(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        order: str | None = None,
-        filter: str | None = None,
+        order: CommentOrder | None = None,
+        filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each album.
 
-        Takes the same parameters as :meth:`Posts.comments`.
+        :param fields: Fields to return for each comment. Without it the API
+            gives ``id``, ``created_time``, ``message`` and, to a Page token,
+            ``from``.
+        :param limit: Most comments per album.
+        :param order: ``asc`` (oldest first) or ``desc`` (newest first) instead
+            of the API's default. The API's own words for them,
+            ``chronological`` and ``reverse_chronological``, work too.
+        :param filter: ``toplevel`` for comments made on the album itself (the
+            API's default) or ``stream`` for those and every reply, in one
+            list.
+        :param since: Only comments made at or after this date or time.
         """
         return _comments_of(self, fields, limit, order, filter, since, params)
 
@@ -457,9 +572,9 @@ def _posts_of(
     limit: int | None,
     since: When,
     until: When,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> Posts:
-    options = {"fields": _fields(fields), "since": _when(since), "until": _when(until), **params}
+    options = {"fields": _fields(fields), "since": since, "until": until, **params}
     return query._follow(edge, Posts, limit, options)
 
 
@@ -470,60 +585,60 @@ def _comments_of(
     order: str | None,
     filter: str | None,
     since: When,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> Comments:
     options = {
         "fields": _fields(fields),
-        "order": order,
+        "order": _order(order),
         "filter": filter,
-        "since": _when(since),
+        "since": since,
         **params,
     }
     return query._follow("comments", Comments, limit, options)
 
 
+def _order(order: str | None) -> str | None:
+    if order is None or order in _ORDERS.values():
+        return order
+    if order not in _ORDERS:
+        raise ConfigurationError('order must be "asc" or "desc"')
+    return _ORDERS[order]
+
+
 def _insights_of(
     query: Nodes,
-    metric: str | Iterable[str],
+    metrics: str | Iterable[str],
     period: str | None,
     since: When,
     until: When,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> Nodes:
     client = query._client
     options = {
-        "metric": _fields(metric),
+        "metric": _fields(metrics),
         "period": period,
-        "since": _when(since),
-        "until": _when(until),
+        "since": graph_time(since),
+        "until": graph_time(until),
         **params,
     }
     return query._each(
         lambda item: Paged(
-            Request("GET", f"{_segment(query._key(item))}/insights", options), client._page
+            Request("GET", f"{segment(query._key(item))}/insights", options), client._page
         ),
         Nodes,
     )
 
 
-def _segment(value: Any) -> str:
-    """An id as one segment of a path, so that what is typed cannot change the path."""
-    return quote(str(value), safe="")
+def _id(value: Any) -> str:
+    """An id or a username, which is what the Graph API has in the path."""
+    id = str(filled(value)).strip("/")
+    if "://" in id:
+        raise ConfigurationError("give an id or a username, not a URL")
+    return id
 
 
 def _fields(fields: Fields) -> str | None:
     return ",".join(str(field) for field in listify(fields)) or None
-
-
-def _when(value: When) -> str | int | None:
-    """A time as the Graph API takes it: Unix seconds, or the caller's own string."""
-    if value is None or isinstance(value, (str, int)):
-        return value
-    if not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
 
 
 def _header_json(response: Response, name: str) -> Any:
@@ -547,8 +662,12 @@ def _percent(usage: Any) -> float:
 class Facebook(Client):
     """Client for the Facebook Graph API.
 
+    On the command line::
+
+        socialreaper facebook my-pages posts --limit 20
+
     :param access_token: A user, Page, system user or app access token.
-    :param version: The Graph API version to call. Meta retires a version
+    :param api_version: The Graph API version to call. Meta retires a version
         about two years after the next one comes out and then answers with
         the oldest version still alive, which the client logs as a warning.
     :param app_secret: The app's secret. When given, every request carries
@@ -564,22 +683,23 @@ class Facebook(Client):
     title: ClassVar[str] = "Facebook"
     base_url: ClassVar[str] = "https://graph.facebook.com"
     env: ClassVar[tuple[str, ...]] = ("access_token", "app_secret")
+    _page_size_param: ClassVar[str | None] = "limit"
 
     def __init__(
         self,
         access_token: str,
         *,
-        version: str = "v27.0",
+        api_version: str = "v27.0",
         app_secret: str | None = None,
         **options: Unpack[ClientOptions],
     ) -> None:
         if not access_token:
-            raise ConfigurationError("Facebook needs an access_token")
+            raise _CredentialsError("Facebook needs an access_token")
         auth: Auth = (
             _ProofAuth(access_token, app_secret) if app_secret else BearerAuth(access_token)
         )
         super().__init__(auth, **options)
-        self.version = version if version.startswith("v") else f"v{version}"
+        self.api_version = api_version if api_version.startswith("v") else f"v{api_version}"
         self._app_secret = app_secret
         self._options = options
         self._other_versions: set[str] = set()
@@ -623,7 +743,7 @@ class Facebook(Client):
         if not request.url.startswith(("http://", "https://")) and not _VERSIONED.match(
             request.url
         ):
-            request = request.replace(url=f"{self.version}/{request.url.lstrip('/')}")
+            request = request.replace(url=f"{self.api_version}/{request.url.lstrip('/')}")
         request = super()._prepare(request)
         if request.url.endswith("/picture") and "redirect" not in request.params:
             # Without this the edge answers with a redirect to the image file.
@@ -642,6 +762,9 @@ class Facebook(Client):
         # A single object, not a list.
         return Page([without_tokens(body)])
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        return _listing(Paged(request, self._page), limit)
+
     @staticmethod
     def _next(request: Request, paging: Any) -> Request | None:
         """The request for the next page. A list ends where ``paging.next`` is absent.
@@ -658,8 +781,11 @@ class Facebook(Client):
         after = cursors.get("after") if isinstance(cursors, dict) else None
         if after:
             return request.with_params(after=after)
-        # Time-based paging has no cursor. Its URL repeats the access token.
-        return Request.from_url(str(paging["next"]), drop=SECRETS)
+        # Time-based paging has no cursor. Only the link's parameters are
+        # taken, without the access token it repeats, so that the request
+        # keeps its own base URL and headers.
+        link = Request.from_url(str(paging["next"]), drop=SECRETS)
+        return request.with_params(**link.params)
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
         hold = self._hold(response)
@@ -701,7 +827,7 @@ class Facebook(Client):
         code = error.get("code")
         cls = self._error_class(code, error.get("error_subcode"), message)
         wait = (self._hold(response) or PAUSE) if cls is RateLimitError else None
-        return self._fail(response, cls, message=message, code=code, retry_after=wait)
+        return self._failure(response, cls, message=message, code=code, retry_after=wait)
 
     @staticmethod
     def _error_class(code: Any, subcode: Any, message: str) -> type[ApiError] | None:
@@ -734,14 +860,15 @@ class Facebook(Client):
     def _check_version(self, response: Response) -> None:
         answered = response.headers.get("facebook-api-version")
         asked = _VERSIONED.search(urlsplit(response.request.url).path)
-        if not answered or (asked and asked.group().strip("/") != self.version):
+        if not answered or (asked and asked.group().strip("/") != self.api_version):
             return
-        if answered != self.version and answered not in self._other_versions:
+        if answered != self.api_version and answered not in self._other_versions:
             self._other_versions.add(answered)
             log.warning(
-                "%s: asked for Graph API %s and was answered by %s; set version= to a current one",
+                "%s: asked for Graph API %s and was answered by %s; set the API version to a "
+                "current one",
                 self.name,
-                self.version,
+                self.api_version,
                 answered,
             )
 
@@ -750,27 +877,29 @@ class Facebook(Client):
     def _list(self, path: str, limit: int | None, options: dict[str, Any]) -> Node[Item]:
         """A node for a list endpoint, asking for no more per page than ``limit`` needs."""
         request = Request("GET", path, {"limit": self._page_size(limit, PAGE), **options})
-        return _Listing(request, self._page, limit)
+        return _listing(Paged(request, self._page), limit)
 
-    def _one(self, id: str, cls: type[Q], fields: Fields, params: dict[str, Any]) -> Q:
+    def _one(self, id: str, cls: type[Q], fields: Fields, params: Mapping[str, Any]) -> Q:
         """A query for one object. Its edges go straight to their own requests."""
-        id = str(id).strip("/")
-        if not id or "://" in id:
-            raise ConfigurationError("give an id or a username, not a URL")
-        request = Request("GET", _segment(id), {"fields": _fields(fields), **params})
-        query = cls(self, Paged(request, self._page))
-        query._known = Fixed([{"id": id}])
-        return query
+        id = _id(id)
+        return cls(self, self._object(id, fields, params), known=Fixed([{"id": id}]))
+
+    def _object(self, id: str, fields: Fields, params: Mapping[str, Any]) -> Node[Item]:
+        """A node for one object."""
+        request = Request("GET", segment(id), {"fields": _fields(fields), **params})
+        return Skippable(Paged(request, self._page))
 
     # -- starting points -----------------------------------------------------
 
-    def page(self, id: str, *, fields: Fields = None, **params: Any) -> Pages:
-        """One Page, by id or by username (the name in its ``facebook.com`` address).
+    def page(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Pages:
+        """One Page, by id or by username.
 
         Edges such as ``.posts()`` go straight to their own request without
-        fetching the Page first, so ``with_parent()`` on them adds ``id`` as
-        it is given here.
+        fetching the Page first, so :meth:`~socialreaper.Query.with_parent` on
+        them adds ``id`` as it is given here.
 
+        :param id: The Page's numeric id, or its username, the name in its
+            ``facebook.com`` address.
         :param fields: Fields to return, such as ``about``, ``category``,
             ``fan_count``, ``followers_count``, ``link`` and ``website``.
             Without it the API gives ``id`` and ``name``.
@@ -782,58 +911,79 @@ class Facebook(Client):
         """
         return self._one(id, Pages, fields, params)
 
-    def post(self, id: str, *, fields: Fields = None, **params: Any) -> Posts:
-        """One post, by its id, which looks like ``{page-id}_{post-id}``.
+    def pages(
+        self, ids: str | Iterable[str], /, *, fields: Fields = None, params: Mapping[str, Any] = {}
+    ) -> Pages:
+        """Several Pages, by id or by username, one request each. Unknown ones are left out.
 
+        :param ids: Numeric ids or usernames.
+        :param fields: Fields to return for each Page. See :meth:`page`.
+        :raises ForbiddenError: When iterated, at the first Page that the token
+            may not read. :meth:`~socialreaper.Query.skip_errors` leaves it out.
+        """
+        names = map(_id, split_list(ids))
+        return Pages(self, several(names, lambda id: self._object(id, fields, params)))
+
+    def post(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Posts:
+        """One post by id.
+
+        :param id: The post's id, which looks like ``{page-id}_{post-id}``.
         :param fields: Fields to return. See :meth:`Pages.posts`.
         :raises NotFoundError: When iterated, if the post is missing or hidden from the token.
         """
         return self._one(id, Posts, fields, params)
 
-    def comment(self, id: str, *, fields: Fields = None, **params: Any) -> Comments:
+    def comment(
+        self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}
+    ) -> Comments:
         """One comment by id.
 
+        :param id: The comment's id.
         :param fields: Fields to return. See :meth:`Posts.comments`.
         :raises NotFoundError: When iterated, if the comment is missing or hidden from the token.
         """
         return self._one(id, Comments, fields, params)
 
-    def photo(self, id: str, *, fields: Fields = None, **params: Any) -> Photos:
+    def photo(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Photos:
         """One photo by id.
 
+        :param id: The photo's numeric id.
         :param fields: Fields to return, such as ``images``, ``name`` and ``link``.
         :raises NotFoundError: When iterated, if the photo is missing or hidden from the token.
         """
         return self._one(id, Photos, fields, params)
 
-    def video(self, id: str, *, fields: Fields = None, **params: Any) -> Videos:
+    def video(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Videos:
         """One video by id.
 
+        :param id: The video's id.
         :param fields: Fields to return, such as ``title``, ``description``,
             ``length`` and ``permalink_url``.
         :raises NotFoundError: When iterated, if the video is missing or hidden from the token.
         """
         return self._one(id, Videos, fields, params)
 
-    def album(self, id: str, *, fields: Fields = None, **params: Any) -> Albums:
+    def album(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Albums:
         """One photo album by id.
 
+        :param id: The album's id.
         :param fields: Fields to return, such as ``name``, ``count`` and ``link``.
         :raises NotFoundError: When iterated, if the album is missing or hidden from the token.
         """
         return self._one(id, Albums, fields, params)
 
-    def node(self, id: str, *, fields: Fields = None, **params: Any) -> Nodes:
+    def node(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Nodes:
         """Any object in the graph, by id.
 
         With :meth:`Nodes.edge` this reaches what has no method of its own.
 
+        :param id: The object's id.
         :param fields: Fields to return. The API's defaults if not given.
         :raises NotFoundError: When iterated, if the object is missing or hidden from the token.
         """
         return self._one(id, Nodes, fields, params)
 
-    def me(self, *, fields: Fields = None, **params: Any) -> Nodes:
+    def me(self, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Nodes:
         """Whoever the token belongs to: a person, or a Page for a Page token.
 
         Reading it is the quickest check that a token works. Any user token
@@ -847,7 +997,9 @@ class Facebook(Client):
         """
         return self._one("me", Nodes, fields, params)
 
-    def my_pages(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Pages:
+    def my_pages(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Pages:
         """The Pages that the token's user manages, with the tasks the user may do on each.
 
         Needs a user token with the ``pages_show_list`` permission. Without
@@ -862,7 +1014,12 @@ class Facebook(Client):
         return Pages(self, self._list("me/accounts", limit, options))
 
     def search_pages(
-        self, query: str, *, fields: Fields = None, limit: int | None = None, **params: Any
+        self,
+        query: str,
+        *,
+        fields: Fields = None,
+        limit: int | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Pages:
         """Pages whose name matches ``query``.
 
@@ -870,6 +1027,7 @@ class Facebook(Client):
         Metadata Access feature. Meta says the search may miss Pages with
         few followers.
 
+        :param query: Text to look for in the names of Pages.
         :param fields: Fields to return for each Page: ``id``, ``name``,
             ``link``, ``location``, ``verification_status``, ``is_unclaimed``
             and ``is_eligible_for_branded_content``.
@@ -880,7 +1038,7 @@ class Facebook(Client):
         options = {"q": query, "fields": _fields(fields), **params}
         return Pages(self, self._list("pages/search", limit, options))
 
-    def as_page(self, page_id: str) -> Facebook:
+    def as_page(self, page_id: str, /) -> Facebook:
         """A client that reads as one of your Pages, with that Page's own token.
 
         The names of people who comment, and a Page's insights, are only
@@ -891,18 +1049,18 @@ class Facebook(Client):
         """
         return self._page_client(self.send(self._page_token(page_id)))
 
-    async def aas_page(self, page_id: str) -> Facebook:
+    async def aas_page(self, page_id: str, /) -> Facebook:
         """Asynchronous :meth:`as_page`."""
         return self._page_client(await self.asend(self._page_token(page_id)))
 
     @staticmethod
     def _page_token(page_id: str) -> Request:
-        return Request.get(_segment(page_id), fields="access_token")
+        return Request.get(segment(page_id), fields="access_token")
 
     def _page_client(self, response: Response) -> Facebook:
         token = response.json().get("access_token")
         if not token:
-            raise self._fail(
+            raise self._failure(
                 response,
                 ForbiddenError,
                 message="the API returned no token for this Page; "
@@ -911,4 +1069,6 @@ class Facebook(Client):
         options = self._options.copy()
         # As it is now, which may not be what the constructor was given.
         options["page_size"] = self.page_size
-        return type(self)(str(token), version=self.version, app_secret=self._app_secret, **options)
+        return type(self)(
+            str(token), api_version=self.api_version, app_secret=self._app_secret, **options
+        )

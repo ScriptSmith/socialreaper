@@ -27,7 +27,7 @@ queries = {
     "bluesky": bluesky.search("#chess", limit=100),
     "facebook": facebook.page("chess").posts(limit=10).comments(limit=100),
     "twitch": twitch.game("Chess").clips(limit=100),
-    "pinterest": pinterest.trending_keywords(include_keywords="chess"),
+    "pinterest": pinterest.trending_keywords(params={"include_keywords": "chess"}),
 }
 for platform, query in queries.items():
     write_jsonl(query, f"{platform}.jsonl")
@@ -60,34 +60,39 @@ socialreaper twitch game Chess clips --limit 100 --select title,view_count,url -
 
 See the [documentation](https://socialreaper.readthedocs.io), the
 [guide to migrating from 1.x](https://socialreaper.readthedocs.io/en/latest/migrating.html)
-and the [changelog](CHANGELOG.md).
+and the [changelog](https://github.com/ScriptSmith/socialreaper/blob/main/CHANGELOG.md).
 
 ## Install
 
 ```sh
-pip install socialreaper
+pip install "socialreaper>=2.0.0b2"
 ```
+
+Version 2.0 is in beta. Without a version, `pip install socialreaper` gives
+1.0.3, which has none of what is described here, until 2.0 is final.
 
 socialreaper needs Python 3.11 or later. For the command line, the `cli`
 extra adds a progress display:
 
 ```sh
-pip install "socialreaper[cli]"
+pip install "socialreaper[cli]>=2.0.0b2"
 ```
 
 To use the command line without installing anything, run it with
 [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uvx "socialreaper[cli]" mastodon --instance-url https://mastodon.social hashtag python --limit 20
+uvx "socialreaper[cli]>=2.0.0b2" mastodon --instance-url https://mastodon.social hashtag python --limit 20
 ```
 
 ## Credentials
 
 Most platforms need a key or token from a developer account; the
 [platform pages](https://socialreaper.readthedocs.io/en/latest/platforms/index.html)
-link to where to get one. Hacker News and Mastodon need none for public data. Pass credentials to the client, or put them in
-environment variables or a `.env` file (copy [`.env.example`](.env.example))
+link to where to get one. Bluesky, GitHub, Hacker News, Mastodon and Stack
+Exchange need none for public data. X charges for what it returns. Pass
+credentials to the client, or put them in environment variables or a `.env`
+file (copy [`.env.example`](https://github.com/ScriptSmith/socialreaper/blob/main/.env.example))
 and use `from_env()`:
 
 ```python
@@ -164,7 +169,7 @@ async def main():
     alice = await asyncio.gather(
         x.user("alice_example").posts(limit=100).acollect(),
         bluesky.profile("alice.example.com").posts(limit=100).acollect(),
-        threads.profile("alice_example").threads(limit=100).acollect(),
+        threads.profile("alice_example").posts(limit=100).acollect(),
         mastodon.account("alice@example.com").statuses(limit=100).acollect(),
     )
     print([len(posts) for posts in tagged], [len(posts) for posts in alice])
@@ -182,7 +187,7 @@ from socialreaper.tools import write_jsonl
 
 stackoverflow = StackExchange.from_env()
 query = stackoverflow.questions(tagged="python", sort="votes", limit=100).answers()
-write_jsonl(query.resumable("answers.progress"), "answers.jsonl")
+write_jsonl(query.resumable("answers.checkpoint"), "answers.jsonl")
 ```
 
 Any GitHub REST operation, by its id in GitHub's OpenAPI description:

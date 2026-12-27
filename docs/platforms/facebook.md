@@ -5,9 +5,8 @@ replies, reactions, photos, albums, videos and insights. Any other object or
 edge of the graph is reachable by name with `node()` and `edge()`.
 
 What a token reads depends on its permissions and on what Meta has approved
-its app for. There are three levels, below. Only the first has been run
-against the live API (on 2026-12-17); the other two follow Meta's
-documentation, and their test recordings were written by hand.
+its app for. There are three levels, below. For the second and the third this
+module follows Meta's documentation and has not been run against the live API.
 
 ## What a token can read
 
@@ -85,7 +84,7 @@ how to trade it for a
 | Constructor argument | Environment variable |
 | --- | --- |
 | `access_token` | `SOCIALREAPER_FACEBOOK_ACCESS_TOKEN` |
-| `version` (optional, `"v27.0"`) | |
+| `api_version` (optional, `"v27.0"`) | |
 | `app_secret` (optional) | `SOCIALREAPER_FACEBOOK_APP_SECRET` |
 
 ```python
@@ -186,7 +185,7 @@ async for attachment in facebook.page("1234567890").posts(limit=20).edge("attach
 
 | Starting point | Returns |
 | --- | --- |
-| `page(id)`, `my_pages()`, `search_pages(query)` | Pages |
+| `page(id)`, `pages(ids)`, `my_pages()`, `search_pages(query)` | Pages |
 | `post(id)` | posts |
 | `comment(id)` | comments |
 | `photo(id)`, `video(id)`, `album(id)` | photos, videos, albums |
@@ -195,8 +194,8 @@ async for attachment in facebook.page("1234567890").posts(limit=20).edge("attach
 
 | From | Edges |
 | --- | --- |
-| Pages | `posts()`, `feed()`, `tagged()`, `photos()`, `albums()`, `videos()`, `insights(metric)` |
-| posts | `comments()`, `reactions()`, `insights(metric)` |
+| Pages | `posts()`, `feed()`, `tagged()`, `photos()`, `albums()`, `videos()`, `insights(metrics)` |
+| posts | `comments()`, `reactions()`, `insights(metrics)` |
 | comments | `replies()`, `reactions()` |
 | photos, videos | `comments()` |
 | albums | `photos()`, `comments()` |
@@ -208,6 +207,10 @@ it when only its edges are used: `facebook.page(id).posts()` is one request.
 For that reason `with_parent()` on such an edge adds the id or username as it
 was given, and `"me"` on an edge of `me()`. Name a Page by its numeric id to
 have ids there.
+
+`pages()` fetches every Page first, one request each, and leaves out those that do
+not exist. One that the token may not read stops the query with `ForbiddenError`,
+unless `skip_errors()` is there to leave it out too.
 
 The methods take `fields`, a list of the fields to return (`insights()` takes
 metric names instead). Without it the API returns a few defaults, such as `id`, `created_time` and `message` for a
@@ -223,8 +226,8 @@ what `fetch()` returns, so that they are not saved with the items. Use the
 edge, such as `.comments()`, to collect a whole list.
 
 `posts()` and `feed()` take `since` and `until`. `comments()` takes `order`
-(`chronological` or `reverse_chronological`) and `filter` (`toplevel`, the
-default, or `stream` for comments and replies in one list). `photos()`
+(`asc` for oldest first or `desc` for newest first) and `filter` (`toplevel`,
+the default, or `stream` for comments and replies in one list). `photos()`
 returns uploaded photos unless `type` says `profile` or `tagged`.
 `search_pages()` only works for apps with Page Public Content Access or Page
 Public Metadata Access.
@@ -247,14 +250,15 @@ writes them, such as `"me/permissions"`.
   lower if the API answers that a request asks for too much data.
 - Lists with tens of thousands of items, long comment threads above all, stop
   paging at a depth the API does not document. The query ends there and logs
-  a warning.
+  a warning, and its iterator has `ended` at a `"cap"` (see
+  [](../guide/resuming.md#why-a-run-stopped)).
 - `insights()` makes one request per Page or post and does not page. One
   request covers 90 days at most, the API keeps two years, and Pages with
   fewer than 100 likes have no insights. Meta removes metrics often.
 - Each release of socialreaper pins a Graph API version (`v27.0` here). Meta
   retires a version about two years after the next one appears and then
   answers with the oldest version still alive. The client logs a warning when
-  that happens; pass `version=` to choose another.
+  that happens; pass `api_version=` to choose another.
 - A Page the token may not read raises `ForbiddenError`, and a username or
   id that matches nothing raises `NotFoundError`. For other objects, such as
   posts and comments, the API words a missing object and a hidden one the

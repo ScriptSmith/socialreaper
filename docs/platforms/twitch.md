@@ -58,7 +58,7 @@ Clips of a game from one month, saved to CSV:
 ```python
 from socialreaper.tools import write_csv
 
-clips = twitch.game("Chess").clips(started_at="2026-11-01", ended_at="2026-12-01", limit=500)
+clips = twitch.game("Chess").clips(since="2026-11-01", until="2026-12-01", limit=500)
 write_csv(clips, "chess-clips.csv")
 ```
 
@@ -91,16 +91,25 @@ async for channel in twitch.search_channels("speedrun", live_only=True, limit=10
 | teams | `users()` |
 
 A positional string is a login or an exact game name; ids are passed by
-keyword. `user(id=...)` and `game(id=...)` skip the lookup request when only
-their edges are used.
+keyword. A user can also be given as `@login` or as the address of the channel,
+and a video, a clip and a team as their addresses:
+`twitch.clip("https://clips.twitch.tv/<id>")`. The address of a game does not
+have its exact name in it, so it finds nothing. `user(id=...)` and `game(id=...)` skip
+the lookup request when only their edges are used.
+
+`clips()` on users and games takes `since`, which is inclusive, and `until`,
+which is not. `since` alone covers one week, and `until` needs `since`.
 
 ## Limits
 
 - An application gets 800 requests a minute. The client reads Twitch's
-  rate-limit headers and waits when the allowance runs out.
+  rate-limit headers and waits when the allowance runs out. Some endpoints
+  also throttle for reasons of their own while requests are left, and then
+  the client waits 5 seconds, then 10, doubling each time.
 - One clips query returns about 1,000 clips at most, and videos of a game stop
-  at 500. To collect more clips, query one stretch of time after another with
-  `started_at` and `ended_at`.
+  at 500. Twitch does not say when there are more, so nothing warns about it. To
+  collect more clips, query one stretch of time after another with
+  `since` and `until`.
 - The list of live streams follows viewer counts as they change, so a long
   crawl can see a stream twice or miss one.
 - A user, video or clip that does not exist is left out of batch lookups and

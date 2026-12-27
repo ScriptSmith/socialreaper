@@ -13,76 +13,20 @@ cassette.
 
 from __future__ import annotations
 
+import copy
 import json as jsonlib
+import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any, TypeAlias, cast
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .exceptions import ResponseError, SchemaError
+from .redact import NOTHING, Redactor
 
 __all__ = ["Call", "Effect", "Headers", "Request", "Response", "Send", "Sleep"]
 
 Params = Mapping[str, Any]
-
-#: Query parameters whose values are credentials, in any case. Their values
-#: are hidden wherever a request is described, in case a caller puts one there.
-CREDENTIAL_PARAMS = frozenset(
-    {
-        "access_token",
-        "api_key",
-        "apikey",
-        "appsecret_proof",
-        "client_secret",
-        "input_token",
-        "key",
-        "sig",
-        "signature",
-        "token",
-    }
-)
-
-#: Request headers whose values are credentials, in any case. Checkpoints keep
-#: a placeholder in their place, in case a caller puts one in a request. See
-#: :func:`credential_header`, which also goes by how a name ends.
-CREDENTIAL_HEADERS = frozenset(
-    {
-        "api-key",
-        "apikey",
-        "authorization",
-        "cookie",
-        "private-token",
-        "proxy-authorization",
-        "x-api-key",
-        "x-apikey",
-    }
-)
-
-#: Endings of header names whose values are credentials, such as
-#: ``X-Auth-Token`` and ``X-Goog-Api-Key``. A plain ``-token`` is not one of
-#: them, since some APIs send a page token in a header.
-CREDENTIAL_HEADER_ENDINGS = (
-    "-access-token",
-    "-api-key",
-    "-apikey",
-    "-auth-key",
-    "-auth-token",
-    "-csrf-token",
-    "-csrftoken",
-    "-id-token",
-    "-password",
-    "-refresh-token",
-    "-secret",
-    "-security-token",
-    "-session-token",
-    "-xsrf-token",
-)
-
-
-def credential_header(name: str) -> bool:
-    """Whether the value of the request header called ``name`` is a credential."""
-    name = name.lower()
-    return name in CREDENTIAL_HEADERS or name.endswith(CREDENTIAL_HEADER_ENDINGS)
 
 
 def _scalar(value: Any) -> str:
@@ -131,6 +75,38 @@ def split_query(url: str, drop: Iterable[str] = ()) -> tuple[str, dict[str, str 
     return bare, params
 
 
+_SCHEME = re.compile(r"\A[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+def lower_scheme(url: str) -> str:
+    """``url`` with its scheme in lower case, so that ``HTTP://`` is found where ``http://`` is.
+
+    A path comes back as it is.
+    """
+    return _SCHEME.sub(lambda scheme: scheme[0].lower(), url)
+
+
+def url_problem(url: str, *, proxy: bool = False) -> str | None:
+    """Why ``url`` is refused, if it is, without any part of it.
+
+    URLs are shown in errors and logs and saved in checkpoints, so none can have a user
+    name or a password in it. The address of a proxy can, which has no other place for them.
+
+    :param proxy: Whether it is the address of a proxy.
+    """
+    try:
+        parts = urlsplit(url)
+        # Raises for https://user:pass/word@host/, where the host ends before the password.
+        _ = parts.port
+    except ValueError:
+        return "is malformed"
+    if proxy and url and not parts.netloc:
+        return "has no scheme in front of the host, such as http://"
+    if "@" in parts.netloc and not proxy:
+        return "has a user name or a password in it; use BasicAuth(user, password) instead"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class Request:
     """One HTTP request, as data.
@@ -143,7 +119,12 @@ class Request:
     A query string in ``url`` is moved into ``params``, in its order and
     before them, so that adding a parameter later cannot lose it. A
     parameter in ``params`` wins over one of the same name in the query
-    string. The fragment is dropped, since it never reaches the server.
+    string. The fragment is dropped, since it never reaches the server. The
+    scheme of ``url`` is written in lower case.
+
+    Its ``repr`` names the headers without their values. Once a client has
+    sent it, the credentials of that client are hidden in its ``repr`` and in
+    :meth:`describe`, and a pickle has ``REDACTED`` in their place.
     """
 
     method: str
@@ -152,18 +133,38 @@ class Request:
     headers: Mapping[str, str] = field(default_factory=dict)
     json: Any = None
     data: Mapping[str, Any] | None = None
+    # That of the client that sends it.
+    _redactor: Redactor = field(default=NOTHING, init=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "method", self.method.upper())
         params = clean_params(self.params)
         url, found = split_query(self.url)
         if url != self.url:
-            object.__setattr__(self, "url", url)
             params = {**found, **params}
+        object.__setattr__(self, "url", lower_scheme(url))
         object.__setattr__(self, "params", params)
         object.__setattr__(self, "headers", dict(self.headers))
         if self.data is not None:
             object.__setattr__(self, "data", clean_params(self.data))
+
+    def __repr__(self) -> str:
+        return self._redactor.text(
+            f"Request(method={self.method!r}, url={self.url!r}, params={self.params!r}, "
+            f"headers={list(self.headers)!r}, json={self.json!r}, data={self.data!r})"
+        )
+
+    def __copy__(self) -> Request:
+        return self.replace()
+
+    def __deepcopy__(self, memo: Any) -> Request:
+        return self.replace(json=copy.deepcopy(self.json, memo))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Job queues and multiprocessing pickle errors. The credentials stay here.
+        hidden = self._redactor.hidden
+        parts = (self.url, self.params, self.headers, self.json, self.data)
+        return Request, (self.method, *map(hidden, parts))
 
     @classmethod
     def get(cls, url: str, **params: Any) -> Request:
@@ -192,7 +193,7 @@ class Request:
             "data": self.data,
         }
         values.update(changes)
-        return Request(**values)
+        return Request(**values)._hiding(self._redactor)
 
     def with_params(self, **params: Any) -> Request:
         """A copy with query parameters added or replaced; ``None`` removes one."""
@@ -208,14 +209,16 @@ class Request:
         """A copy with headers added or replaced."""
         return self.replace(headers={**self.headers, **headers})
 
+    def _hiding(self, redactor: Redactor) -> Request:
+        """A copy whose text has no credentials of the client that ``redactor`` belongs to."""
+        hiding = Request(self.method, self.url, self.params, self.headers, self.json, self.data)
+        object.__setattr__(hiding, "_redactor", redactor)
+        return hiding
+
     def describe(self) -> str:
-        """``METHOD url?query`` for messages and logs, with credentials in the query hidden."""
-        shown = {
-            name: "REDACTED" if name.lower() in CREDENTIAL_PARAMS else value
-            for name, value in self.params.items()
-        }
-        query = urlencode(shown, doseq=True)
-        return f"{self.method} {self.url}{'?' + query if query else ''}"
+        """``METHOD url?query`` for messages and logs, without the credentials of the client."""
+        query = urlencode(self.params, doseq=True)
+        return self._redactor.text(f"{self.method} {self.url}{'?' + query if query else ''}")
 
     def to_dict(self) -> dict[str, Any]:
         """A JSON-serialisable form, as used in checkpoints and cassettes."""
@@ -248,7 +251,8 @@ class Headers(Mapping[str, str]):
 
     A header that appears more than once is joined with ``", "``. Its
     separate values are in :meth:`get_all`, for a header such as
-    ``Set-Cookie`` whose values cannot be told apart once joined.
+    ``Set-Cookie`` whose values cannot be told apart once joined. The ``repr``
+    has the names alone.
     """
 
     __slots__ = ("_all", "_values")
@@ -292,10 +296,11 @@ class Headers(Mapping[str, str]):
         return len(self._values)
 
     def __repr__(self) -> str:
-        return f"Headers({self._values!r})"
+        return f"Headers({list(self)!r})"
 
 
-_UNSET: Any = object()
+class _UNSET:
+    """Stands for a body that is not parsed yet. A class is still itself in a copy or a pickle."""
 
 
 @dataclass(slots=True)
@@ -303,18 +308,36 @@ class Response:
     """One HTTP response.
 
     ``request`` is the request as the platform code made it, without the
-    credentials that were added for sending.
+    credentials that were added for sending. ``credentials_sent`` is true
+    when the client added its credentials to the request that got this
+    response.
+
+    Its ``repr`` has the size of the content and the names of the headers, since
+    either can hold a token.
     """
 
     status: int
     headers: Headers
     content: bytes
     request: Request
+    credentials_sent: bool = field(default=False, kw_only=True)
     _json: Any = field(default=_UNSET, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.headers, Headers):
             self.headers = Headers(self.headers)
+
+    def __repr__(self) -> str:
+        return (
+            f"Response(status={self.status!r}, headers={list(self.headers)!r}, "
+            f"content=<{len(self.content)} bytes>, request={self.request!r}, "
+            f"credentials_sent={self.credentials_sent!r})"
+        )
+
+    def __getstate__(self) -> tuple[Any, dict[str, Any]]:
+        # A copy or a pickle parses the body again.
+        attributes, slots = cast("tuple[Any, dict[str, Any]]", object.__getstate__(self))
+        return attributes, {**slots, "_json": _UNSET}
 
     @property
     def ok(self) -> bool:
@@ -326,6 +349,13 @@ class Response:
         """The body decoded as UTF-8."""
         return self.content.decode("utf-8", errors="replace")
 
+    def _preview(self) -> str:
+        """The start of the body for an error message, without the credentials of the client.
+
+        They are hidden first, since the cut could leave part of one.
+        """
+        return self.request._redactor.text(self.text.strip())[:200]
+
     def json(self) -> Any:
         """The body parsed as JSON.
 
@@ -335,8 +365,9 @@ class Response:
             try:
                 self._json = jsonlib.loads(self.content)
             except ValueError as exc:
-                preview = self.text[:200]
-                raise ResponseError(f"expected JSON but got: {preview!r}", response=self) from exc
+                raise ResponseError(
+                    f"expected JSON but got: {self._preview()!r}", response=self
+                ) from exc
         return self._json
 
     def need(self, path: str) -> Any:

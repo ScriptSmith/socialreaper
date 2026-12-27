@@ -36,10 +36,10 @@ as `stackoverflow`, `superuser`, `math` or `meta.stackexchange`, or a domain
 such as `askubuntu.com`. `se.sites()` lists them all.
 
 The key is sent as the `key` query parameter. Stack Exchange has announced
-that keys will move to an `Authorization` header, with no date set. In
-December 2026 a key sent that way raised the quota but left the limit of 25
-pages in place, so the query parameter is used until that changes. The client
-logs a warning if a response shows that the key was ignored.
+that keys will move to an `Authorization` header, with no date set. A key sent
+that way raises the quota but leaves the limit of 25 pages in place, so the
+query parameter is used until that changes. The client logs a warning if a
+response shows that the key was ignored.
 
 ## Examples
 
@@ -64,7 +64,7 @@ Everything asked about a tag in one month, saved to CSV:
 from socialreaper.tools import write_csv
 
 questions = se.questions(
-    tagged="pandas", sort="creation", order="asc", fromdate="2026-11-01", todate="2026-12-01"
+    tagged="pandas", sort="creation", order="asc", since="2026-11-01", until="2026-12-01"
 )
 write_csv(questions, "pandas-november.csv")
 ```
@@ -80,7 +80,7 @@ What a user has posted:
 
 ```python
 user = se.user(1)
-print(user.first()["reputation"])
+print(user.one()["reputation"])
 for answer in user.answers(sort="votes", limit=10):
     print(answer["score"], answer["question_id"])
 ```
@@ -89,11 +89,11 @@ for answer in user.answers(sort="votes", limit=10):
 
 | Starting point | Returns |
 | --- | --- |
-| `questions(tagged=, sort=, order=, fromdate=, todate=, min=, max=)` | questions |
+| `questions(tagged=, sort=, order=, since=, until=, min=, max=)` | questions |
 | `questions(ids)`, `question(id)` | questions |
 | `featured()`, `unanswered()`, `no_answers()` | questions |
 | `search(query, tagged=, nottagged=, title=, body=, user=, accepted=, answers=, closed=, views=)` | questions |
-| `similar(title, tagged=, nottagged=)` | questions |
+| `similar(title, tagged=, nottagged=, since=, until=)` | questions |
 | `answers(sort=, ...)`, `answers(ids)`, `answer(id)` | answers |
 | `users(inname=, sort=, ...)`, `users(ids)`, `user(id)` | users |
 | `tags(inname=, sort=, ...)` | tags |
@@ -105,15 +105,28 @@ for answer in user.answers(sort="votes", limit=10):
 | answers | `comments()`, `revisions()` |
 | users | `questions()`, `answers()`, `comments()`, `badges()`, `tags()` |
 
+Questions, answers and users are named by their ids or their addresses, such as
+`se.question("https://stackoverflow.com/q/11227809")`. An id belongs to one
+site, so an address on another site than the one asked raises
+`ConfigurationError`. Give `site="math.stackexchange.com"` too for a question on that
+site.
+
 Every starting point except `sites()` takes `site=` to ask a site other than
 the client's, and edges ask the site their parents came from. Times
-(`fromdate`, `todate`, and `min` and `max` when `sort` is `activity`,
+(`since`, `until`, and `min` and `max` when `sort` is `activity`,
 `creation` or `modified`) are a `datetime`, a `date`, an ISO 8601 string or
-seconds since 1970.
+seconds since 1970. On a user's `tags()`, `since` and `until` go by when a question
+or an answer was posted, and later edits do not count.
+
+`since` is included and `until` is left out. Stack Exchange's
+[documentation](https://api.stackoverflowteams.com/docs/min-max) says that both are
+included, but `questions()`, and a user's `questions()` and `tags()`, leave out what
+was posted in the very second of `until`. To include it, give a time one second
+later.
 
 `question(id)`, `answer(id)` and `user(id)`, and the lookups by `ids`, skip
 their own request when only their edges are used. A lookup by `ids` with
-`fromdate`, `todate`, `min` or `max` does not: its edges follow the items
+`since`, `until`, `min` or `max` does not: its edges follow the items
 that pass.
 
 An edge without a `limit` fetches the children of up to 100 parents in one
@@ -138,8 +151,8 @@ leaves out every body, including the text of comments, so this client asks for
 the built-in `withbody` filter instead: the default fields plus `body` (HTML)
 on questions, answers and comments.
 
-Pass `filter=` to the client to change it for every request, or to any method
-for one call. `filter="default"` drops the bodies.
+Pass `filter="default"` to the client to drop the bodies from every answer, or
+`params={"filter": "default"}` to any method for one call.
 
 Fields that neither built-in filter has, such as `body_markdown`, vote counts,
 `comment_count` or an answer's `link`, need a custom filter. Create it once
@@ -159,9 +172,8 @@ se = StackExchange(key="...", filter=created["items"][0]["filter"])
 
 The documentation calls filter ids permanent, and they can be kept in code.
 All existing ids did stop working once, in February 2025, and were restored.
-Check what a custom filter returns before relying on it: in December 2026,
-adding certain question fields made the API leave `content_license` out of
-questions.
+Check what a custom filter returns before relying on it: adding certain question
+fields can make the API leave `content_license` out of questions.
 
 Text other than bodies, such as titles and display names, comes HTML-encoded
 (`&quot;` for a quotation mark) under the built-in filters. A filter created
@@ -181,6 +193,8 @@ with `"unsafe": "true"` returns it raw.
 - A response can carry a `backoff`: a number of seconds to leave that method
   alone. The client waits that long, plus a second, before it calls the same
   method again. A throttled request is retried after a wait.
+- Lists have numbered pages, so a query that is resumed after something was
+  deleted can miss an item or two. See [](../guide/resuming.md).
 - Without a key, a query stops at page 25 with `ForbiddenError`.
 - Responses are cached. The documentation asks not to repeat an identical
   request within a minute, since it would return the same data.
@@ -205,6 +219,10 @@ with `"unsafe": "true"` returns it raw.
    :member-order: bysource
 
 .. autoclass:: socialreaper.platforms.stackexchange.Answers
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.stackexchange.Comments
    :members:
    :member-order: bysource
 

@@ -34,7 +34,8 @@ instance.
 
 Each request asks for the most its endpoint allows, 40 statuses or 80
 accounts, or as few as `limit` needs. The client's `page_size` option sets a
-lower cap.
+lower cap. Searches always ask for 40, since only the first page can be had
+without a token.
 
 A token adds:
 
@@ -59,11 +60,11 @@ for status in statuses:
     print(status["created_at"], status["url"], status["favourites_count"])
 ```
 
-The replies under a status, from the address of its page:
+Every reply under a status, from the address of its page:
 
 ```python
 status = masto.status("https://mastodon.social/@Mastodon/117762358651459689")
-for reply in status.replies():
+for reply in status.conversation():
     print(reply["account"]["acct"], reply["content"])
 ```
 
@@ -92,6 +93,15 @@ async for account in boosters:
     print(account["acct"])
 ```
 
+An account's statuses since a day. The API has no date filter for them, so this
+stops at the first older one:
+
+```python
+statuses = masto.account("Mastodon").statuses()
+for status in statuses.take_while(lambda status: status["created_at"] >= "2026-11-01"):
+    print(status["created_at"], status["url"])
+```
+
 Statuses that match a search, which needs a token:
 
 ```python
@@ -105,7 +115,8 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 | Starting point | Returns |
 | --- | --- |
 | `account(name)`, `account(id=...)` | accounts (one) |
-| `search_accounts(query, resolve=False)`, `directory(local=False, order="active")` | accounts |
+| `accounts(names)`, `accounts(ids=...)` | accounts |
+| `search_accounts(query, resolve=False)`, `directory(local=False, sort="active")` | accounts |
 | `status(id_or_url)` | statuses (one) |
 | `hashtag(tag, local=, remote=, only_media=, any=, all=, none=)` | statuses |
 | `timeline(local=, remote=, only_media=)` | statuses |
@@ -116,20 +127,30 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 | From | Edges |
 | --- | --- |
 | accounts | `statuses(exclude_replies=, exclude_reblogs=, only_media=, pinned=, tagged=)`, `followers()`, `following()` |
-| statuses | `replies(direct=False)`, `ancestors()`, `reblogged_by()`, `favourited_by()` |
+| statuses | `replies()`, `conversation()`, `ancestors()`, `reblogged_by()`, `favourited_by()` |
 | hashtags | `statuses(...)`, with the parameters of `hashtag()` |
 | links | `statuses()` |
 
 An account name is `user` for an account of the instance and `user@host` for
 one on another server. A leading `@` and the address of a profile page work
-too. Ids belong to the instance: the same account or status has a different
-id on every server, so an id from one instance means nothing to another.
+too, and `status()` takes the address of a status. A tab of a profile, such as
+`/@user/media`, is refused.
+
+Ids belong to the instance: the same account or status has a different id on
+every server, so an id from one instance means nothing to another.
+`accounts()` leaves out those that the instance does not know. It takes a request
+for each name and one for every 40 ids. Looking up ids that way needs Mastodon 4.3
+or newer.
 `account(id=...)` skips the lookup request when only its edges are used.
 `status(...)` does not, because an id can be that of a boost.
 
 Every list of statuses passes `since_id` and `max_id` through, to collect
 only statuses newer or older than one you already have. `min_id` gives a
 single page, the statuses right after that id.
+
+`replies()` returns the direct replies to a status and `conversation()` every
+reply under it, at any depth, as one flat list. `in_reply_to_id` on each names
+the status it answers.
 
 For a boost, the edges of a status follow the status that was boosted, since
 that is the one with the replies and favourites.
@@ -155,7 +176,9 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   Searching statuses needs a token and an instance with full-text search, and
   finds public posts only of accounts that opted in to being searched.
 - A reply thread comes in one response, capped at 60 replies and 20 levels
-  for visitors and at 4,096 replies with a token.
+  for visitors and at 4,096 replies with a token. The cap counts replies at
+  every depth, in thread order. `replies()` picks the direct ones out of the
+  same response, so it can miss those that come after a long discussion.
 - An instance allows 300 requests in 5 minutes for each IP address or token,
   and 300 follow-up pages in 15 minutes. The client sends one request a
   second by default (`min_interval`), reads the rate-limit headers and waits
@@ -168,7 +191,12 @@ Anything else the API has is reachable with `masto.fetch(path)` and
   only an empty page ends them, which costs one request at the end. A shorter
   page is not taken as the last: a server can allow fewer results than asked
   for, and Mastodon's status search leaves out, after cutting a page, the
-  statuses of accounts the token's user blocks or mutes.
+  statuses of accounts the token's user blocks or mutes. For that reason a
+  status search moves on by the number of statuses it asked for, which is 40,
+  rather than the number that came back, which relies on the server allowing
+  that many, as Mastodon does. A page whose statuses were all left out ends
+  the search early, since nothing else in the answer tells it apart from the
+  end.
 - A revoked token makes every request fail, including the ones that work
   without a token. A token the instance has never seen is ignored on public
   endpoints, so a mistyped one only shows where a token is needed.

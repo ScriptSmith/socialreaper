@@ -18,10 +18,8 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Any, ClassVar, TypeVar, Unpack
-from urllib.parse import quote, urlsplit
+from typing import Any, ClassVar, Literal, TypeVar, Unpack
+from urllib.parse import urlsplit
 
 from ..auth import Auth, BearerAuth, NoAuth
 from ..client import Client, ClientOptions
@@ -37,14 +35,57 @@ from ..exceptions import (
 )
 from ..graphql import GraphQL, graphql_errors
 from ..http import Request, Response
-from ..query import Filtered, Fixed, Flow, Item, Limited, Node, Page, Paged, Query, State
+from ..query import (
+    Common,
+    Ending,
+    Filtered,
+    Fixed,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
-from ..util import compact, link_header, listify, rfc3339
+from ..util import (
+    Order,
+    When,
+    address,
+    compact,
+    filled,
+    filled_list,
+    handle,
+    link_header,
+    named,
+    refuse_empty,
+    rfc3339,
+    segment,
+    segments,
+    split_list,
+    split_url,
+)
+from ._several import several
 
 __all__ = ["GitHub"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
+RepoSort = Literal["full_name", "created", "updated", "pushed"]
+IssueState = Literal["open", "closed", "all"]
+IssueSearchSort = Literal[
+    "comments",
+    "reactions",
+    "reactions-+1",
+    "reactions--1",
+    "reactions-smile",
+    "reactions-thinking_face",
+    "reactions-heart",
+    "reactions-tada",
+    "interactions",
+    "created",
+    "updated",
+]
 
 Q = TypeVar("Q", bound=Query[Any])
 
@@ -55,9 +96,19 @@ SEARCH_CAP = 1000
 #: Most weeks of star history in one page.
 HISTORY_PAGE = 30
 
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "account": ("/{login}", "/orgs/{login}/*"),
+    "repository": ("/{owner}/{name}",),
+}
+
+# The path of a list of commits, alone or in a whole URL.
+_COMMITS = re.compile(r"([^?#]*/)?(repos/[^/?#]+/[^/?#]+|repositories/\d+)/commits/?([?#]|$)")
 _STAR = {"Accept": "application/vnd.github.star+json"}
 # "Abuse detection" is what GitHub called secondary limits until 2021.
 _SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
+# GraphQL error types and codes that mean a rate limit.
+_RATE_LIMITED = frozenset({"RATE_LIMITED", "RATE_LIMIT", "graphql_rate_limit"})
 
 _DISCUSSIONS = """\
 query($owner: String!, $name: String!, $first: Int!, $cursor: String, $answered: Boolean) {
@@ -102,25 +153,6 @@ class _HostAuth(BearerAuth):
         return urlsplit(request.url).netloc.lower() == self.host
 
 
-@dataclass(frozen=True)
-class _Commits(Node[Item]):
-    """A repository's commits, of which an empty repository has none.
-
-    GitHub answers the commits of a repository with no commits yet with HTTP
-    409, "Git Repository is empty.", which would otherwise end the query.
-    """
-
-    node: Node[Item]
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        try:
-            return (yield from self.node.flow(client, state))
-        except BadRequestError as error:
-            if error.status != 409:
-                raise
-            return None
-
-
 class _Query(Query[Item]):
     _client: GitHub
     #: First segment of the paths under which these items' own lists live.
@@ -128,7 +160,11 @@ class _Query(Query[Item]):
 
     def _path(self, item: Item, suffix: str) -> str | None:
         key = self._key(item)
-        return f"{self._prefix}/{quote(str(key), safe='/')}/{suffix}" if key else None
+        return f"{self._prefix}/{self._segments(key)}/{suffix}" if key else None
+
+    def _segments(self, key: Any) -> str:
+        """The key as it goes into a path."""
+        return segment(key)
 
     def _edge(
         self,
@@ -162,30 +198,30 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str = "owner",
-        sort: str = "full_name",
-        direction: str | None = None,
-        **params: Any,
+        type: Literal["owner", "member", "all"] = "owner",
+        sort: RepoSort = "full_name",
+        order: Order | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """Each user's public repositories.
 
         :param limit: Most repositories per user.
         :param type: ``owner``, ``member`` or ``all``.
         :param sort: ``full_name``, ``created``, ``updated`` or ``pushed``.
-        :param direction: ``asc`` or ``desc``. GitHub's default is ``asc`` for
+        :param order: ``asc`` or ``desc``. GitHub's default is ``asc`` for
             ``full_name`` and ``desc`` for the rest.
         """
-        options = compact({"type": type, "sort": sort, "direction": direction})
+        options = compact({"type": type, "sort": sort, "direction": order})
         return self._edge("repos", Repos, limit, {**options, **params})
 
-    def followers(self, *, limit: int | None = None, **params: Any) -> Users:
+    def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The accounts that follow each user.
 
         :param limit: Most followers per user.
         """
         return self._edge("followers", Users, limit, params)
 
-    def following(self, *, limit: int | None = None, **params: Any) -> Users:
+    def following(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The accounts each user follows.
 
         :param limit: Most accounts per user.
@@ -196,31 +232,31 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "created",
-        direction: str = "desc",
+        sort: Literal["created", "updated"] = "created",
+        order: Order = "desc",
         timestamps: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """The repositories each user has starred.
 
         :param limit: Most repositories per user.
         :param sort: ``created`` (when the star was given) or ``updated``
             (when the repository was last pushed to).
-        :param direction: ``asc`` or ``desc``.
+        :param order: ``asc`` or ``desc``.
         :param timestamps: Return ``{"starred_at": ..., "repo": {...}}``
             instead of the bare repository.
         """
-        options = {"sort": sort, "direction": direction, **params}
+        options = {"sort": sort, "direction": order, **params}
         return self._edge("starred", Repos, limit, options, _STAR if timestamps else None)
 
-    def orgs(self, *, limit: int | None = None, **params: Any) -> Orgs:
+    def orgs(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Orgs:
         """The organisations each user is publicly a member of.
 
         :param limit: Most organisations per user.
         """
         return self._edge("orgs", Orgs, limit, params)
 
-    def events(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def events(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each user's recent public activity, newest first.
 
         GitHub keeps 30 days of events and returns 300 at most.
@@ -242,23 +278,23 @@ class Orgs(_Query):
         self,
         *,
         limit: int | None = None,
-        type: str = "all",
-        sort: str = "created",
-        direction: str | None = None,
-        **params: Any,
+        type: Literal["all", "public", "private", "forks", "sources", "member"] = "all",
+        sort: RepoSort = "created",
+        order: Order | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """Each organisation's public repositories.
 
         :param limit: Most repositories per organisation.
-        :param type: ``all``, ``public``, ``forks``, ``sources`` or ``member``.
+        :param type: ``all``, ``public``, ``private``, ``forks``, ``sources`` or ``member``.
         :param sort: ``created``, ``updated``, ``pushed`` or ``full_name``.
-        :param direction: ``asc`` or ``desc``. GitHub's default is ``asc`` for
+        :param order: ``asc`` or ``desc``. GitHub's default is ``asc`` for
             ``full_name`` and ``desc`` for the rest.
         """
-        options = compact({"type": type, "sort": sort, "direction": direction})
+        options = compact({"type": type, "sort": sort, "direction": order})
         return self._edge("repos", Repos, limit, {**options, **params})
 
-    def members(self, *, limit: int | None = None, **params: Any) -> Users:
+    def members(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The members of each organisation who show their membership publicly.
 
         :param limit: Most members per organisation.
@@ -275,18 +311,22 @@ class Repos(_Query):
         # Starred repositories asked for with timestamps arrive as {"starred_at", "repo"}.
         return item.get("full_name") or (item.get("repo") or {}).get("full_name")
 
+    def _segments(self, key: Any) -> str:
+        # The owner and the name, each one segment.
+        return segments(key)
+
     def issues(
         self,
         *,
         limit: int | None = None,
-        state: str = "open",
+        state: IssueState = "open",
         labels: Many = None,
         creator: str | None = None,
         since: When = None,
-        sort: str = "created",
-        direction: str = "desc",
+        sort: Literal["created", "updated", "comments"] = "created",
+        order: Order = "desc",
         pull_requests: bool = True,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Issues:
         """Each repository's issues.
 
@@ -299,18 +339,20 @@ class Repos(_Query):
         :param creator: Only issues opened by this user.
         :param since: Only issues updated at or after this time.
         :param sort: ``created``, ``updated`` or ``comments``.
-        :param direction: ``asc`` or ``desc``.
-        :param pull_requests: Pass ``False`` to leave pull requests out. The
-            API cannot do that itself, so they are fetched and dropped.
+        :param order: ``asc`` or ``desc``.
+        :param pull_requests: Include pull requests, which the API counts as
+            issues. It cannot leave them out, so even without this they are
+            fetched, and then dropped.
         """
+        refuse_empty(creator=creator)
         options = compact(
             {
                 "state": state,
-                "labels": ",".join(listify(labels)) or None,
-                "creator": creator,
+                "labels": ",".join(filled_list(labels)) or None,
+                "creator": None if creator is None else self._client._login(creator),
                 "since": rfc3339(since),
                 "sort": sort,
-                "direction": direction,
+                "direction": order,
             }
         )
         options.update(params)
@@ -334,12 +376,12 @@ class Repos(_Query):
         self,
         *,
         limit: int | None = None,
-        state: str = "open",
+        state: IssueState = "open",
         head: str | None = None,
         base: str | None = None,
-        sort: str = "created",
-        direction: str | None = None,
-        **params: Any,
+        sort: Literal["created", "updated", "popularity", "long-running"] = "created",
+        order: Order | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Issues:
         """Each repository's pull requests.
 
@@ -348,11 +390,12 @@ class Repos(_Query):
         :param head: Only pull requests from this branch, as ``user:branch``.
         :param base: Only pull requests into this branch.
         :param sort: ``created``, ``updated``, ``popularity`` or ``long-running``.
-        :param direction: ``asc`` or ``desc``. GitHub's default is ``desc``
+        :param order: ``asc`` or ``desc``. GitHub's default is ``desc``
             when sorting by ``created`` and ``asc`` otherwise.
         """
+        refuse_empty(head=head, base=base)
         options = compact(
-            {"state": state, "head": head, "base": base, "sort": sort, "direction": direction}
+            {"state": state, "head": head, "base": base, "sort": sort, "direction": order}
         )
         return self._edge("pulls", Issues, limit, {**options, **params})
 
@@ -361,23 +404,24 @@ class Repos(_Query):
         *,
         limit: int | None = None,
         since: When = None,
-        sort: str = "created",
-        direction: str | None = None,
-        **params: Any,
-    ) -> Query[Item]:
+        sort: Literal["created", "updated"] = "created",
+        order: Order | None = None,
+        params: Mapping[str, Any] = {},
+    ) -> Comments:
         """Every comment on each repository's issues and pull requests.
 
         One request returns 100 comments from across the repository, which
-        makes this far cheaper than ``issues().comments()`` when all of them
-        are wanted. Each comment names its issue in ``issue_url``.
+        makes this far cheaper than the comments of one issue after another
+        when all of them are wanted. Each comment names its issue in
+        ``issue_url``.
 
         :param limit: Most comments per repository.
         :param since: Only comments updated at or after this time.
         :param sort: ``created`` or ``updated``.
-        :param direction: ``asc`` or ``desc``.
+        :param order: ``asc`` or ``desc``.
         """
-        options = compact({"since": rfc3339(since), "sort": sort, "direction": direction})
-        return self._edge("issues/comments", Query, limit, {**options, **params})
+        options = compact({"since": rfc3339(since), "sort": sort, "direction": order})
+        return self._edge("issues/comments", Comments, limit, {**options, **params})
 
     def commits(
         self,
@@ -388,7 +432,7 @@ class Repos(_Query):
         author: str | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """Each repository's commits, newest first. An empty repository has none.
 
@@ -399,26 +443,19 @@ class Repos(_Query):
         :param since: Only commits at or after this time.
         :param until: Only commits at or before this time.
         """
+        refuse_empty(sha=sha, path=path, author=author)
         options = compact(
             {
                 "sha": sha,
                 "path": path,
-                "author": author,
+                "author": None if author is None else self._client._login(author),
                 "since": rfc3339(since),
                 "until": rfc3339(until),
             }
         )
-        client = self._client
+        return self._edge("commits", Query, limit, {**options, **params})
 
-        def child(item: Item) -> Node[Item]:
-            where = self._path(item, "commits")
-            if not where:
-                return Fixed([])
-            return _Commits(client._list(where, limit, {**options, **params}))
-
-        return self._each(child, Query)
-
-    def releases(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def releases(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each repository's releases, newest first.
 
         :param limit: Most releases per repository.
@@ -426,14 +463,14 @@ class Repos(_Query):
         return self._edge("releases", Query, limit, params)
 
     def stargazers(
-        self, *, limit: int | None = None, timestamps: bool = False, **params: Any
+        self, *, limit: int | None = None, timestamps: bool = False, params: Mapping[str, Any] = {}
     ) -> Users:
         """The users who starred each repository, oldest star first. Needs a token.
 
-        Since July 2026 GitHub lists stargazers only to the repository's
-        admins and collaborators. For any other repository this raises
-        :class:`~socialreaper.NotFoundError`. :meth:`star_history` counts
-        stars without naming anyone and works for every public repository.
+        Since July 2026 GitHub lists stargazers only to the repository's admins
+        and collaborators. For any other repository this fails with
+        :class:`~socialreaper.NotFoundError`. :meth:`star_history` counts stars
+        without naming anyone and works for every public repository.
 
         :param limit: Most stargazers per repository.
         :param timestamps: Return ``{"starred_at": ..., "user": {...}}``
@@ -442,7 +479,9 @@ class Repos(_Query):
         self._client._require_token("Listing stargazers")
         return self._edge("stargazers", Users, limit, params, _STAR if timestamps else None)
 
-    def star_history(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def star_history(
+        self, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Query[Item]:
         """The stars each repository was given, week by week, newest week first.
 
         Each item is ``{"week": ..., "total": ..., "days": [...]}``: the Unix
@@ -455,7 +494,13 @@ class Repos(_Query):
         options = {"per_page": self._client._page_size(limit, HISTORY_PAGE), **params}
         return self._edge("stargazers/history", Query, limit, options)
 
-    def forks(self, *, limit: int | None = None, sort: str = "newest", **params: Any) -> Repos:
+    def forks(
+        self,
+        *,
+        limit: int | None = None,
+        sort: Literal["newest", "oldest", "stargazers", "watchers"] = "newest",
+        params: Mapping[str, Any] = {},
+    ) -> Repos:
         """The forks of each repository.
 
         :param limit: Most forks per repository.
@@ -463,7 +508,7 @@ class Repos(_Query):
         """
         return self._edge("forks", Repos, limit, {"sort": sort, **params})
 
-    def contributors(self, *, limit: int | None = None, **params: Any) -> Users:
+    def contributors(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The users who have committed to each repository, most commits first.
 
         Each has a ``contributions`` count next to the usual user fields.
@@ -472,13 +517,13 @@ class Repos(_Query):
         """
         return self._edge("contributors", Users, limit, params)
 
-    def discussions(self, *, limit: int | None = None, answered: bool | None = None) -> Query[Item]:
+    def discussions(self, *, limit: int | None = None, answered: bool | None = None) -> Discussions:
         """Each repository's discussions, newest first. Needs a token.
 
         Discussions exist only in GitHub's GraphQL API, so the items have
-        GraphQL's field names (``createdAt``, ``upvoteCount``) and there are
-        no ``**params``. For other fields, or for a discussion's comments,
-        write the query yourself and use :meth:`GitHub.graphql`.
+        GraphQL's field names (``createdAt``, ``upvoteCount``) and there are no
+        other parameters to give. For other fields, or for a discussion's
+        comments, write the query yourself and use :meth:`GitHub.graphql`.
 
         :param limit: Most discussions per repository.
         :param answered: Only answered discussions (true) or only unanswered ones (false).
@@ -500,15 +545,24 @@ class Repos(_Query):
                 client._graphql_url, _DISCUSSIONS, variables, "repository.discussions", limit
             )
 
-        return self._each(child, Query)
+        return self._each(child, Discussions)
 
 
 class Issues(_Query):
     """Issues and pull requests."""
 
+    _common = Common(
+        id="id",
+        url="html_url",
+        author="user.login",
+        created_at="created_at",
+        title="title",
+        text="body",
+    )
+
     def comments(
-        self, *, limit: int | None = None, since: When = None, **params: Any
-    ) -> Query[Item]:
+        self, *, limit: int | None = None, since: When = None, params: Mapping[str, Any] = {}
+    ) -> Comments:
         """The comments on each issue or pull request, oldest first.
 
         For a pull request these are the comments of its conversation, not
@@ -525,9 +579,30 @@ class Issues(_Query):
             url = issue.get("comments_url")
             if not url or issue.get("comments") == 0:
                 return Fixed([])
-            return client._list(url, limit, options)
+            return client._list(client._rebased(url), limit, options)
 
-        return self._each(child, Query)
+        return self._each(child, Comments)
+
+
+class Comments(_Query):
+    """Comments on issues and pull requests."""
+
+    _common = Common(
+        id="id", url="html_url", author="user.login", created_at="created_at", text="body"
+    )
+
+
+class Discussions(_Query):
+    """Discussions, with the field names of the GraphQL API."""
+
+    _common = Common(
+        id="id",
+        url="url",
+        author="author.login",
+        created_at="createdAt",
+        title="title",
+        text="body",
+    )
 
 
 def _is_issue(item: Item) -> bool:
@@ -544,11 +619,14 @@ def _wrapped(body: dict[str, Any]) -> list[Item] | None:
     return lists[0] if len(lists) == 1 else None
 
 
-def _past_search_cap(request: Request) -> bool:
-    """Whether a search request asks for results beyond the first 1,000."""
+def _past_search_cap(request: Request, later: int = 0) -> bool:
+    """Whether a search request asks for results beyond the first 1,000.
+
+    :param later: Ask about the page this many pages after it instead.
+    """
     try:
-        page = int(str(request.params.get("page", 1)))
-        size = int(str(request.params.get("per_page", 30)))
+        page = int(str(request.params.get("page", 1))) + later
+        size = min(PAGE, int(str(request.params.get("per_page", 30))))
     except ValueError:
         return False
     return (page - 1) * size >= SEARCH_CAP
@@ -558,7 +636,7 @@ def _details(response: Response) -> tuple[str, str | None]:
     """The message and the first error code in one of GitHub's error bodies."""
     body = response.json_or_none()
     if not isinstance(body, dict):
-        return response.text.strip()[:200], None
+        return response._preview(), None
     message = str(body.get("message") or "")
     errors = body.get("errors")
     code: str | None = None
@@ -583,6 +661,10 @@ def _details(response: Response) -> tuple[str, str | None]:
 
 class GitHub(Client):
     """Client for the GitHub REST and GraphQL APIs.
+
+    On the command line::
+
+        socialreaper github repo python/cpython issues --limit 20
 
     :param token: A personal access token, or any other GitHub token. Without
         one the client reads public data at 60 requests an hour, and the
@@ -609,7 +691,7 @@ class GitHub(Client):
         api_version: str | None = "2026-03-10",
         **options: Unpack[ClientOptions],
     ) -> None:
-        host = urlsplit(options.get("base_url") or self.base_url).netloc.lower()
+        host = split_url(options.get("base_url") or self.base_url, "base_url").netloc.lower()
         auth: Auth = _HostAuth(token, host) if token else NoAuth()
         super().__init__(auth, **options)
         self.api_version = api_version
@@ -626,7 +708,7 @@ class GitHub(Client):
     def _require_token(self, what: str) -> None:
         if not self._has_token:
             raise AuthenticationError(
-                f"{what} needs a token: pass token=... or set SOCIALREAPER_GITHUB_TOKEN",
+                f"{what} needs a token: set SOCIALREAPER_GITHUB_TOKEN or give the client a token",
                 platform=self.name,
             )
 
@@ -641,6 +723,13 @@ class GitHub(Client):
         missing = {name: value for name, value in defaults.items() if name.lower() not in given}
         return request.with_headers(**missing) if missing else request
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        node = super()._paged(request, limit)
+        if _COMMITS.match(request.url):
+            # GitHub answers the commits of a repository that has none with HTTP 409.
+            return Ending(node, lambda error: error.status == 409)
+        return node
+
     def _page(self, response: Response) -> Page[Item]:
         # A few lists answer 204 with no body when there is nothing in them.
         body = response.json() if response.content.strip() else []
@@ -651,7 +740,31 @@ class GitHub(Client):
             items = [body] if wrapped is None else wrapped
         else:
             items = []
-        return Page(items, self._next(response))
+        capped = self._capped(response.request, body)
+        return Page(items, self._next(response), capped=capped, partial=self._partial(body))
+
+    def _partial(self, body: Any) -> str:
+        """What to say if a search ran out of time, or nothing."""
+        # GitHub sets this on every search, and says that a search which ran out of time may
+        # still have found everything.
+        if not isinstance(body, dict) or body.get("incomplete_results") is not True:
+            return ""
+        return (
+            "a search ran out of time, so some of what matches may be missing; split it, for "
+            "example by date, to get the rest"
+        )
+
+    def _capped(self, request: Request, body: Any) -> str:
+        """What to say if a search ends with this page and more results match, or nothing."""
+        found = body.get("total_count") if isinstance(body, dict) else None
+        if not isinstance(found, int) or found <= SEARCH_CAP:
+            return ""
+        if not self._bucket(request).endswith("search") or not _past_search_cap(request, 1):
+            return ""
+        return (
+            f"a search ends at its first {SEARCH_CAP:,} results, and {found:,} match; split it, "
+            "for example by date, to get the rest"
+        )
 
     def _next(self, response: Response) -> Request | None:
         # The next URL is followed as given: GitHub rewrites paths to their id
@@ -659,11 +772,24 @@ class GitHub(Client):
         url = link_header(response.headers.get("link")).get("next")
         if not url:
             return None
+        sent_to = self._prepare(response.request).url
+        if not sent_to.startswith(f"{GitHub.base_url}/"):
+            url = self._rebased(url)
         following = Request.from_url(url).replace(headers=response.request.headers)
         # Asking past the search cap is a 422, not an empty page.
         if self._bucket(following).endswith("search") and _past_search_cap(following):
             return None
         return following
+
+    def _rebased(self, url: str) -> str:
+        """A URL that GitHub gave, at the client's base URL if it names api.github.com.
+
+        A proxy passes GitHub's own URLs on as they are. Enterprise Server's
+        name the server itself.
+        """
+        if not url.startswith(f"{GitHub.base_url}/"):
+            return url
+        return self._base_url + url.removeprefix(GitHub.base_url)
 
     def _is_graphql(self, request: Request) -> bool:
         return request.url == self._graphql_url or request.url.strip("/") == "graphql"
@@ -692,8 +818,7 @@ class GitHub(Client):
         """Seconds until the exhausted limit of a response refills."""
         if response.headers.get("x-ratelimit-remaining") != "0":
             return None
-        wait = self._until(response.headers.get("x-ratelimit-reset"))
-        return None if wait is None else wait + 1.0
+        return self._until(response.headers.get("x-ratelimit-reset"))
 
     def _secondary_wait(self, response: Response) -> float:
         # GitHub's rule: Retry-After if sent, else the reset time if the
@@ -708,50 +833,45 @@ class GitHub(Client):
             return self._graphql_error(response) if self._is_graphql(response.request) else None
         message, code = _details(response)
         status = response.status
+        sent = self._has_token and response.credentials_sent
+        kept = f"the token goes only to {self._base_url}" if self._has_token else ""
         if status in (403, 429):
             # 403 covers three things: a secondary limit, the primary limit, and "not allowed".
             # GitHub says not to retry before a Retry-After, whatever the message.
-            if _SECONDARY.search(message) or response.headers.get("retry-after"):
-                return self._fail(
+            secondary = _SECONDARY.search(message) or response.headers.get("retry-after")
+            spent = response.headers.get("x-ratelimit-remaining") == "0"
+            if spent and not secondary and response.headers.get("x-ratelimit-limit") == "0":
+                if sent:
+                    return self._failure(
+                        response,
+                        AuthenticationError,
+                        message=f"{message or 'Forbidden'} (the rate limit is zero: "
+                        "GitHub allows the token given none of these requests)",
+                    )
+                return self._failure(
+                    response,
+                    AuthenticationError,
+                    message="this request needs a token: "
+                    + (kept or "set SOCIALREAPER_GITHUB_TOKEN or give the client a token"),
+                )
+            if secondary or spent or status == 429:
+                return self._failure(
                     response,
                     RateLimitError,
                     message=message,
                     retry_after=self._secondary_wait(response),
                 )
-            if response.headers.get("x-ratelimit-remaining") == "0":
-                if response.headers.get("x-ratelimit-limit") == "0":
-                    if self._has_token:
-                        return self._fail(
-                            response,
-                            AuthenticationError,
-                            message=f"{message or 'Forbidden'} (the rate limit is zero: "
-                            "GitHub allows the token given none of these requests)",
-                        )
-                    return self._fail(
-                        response,
-                        AuthenticationError,
-                        message="this request needs a token: pass token=... "
-                        "or set SOCIALREAPER_GITHUB_TOKEN",
-                    )
-                return self._fail(
-                    response,
-                    RateLimitError,
-                    message=message,
-                    retry_after=self._reset_wait(response),
-                )
-            if status == 429:
-                return self._fail(response, RateLimitError, message=message)
-            return self._fail(response, ForbiddenError, message=message, code=code)
-        if status == 401 and not self._has_token:
-            message = f"{message or 'Requires authentication'} (no token was given)"
+            return self._failure(response, ForbiddenError, message=message, code=code)
+        if status == 401 and not sent:
+            message = f"{message or 'Requires authentication'} ({kept or 'no token was given'})"
         if status == 404 and urlsplit(response.request.url).path.endswith("/stargazers"):
             message = (
                 f"{message or 'Not Found'} (GitHub lists stargazers only to "
                 "the repository's admins and collaborators)"
             )
         if status == 451:
-            return self._fail(response, ForbiddenError, message=message, code=code)
-        return self._fail(response, message=message, code=code)
+            return self._failure(response, ForbiddenError, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _graphql_error(self, response: Response) -> ApiError | None:
         """GraphQL reports failures in the body of a 200 response."""
@@ -760,39 +880,63 @@ class GitHub(Client):
             return None
         message = "; ".join(str(error["message"]) for error in errors if error.get("message"))
         types = [str(error["type"]) for error in errors if error.get("type")]
-        if "RATE_LIMITED" in types:
-            return self._fail(
+        # A used-up allowance comes back as RATE_LIMITED, or as RATE_LIMIT with the
+        # code graphql_rate_limit. Any limit is waited out by GitHub's rule for
+        # secondary limits, which also covers the primary one.
+        kinds = types + [str(error["code"]) for error in errors if error.get("code")]
+        limited = next((kind for kind in kinds if kind in _RATE_LIMITED), None)
+        if limited or _SECONDARY.search(message):
+            return self._failure(
                 response,
                 RateLimitError,
                 message=message,
-                code="RATE_LIMITED",
-                retry_after=self._reset_wait(response),
-            )
-        if _SECONDARY.search(message):
-            return self._fail(
-                response,
-                RateLimitError,
-                message=message,
+                code=limited,
                 retry_after=self._secondary_wait(response),
             )
         if "NOT_FOUND" in types:
-            return self._fail(response, NotFoundError, message=message, code="NOT_FOUND")
+            return self._failure(response, NotFoundError, message=message, code="NOT_FOUND")
         for kind in ("FORBIDDEN", "INSUFFICIENT_SCOPES"):
             if kind in types:
-                return self._fail(response, ForbiddenError, message=message, code=kind)
+                return self._failure(response, ForbiddenError, message=message, code=kind)
         body = response.json_or_none()
         if not isinstance(body, dict) or body.get("data") is not None:
             return None
         if "data" in body and not types:
             # By the GraphQL specification a null "data" means the query failed
             # while running, as one that times out does, and no type says why.
-            return self._fail(response, ServerError, message=message)
+            return self._failure(response, ServerError, message=message)
         # Without "data" the query was turned down before it ran.
-        return self._fail(
+        return self._failure(
             response, BadRequestError, message=message, code=types[0] if types else None
         )
 
     # -- building blocks -----------------------------------------------------
+
+    @property
+    def _site(self) -> str:
+        """The host of the website that belongs to the API."""
+        host = urlsplit(self._base_url).hostname or ""
+        if self._base_url.endswith("/api/v3"):
+            return host
+        # A company on GitHub's own servers has its pages at NAME.ghe.com and its API at api.NAME.
+        return host.removeprefix("api.") if host.endswith(".ghe.com") else "github.com"
+
+    def _login(self, value: Any) -> str:
+        """The login name in ``name``, ``@name`` or the address of an account."""
+        return handle(named(value, "account", _ADDRESSES, self._site))
+
+    def _full_name(self, value: Any) -> str:
+        """The ``owner/name`` of a repository, from that or from its address."""
+        found = address(value, "repository", _ADDRESSES, self._site)
+        if found:
+            return f"{found['owner']}/{found['name'].removesuffix('.git')}"
+        parts = str(filled(value)).strip("/").split("/")
+        if len(parts) != 2 or not all(parts):
+            raise ConfigurationError(
+                f"{value!r} is not a repository name like 'owner/name', "
+                f"nor an address like https://{self._site}/owner/name"
+            )
+        return "/".join(parts)
 
     def _list(
         self,
@@ -803,57 +947,87 @@ class GitHub(Client):
     ) -> Node[Item]:
         """A node for a list endpoint, with the page size taken from ``limit``."""
         merged = {"per_page": self._page_size(limit, PAGE), **(params or {})}
-        return Paged(Request("GET", path, merged, headers or {}), self._page, limit)
+        return self._paged(Request("GET", path, merged, headers or {}), limit)
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object."""
-        return Paged(Request("GET", path, params), self._page)
+        return Skippable(Paged(Request("GET", path, params), self._page))
 
     def _search(
-        self, what: str, query: str, limit: int | None, params: dict[str, Any]
+        self, what: str, query: str, limit: int | None, params: Mapping[str, Any]
     ) -> Node[Item]:
+        options = {"q": query, **params}
         # GitHub ignores ``order`` unless ``sort`` is given.
-        if not params.get("sort"):
-            params.pop("order", None)
-        return self._list(f"search/{what}", limit, {"q": query, **params})
+        if not options.get("sort"):
+            options.pop("order", None)
+        return self._list(f"search/{what}", limit, options)
 
     # -- starting points -----------------------------------------------------
 
-    def user(self, login: str, **params: Any) -> Users:
+    def user(self, login: str, /, *, params: Mapping[str, Any] = {}) -> Users:
         """One account by login name. Organisations are accounts too.
 
         Its edges, such as ``.repos()``, go straight to their own request
         without looking the user up first.
 
+        :param login: The account's login name, with or without an ``@``, or
+            the address of its page, ``https://github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        query = Users(self, self._one(f"users/{quote(login, safe='')}", params))
-        query._known = Fixed([{"login": login}])
-        return query
+        login = self._login(login)
+        node = self._one(f"users/{segment(login)}", params)
+        return Users(self, node, known=Fixed([{"login": login}]))
 
-    def org(self, login: str, **params: Any) -> Orgs:
+    def users(self, logins: Many, /, *, params: Mapping[str, Any] = {}) -> Users:
+        """Several accounts by login name, one request each. Unknown ones are left out.
+
+        :param logins: Login names or addresses, as for :meth:`user`.
+        """
+        names = map(self._login, split_list(logins))
+        return Users(self, several(names, lambda name: self._one(f"users/{segment(name)}", params)))
+
+    def org(self, login: str, /, *, params: Mapping[str, Any] = {}) -> Orgs:
         """One organisation by login name.
 
+        :param login: The organisation's login name, with or without an ``@``,
+            or the address of its page, ``https://github.com/<login>``.
         :raises NotFoundError: When iterated, if there is no such organisation.
         """
-        query = Orgs(self, self._one(f"orgs/{quote(login, safe='')}", params))
-        query._known = Fixed([{"login": login}])
-        return query
+        login = self._login(login)
+        node = self._one(f"orgs/{segment(login)}", params)
+        return Orgs(self, node, known=Fixed([{"login": login}]))
 
-    def repo(self, full_name: str, **params: Any) -> Repos:
-        """One repository by its full name, ``"owner/name"``.
+    def orgs(self, logins: Many, /, *, params: Mapping[str, Any] = {}) -> Orgs:
+        """Several organisations by login name, one request each. Unknown ones are left out.
 
+        :param logins: Login names or addresses, as for :meth:`org`.
+        """
+        names = map(self._login, split_list(logins))
+        return Orgs(self, several(names, lambda name: self._one(f"orgs/{segment(name)}", params)))
+
+    def repo(self, full_name: str, /, *, params: Mapping[str, Any] = {}) -> Repos:
+        """One repository, by its full name or its address.
+
+        :param full_name: The names of its owner and of the repository, such as
+            ``python/cpython``, or its address, such as
+            ``https://github.com/python/cpython``.
         :raises NotFoundError: When iterated, if the repository is missing or private.
         """
-        owner, _, name = full_name.strip("/").partition("/")
-        if not owner or not name or "/" in name:
-            raise ConfigurationError(f"{full_name!r} is not a repository name like 'owner/name'")
-        full_name = f"{owner}/{name}"
-        query = Repos(self, self._one(f"repos/{quote(full_name, safe='/')}", params))
-        query._known = Fixed([{"full_name": full_name}])
-        return query
+        full_name = self._full_name(full_name)
+        node = self._one(f"repos/{segments(full_name)}", params)
+        return Repos(self, node, known=Fixed([{"full_name": full_name}]))
 
-    def events(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def repos(self, full_names: Many, /, *, params: Mapping[str, Any] = {}) -> Repos:
+        """Several repositories, one request each. Missing and private ones are left out.
+
+        :param full_names: Full names or addresses, as for :meth:`repo`.
+        """
+        names = map(self._full_name, split_list(full_names))
+        return Repos(
+            self, several(names, lambda name: self._one(f"repos/{segments(name)}", params))
+        )
+
+    def events(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Recent public activity across GitHub, newest first.
 
         The feed lags real time by anything from seconds to hours and holds
@@ -868,9 +1042,9 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
-        **params: Any,
+        sort: Literal["stars", "forks", "help-wanted-issues", "updated"] | None = None,
+        order: Order = "desc",
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """Repositories that match a search, best match first.
 
@@ -892,9 +1066,9 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
-        **params: Any,
+        sort: IssueSearchSort | None = None,
+        order: Order = "desc",
+        params: Mapping[str, Any] = {},
     ) -> Issues:
         """Issues and pull requests that match a search, best match first.
 
@@ -902,7 +1076,9 @@ class GitHub(Client):
             ``"repo:cli/cli is:issue label:bug state:closed"``.
         :param limit: Most issues to return, up to the search cap of 1,000.
         :param sort: ``comments``, ``reactions``, ``interactions``, ``created``
-            or ``updated`` instead of best match.
+            or ``updated`` instead of best match. ``reactions-+1``, ``reactions--1``,
+            ``reactions-smile``, ``reactions-thinking_face``, ``reactions-heart``
+            and ``reactions-tada`` count one kind of reaction.
         :param order: ``desc`` or ``asc``, when ``sort`` is given.
         """
         options = {"sort": sort, "order": order, **params}
@@ -913,9 +1089,9 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
-        **params: Any,
+        sort: Literal["followers", "repositories", "joined"] | None = None,
+        order: Order = "desc",
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """Users and organisations that match a search, best match first.
 
@@ -932,9 +1108,9 @@ class GitHub(Client):
         query: str,
         *,
         limit: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
-        **params: Any,
+        sort: Literal["author-date", "committer-date"] | None = None,
+        order: Order = "desc",
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """Commits on default branches that match a search, best match first.
 
@@ -946,7 +1122,9 @@ class GitHub(Client):
         options = {"sort": sort, "order": order, **params}
         return Query(self, self._search("commits", query, limit, options))
 
-    def search_code(self, query: str, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def search_code(
+        self, query: str, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Query[Item]:
         """Files whose contents or path match a search. Needs a token.
 
         Only default branches and files under 384 KB are searched, and
@@ -957,7 +1135,7 @@ class GitHub(Client):
         :param limit: Most files to return, up to the search cap of 1,000.
         """
         self._require_token("Code search")
-        return Query(self, self._search("code", query, limit, dict(params)))
+        return Query(self, self._search("code", query, limit, params))
 
     def graphql(
         self,
@@ -974,18 +1152,18 @@ class GitHub(Client):
         the only item. With ``path`` the connection found there is followed
         page by page and its nodes are the items. For that the query must
         declare ``$cursor: String``, pass it as the connection's ``after``,
-        and select ``pageInfo { hasNextPage endCursor }``::
+        and select ``pageInfo { hasNextPage endCursor }``. A ``cursor`` in
+        ``variables`` starts the connection after that cursor. This query goes
+        with the path ``repository.discussions``::
 
-            query = '''
-              query($owner: String!, $name: String!, $cursor: String) {
-                repository(owner: $owner, name: $name) {
-                  discussions(first: 100, after: $cursor) {
-                    nodes { title url comments { totalCount } }
-                    pageInfo { hasNextPage endCursor }
-                  }
+            query($owner: String!, $name: String!, $cursor: String) {
+              repository(owner: $owner, name: $name) {
+                discussions(first: 100, after: $cursor) {
+                  nodes { title url comments { totalCount } }
+                  pageInfo { hasNextPage endCursor }
                 }
-              }'''
-            github.graphql(query, {"owner": "cli", "name": "cli"}, path="repository.discussions")
+              }
+            }
 
         :param query: The query document.
         :param variables: Its variables.

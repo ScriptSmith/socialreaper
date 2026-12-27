@@ -23,11 +23,9 @@ Read this before using the module:
 - Some things are not in the API at all: follower lists, likes, another
   user's replies, like and repost counts on other people's posts, and looking
   a post up by its URL.
-- This module has been checked against the live API only in part. The token
-  available when it was written had expired, so only the embed endpoint and
-  the error answers for bad tokens, missing resources and bad parameters were
-  verified. The rest follows Meta's documentation, its sample app and its
-  Postman collection, and the test recordings for it were written by hand.
+- Apart from the embed codes and the answers to requests that Meta refuses, this
+  module follows Meta's documentation, its sample app and its Postman collection,
+  and has not been run against the live API.
 
 ## Credentials
 
@@ -68,7 +66,7 @@ another 60 days, returns the API's answer with the new token for you to
 store, and switches the client to it. A token left for 60 days without a
 refresh is dead, and you go through the OAuth flow again.
 
-`Threads(access_token, version="v1.0", base_url="https://graph.threads.com")`
+`Threads(access_token, api_version="v1.0", base_url="https://graph.threads.com")`
 are the defaults. Meta serves the same API at `https://graph.threads.net`.
 
 The client takes no app id or secret. They would add trending topics
@@ -80,7 +78,7 @@ The client takes no app id or secret. They would add trending topics
 Your 50 most recent posts with the conversation under each:
 
 ```python
-replies = threads.me().threads(limit=50).conversation().with_parent("thread_id")
+replies = threads.me().posts(limit=50).conversation().with_parent("thread_id")
 for reply in replies:
     print(reply["thread_id"], reply.get("username"), reply.get("text"))
 ```
@@ -97,9 +95,9 @@ write_csv(mentions, "mentions.csv")
 A public profile and its latest posts:
 
 ```python
-profile = threads.profile("meta").first()
+profile = threads.profile("meta").one()
 print(profile["name"], profile["follower_count"])
-for post in threads.profile("meta").threads(limit=20):
+for post in threads.profile("meta").posts(limit=20):
     print(post["timestamp"], post.get("text"))
 ```
 
@@ -118,7 +116,7 @@ Metrics for your account and for one post:
 ```python
 for metric in threads.me().insights(since="2026-11-01", until="2026-12-01"):
     print(metric["name"], metric.get("total_value") or metric.get("values"))
-for metric in threads.thread("17890000000000001").insights():
+for metric in threads.post("17890000000000001").insights():
     print(metric["name"], metric["values"][0]["value"])
 ```
 
@@ -127,26 +125,33 @@ for metric in threads.thread("17890000000000001").insights():
 | Starting point | Returns |
 | --- | --- |
 | `me()` | users (the token owner) |
-| `thread(id)` | posts |
+| `post(id)` | posts |
 | `search(query, type="top", mode="keyword", media_type=, author=, since=, until=)` | posts |
-| `profile(username)` | profiles |
+| `profile(username)`, `profiles(usernames)` | profiles |
 | `oembed(url, max_width=, theme=)` | one embed object |
 
 | From | Edges |
 | --- | --- |
-| users | `threads()`, `replies()`, `mentions()`, `insights()` |
-| posts | `replies()`, `conversation()`, `insights()` |
-| profiles | `threads()` |
+| users | `posts()`, `replies()`, `mentions()`, `insights()` |
+| posts | `replies(order="desc")`, `conversation(order="desc")`, `insights()` |
+| profiles | `posts()` |
+
+A profile is named by its username, with or without the `@`, or by its address,
+`https://www.threads.com/@<username>`. A post is named by its id only.
 
 `me()` and `profile(username)` skip their own request when only an edge is
-used, and so does `thread(id)`. For that reason `with_parent()` on an edge of
+used, and so does `post(id)`. For that reason `with_parent()` on an edge of
 `me()` adds `"me"`, not the user's numeric id, which the API sends only when
-the user is looked up: `threads.me().first()["id"]`.
+the user is looked up: `threads.me().one()["id"]`.
+
+`profiles(usernames)` looks up every profile first, one request each, and leaves
+out those that are not found. These requests count towards the 1,000 lookups a
+day, as those of `posts()` do.
 
 The API returns only `id` unless fields are asked for, so each method asks
-for a default set: `POST_FIELDS` for lists of posts, `THREAD_FIELDS` for one
-post and for search, `REPLY_FIELDS` and `OWN_REPLY_FIELDS` for replies, and
-`USER_FIELDS` for `me()`. Pass `fields=[...]` to ask for others, such as
+for a default set: `POST_FIELDS` for lists of posts, `POST_OR_REPLY_FIELDS`
+for one post and for search, `REPLY_FIELDS` and `OWN_REPLY_FIELDS` for
+replies, and `USER_FIELDS` for `me()`. Pass `fields=[...]` to ask for others, such as
 `poll_attachment`, `owner`, `is_verified` or `text_attachment`. Which fields
 an endpoint accepts differs from one to the next; Meta's
 [reference](https://developers.facebook.com/documentation/threads/reference)
@@ -176,8 +181,7 @@ put in them.
   client raises `QuotaExceededError` and does not retry.
 - Meta documents an `X-Business-Use-Case-Usage` header that says how long a
   throttled app has to wait. The client waits that long when it is there, and
-  otherwise backs off and tries a few times. No throttled answer could be
-  captured for this module, so this follows the documentation only.
+  otherwise backs off and tries a few times.
 - The HTTP status says little: nearly every failure is a 400. Errors are
   classified by Meta's error code instead. Code 190 is a bad or expired token
   (`AuthenticationError`), 10 and the 200s a missing permission or review
@@ -188,7 +192,8 @@ put in them.
 - Embed codes: 1,000 requests an hour.
 - Posts are identified by a numeric media id. The shortcode in a post's
   address cannot be turned into one through the API.
-- Times go to the API as Unix seconds. `since` cannot be earlier than
+- A `date`, a `datetime` or a number goes to the API as Unix seconds, and a string
+  as it is. `since` cannot be earlier than
   2023-07-05, and insights do not go back past 2024-04-13.
 - Media and profile picture addresses point at Meta's content servers and
   look like the signed, temporary kind. Download what you need to keep.
@@ -214,7 +219,7 @@ put in them.
 
 .. autodata:: socialreaper.platforms.threads.POST_FIELDS
 
-.. autodata:: socialreaper.platforms.threads.THREAD_FIELDS
+.. autodata:: socialreaper.platforms.threads.POST_OR_REPLY_FIELDS
 
 .. autodata:: socialreaper.platforms.threads.REPLY_FIELDS
 

@@ -39,13 +39,13 @@ from socialreaper import (
 )
 from socialreaper.platforms.pinterest import Boards, Pins, Pinterest, Sections
 from socialreaper.testing import (
-    Anonymiser,
     Cassette,
     MockTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 #: A public pin and a public board of Pinterest's own account.
 OFFICIAL_PIN = "424605071146550023"
@@ -200,7 +200,7 @@ def test_me(pinterest, first):
 
 
 def test_boards_follow_pages(pinterest, collect):
-    boards = collect(pinterest.boards(limit=2, page_size=1))
+    boards = collect(pinterest.boards(limit=2, params={"page_size": 1}))
     assert len(boards) == 2
     assert len({board["id"] for board in boards}) == 2
     assert {"name", "privacy", "pin_count", "owner", "created_at"} <= boards[0].keys()
@@ -250,7 +250,7 @@ def test_boards_chain_to_sections_and_pins(pinterest, collect):
 
 
 def test_pins_follow_pages(pinterest, collect):
-    pins = collect(pinterest.pins(limit=5, page_size=2))
+    pins = collect(pinterest.pins(limit=5, params={"page_size": 2}))
     assert len(pins) == 5
     assert len({pin["id"] for pin in pins}) == 5
     assert {"board_id", "title", "link", "media", "is_owner"} <= pins[0].keys()
@@ -313,7 +313,7 @@ def test_generic_calls(make_client, fetch, collect):
 
 
 def test_resume_part_way_through(pinterest):
-    query = pinterest.boards(limit=2, page_size=1).pins(limit=2)
+    query = pinterest.boards(limit=2, params={"page_size": 1}).pins(limit=2)
     everything = [pin["id"] for pin in query]
     assert len(everything) > 3
     iterator = iter(query)
@@ -401,7 +401,9 @@ def test_parameters():
     }
     # Parameters given by their API name go through unchanged and win.
     client.pins(
-        limit=10, metrics=True, page_size=5, pin_metrics=False, domain="example.com"
+        limit=10,
+        metrics=True,
+        params={"page_size": 5, "pin_metrics": False, "domain": "example.com"},
     ).collect()
     assert transport.requests[1].params == {
         "page_size": "5",
@@ -566,7 +568,7 @@ def test_an_empty_daily_window_fails_before_sending():
     headers = {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "43200"}
     client, transport = offline(json_response(EMPTY, headers=headers))
     client.pins().collect()
-    with pytest.raises(RateLimitError, match="max_wait"):
+    with pytest.raises(RateLimitError, match="longer than the max wait of 900 seconds"):
         client.pins().collect()
     assert len(transport.requests) == 1
 
@@ -594,7 +596,9 @@ def test_server_errors_are_retried():
 def test_trending_keywords_parameters():
     client, transport = offline(*[json_response({"trends": []}) for _ in range(2)])
     client.trending_keywords().collect()
-    client.trending_keywords("GB+IE", "monthly", limit=500, interests=["food_and_drinks"]).collect()
+    client.trending_keywords(
+        "GB+IE", "monthly", limit=500, params={"interests": ["food_and_drinks"]}
+    ).collect()
     assert client.trending_keywords(limit=0).collect() == []
     assert [request.url.removeprefix(API) for request in transport.requests] == [
         "/trends/keywords/US/top/growing",
@@ -602,6 +606,32 @@ def test_trending_keywords_parameters():
     ]
     assert transport.requests[0].params == {}
     assert transport.requests[1].params == {"limit": "50", "interests": ["food_and_drinks"]}
+
+
+def test_trending_keywords_stopped_by_their_limit_continue_when_it_is_raised(tmp_path):
+    keywords = [{"keyword": f"keyword {number}"} for number in range(1, 7)]
+
+    def answer(request):
+        return json_response({"trends": keywords[: int(request.params["limit"])]})
+
+    transport = MockTransport(answer)
+    client = Pinterest("the-access-token", transport=transport)
+    progress = tmp_path / "progress.json"
+
+    def run(limit: int) -> list[str]:
+        query = client.trending_keywords(limit=limit).resumable(progress)
+        return [trend["keyword"] for trend in query]
+
+    assert run(2) == ["keyword 1", "keyword 2"]
+    # The list has no pages: it is asked for again, and the keywords that came
+    # before are passed over.
+    assert run(4) == ["keyword 3", "keyword 4"]
+    assert [request.params["limit"] for request in transport.requests] == ["2", "4"]
+    transport.requests.clear()
+    assert run(4) == []
+    assert transport.requests == []
+    assert run(10) == ["keyword 5", "keyword 6"]
+    assert run(20) == []
 
 
 def test_an_empty_page_with_a_bookmark_is_not_the_end():
@@ -683,7 +713,7 @@ def test_the_page_size_follows_the_client():
     client.boards().collect()
     client.boards(limit=10).collect()
     # The API's own parameter goes through as given.
-    client.boards(page_size=5).collect()
+    client.boards(params={"page_size": 5}).collect()
     client.page_size = None
     client.boards().collect()
     sizes = [request.params["page_size"] for request in transport.requests]

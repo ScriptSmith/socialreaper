@@ -1,5 +1,306 @@
 # Changelog
 
+## 2.0.0b2 (2026-12-27)
+
+Many names and rules change before 2.0 is final, so that every platform uses the same
+words. The old names are gone without aliases. The next section has what to change in
+code and commands written for 2.0.0b1.
+
+### What breaks
+
+#### Arguments and steps
+
+- The API's own parameters go into `params={...}`, as in
+  `twitch.streams(params={"first": 50})`, where they were extra keywords. Any other
+  argument that a method does not have, such as a misspelt one, is a `TypeError`. That
+  includes the names of 2.0.0b1 that change below. On the command line it is still
+  `-P first=50`.
+- On X, `params` and `-P` take the API's own names: `poll_fields=["options"]` is now
+  `params={"poll.fields": ["options"]}`.
+- The ends of a date range are `since` and `until` on every platform. They replace
+  `fromdate` and `todate` on Stack Exchange, `start_time` and `end_time` on X,
+  `started_at` and `ended_at` on Twitch, `published_after` and `published_before` on
+  YouTube, and `after` and `before` on Tumblr. The documentation says for each
+  platform whether an end is included, which has not changed.
+- `sort` is what a list is sorted by and `order` is the direction, `"asc"` or
+  `"desc"`. `sort` replaces `order` on YouTube and in Mastodon's `directory()`, and
+  `sort_order` on X. `order` replaces `direction` on GitHub, `sort` on Tumblr and
+  `newest_first` on Threads.
+- `replies()` gives the direct replies and `conversation()` every reply at any depth.
+  Mastodon's `replies()` gave all of them, and nothing warns about the change.
+  `thread()` on Hacker News is now `conversation()`.
+- On Bluesky `search_users()` is now `search_profiles()`, `follows()` is
+  `following()`, and `search(lang=...)` is `search(language=...)`.
+- On Threads `threads()` is now `posts()`, `thread(id)` is `post(id)`, and the
+  constant `THREAD_FIELDS` is `POST_OR_REPLY_FIELDS`. The argument of `insights()` on
+  Facebook is `metrics` in place of `metric`, as on Threads.
+- `version` is `api_version` on `Facebook` and `Threads`, as on `GitHub`.
+- What a method starts from, such as the id in `youtube.video(id)`, can only be given
+  by position.
+- Every limit has to be a whole number of 0 or more, or `None`. `limit="3"`,
+  `limit=2.5` and a negative limit raise `ConfigurationError`. So does a class given
+  to `skip_errors()` that is not an `ApiError`.
+- An id or a name that is empty, `.` or `..` raises `ConfigurationError`, and so does
+  an empty `since` or `until`.
+- `with_parent()` raises `ConfigurationError` where it did nothing or replaced a
+  value: on a query without parents, before a further step, and for a key that the
+  item has already.
+- `clips(until=...)` on Twitch without `since`, and `local` together with `remote` on
+  Mastodon, raise `ConfigurationError`, since the API ignores them.
+- `resume()` raises `ConfigurationError` for a path. `resumable()` takes one. A step
+  after either of them, as in `posts().resumable("posts.checkpoint").comments()`, is an
+  error. The checkpoint was dropped without a word.
+
+#### Addresses of web pages
+
+- Bluesky, Mastodon, Tumblr and YouTube, which took addresses already, take only those
+  of what a method asks for, on their own sites.
+  `youtube.video("https://example.com/watch?v=...")` raises `ConfigurationError`, and
+  so does the address of a Bluesky post where an account is wanted.
+- The address of a tab of a profile or of a page of a blog is refused, such as
+  `https://bsky.app/profile/bsky.app/lists`, `https://mastodon.social/@Gargron/media`
+  and `https://staff.tumblr.com/archive`. YouTube still takes the tabs of a channel.
+
+#### Checkpoints and output files
+
+- The checkpoint files of `.resumable()` and `--checkpoint` from 2.0.0b1 are refused,
+  also those of finished queries. Finish a collection on 2.0.0b1, or delete the file
+  to start it again. Most checkpoints that you saved yourself for `.resume()` are
+  refused too, and the others continue correctly.
+- `save_progress()` on an iterator is `save_checkpoint()`, and `CsvWriter` takes the
+  iterator as `iterator` in place of `progress`. `JsonlWriter` takes it as well.
+- The output of a query with a checkpoint file belongs to that query. The next run
+  adds to it only if it is as the last run left it, and otherwise raises
+  `ConfigurationError` before the first request. `append=True`, or `--append`, is
+  refused together with a checkpoint file.
+- `append=True` and `--append` add in UTF-8 only. For a CSV the columns have to be
+  given, with `fields`, `--select` or `--common`, and the file has to start with the
+  same header. Rows with new columns no longer rewrite the file.
+- A list goes into one CSV cell as JSON. It used to get a column for each position, so
+  the columns depended on the items. `fields=["tags.0"]` or `--select tags.0` still
+  reads one position, and `tools.flatten` takes `lists=False` to leave lists whole.
+- `tools.download` raises `NetworkError` when the file does not arrive whole, where it
+  raised httpx's own exceptions.
+
+#### Credentials
+
+- A URL with a user name or a password in it raises `ConfigurationError`, as
+  `base_url`, as the `token_url` of `ClientCredentialsAuth`, and in `fetch()`,
+  `paginate()` and `download()`. Give them to the client with the new
+  `BasicAuth(user, password)`. The address of a proxy can still have a password, and
+  has to begin with its scheme, such as `http://`.
+- Errors, logs and checkpoints hide the credentials that the client holds. A token
+  that you put into `params=` or `headers=` yourself is no longer hidden by its name,
+  and it is part of what a query is known by. Give it to the client instead.
+- At a redirect to another host, only the headers `Accept`, `Accept-Language`,
+  `Content-Type` and `User-Agent` go along.
+
+#### Command line
+
+- Steps and options have the new names, as in `socialreaper threads post ID` and
+  `bluesky search-profiles`. `--api-version` replaces `--version` as a setting of
+  Facebook and Threads.
+- The exit status is 3 when a run stopped at something temporary, such as a quota, a
+  long rate limit or a network failure, and 4 when credentials are missing or refused.
+  Both used to be 1, or 2 for most missing credentials. A step or an option that
+  does not exist is found before missing credentials are, and gives 2. The
+  [guide](https://socialreaper.readthedocs.io/en/latest/guide/cli.html#exit-status)
+  lists them all.
+- What a step starts from is always given as words, as in `youtube video ID`, unless
+  it has an alternative. `--video ID` and `--ids 1 --ids 2` are refused.
+- An option with fixed values, such as `--state` of GitHub's `issues`, refuses any
+  other and lists them. An option that takes one value is refused when it is given
+  twice, and so is one without its value. Numbers that make no sense, such as
+  `--limit 1.5` and `--total -1`, are refused.
+- `paginate`, `fetch`, `call` and `operations` refuse an option they do not have.
+  `paginate posts --state=closed` used to send the API a parameter called `--state`.
+- `socialreaper hackernews search comments` is refused, since `comments` could be the
+  word to search for or the next step. Write `search -- comments` or
+  `search --query '' comments`. The same goes for Stack Exchange and YouTube.
+- An `-o` name with another extension than `.jsonl`, `.json` or `.csv`, such as `.xlsx`
+  or `.txt`, is refused unless `-f` is given. It used to get JSON Lines. `-o -` is
+  standard output, where it was a file called `-`. `--append` needs `-o`.
+- `fetch` writes to the file that `-o` names, and its JSON is compact in a pipe or a
+  file unless `--pretty always` is given.
+- A run with `--skip-errors` that skipped some and wrote nothing exits with 1.
+
+#### Platforms of your own and tests
+
+- `Client._fail` is now `Client._failure`. It returns the error, so write
+  `raise self._failure(...)` outside of `_error`.
+- Only `Limited` takes a limit. `Paged(request, parse, limit)` and
+  `Custom(run, limit)` are now `Limited(Paged(request, parse), limit)` and
+  `Limited(Custom(run), limit)`.
+- What a query's steps can use without looking it up is an argument of the query
+  class, `Users(self, node, known=Fixed([{"id": id}]))`, in place of `query._known`.
+- `Query._key` raises `SchemaError` for an item without an `id`. Query classes whose
+  items keep their id elsewhere have to override it.
+- An auth of your own returns every credential that it holds from `secrets()`, since
+  names such as `api_key` hide nothing any more. One that adds a parameter names it in
+  the new `credential_params()`.
+- Give the wait for a rate limit as the API states it. The client decides how long to
+  wait, so a wait of 0 no longer has to be rounded up.
+- `Client._error` should only describe the response. What has to change on the client
+  goes into `_recover`. `Auth.invalidate()` is called only when the refused request
+  carried credentials.
+- A client whose `name` has anything but letters a to z, digits and `_`, or whose
+  `env` is a string, raises `TypeError` when the class is created.
+- A checkpoint cannot be continued from if the cursor in it had a value from `secrets()`
+  as a part of it, such as a cookie with the id of the account. Resuming then raises
+  `ConfigurationError`. Leave out of `secrets()` what is no credential.
+- `Anonymiser`, `Rule` and the argument `anonymised` of `Cassette` are gone from
+  `socialreaper.testing`.
+
+### Added
+
+- `one()` and `aone()` return the only item of a query, such as a lookup of one user.
+  They raise `NotFoundError` where `first()` returns `None`.
+- `common()`, or `--common`, gives posts, comments and the like with the same keys on
+  every platform: `platform`, `id`, `url`, `author`, `created_at` and `text`. The
+  posts of two platforms then fit into one CSV with `--append`. A platform of your own
+  gives them with `_common` on its query class.
+- `take_while()` stops a query at the first item that a function does not accept. On a
+  list that is sorted newest first it saves the requests for everything older, which
+  `where()` reads.
+- `iterator.ended` says why a run stopped: `"complete"`, `"limit"`, `"cap"`, `"error"`
+  or `"stopped"`. `iterator.skipped` counts the parents that were skipped, and
+  `iterator.first_skipped` has the ids and errors of the first 100. Checkpoint files
+  hold the same for all of their runs together.
+- A search on GitHub or Hacker News that ends at the platform's cap of 1,000 results
+  logs a warning if there are more, and so does a search on GitHub that ran out of
+  time. `Page` takes `capped` and `partial` for the same on a platform of your own.
+- Several accounts can start a query on every platform that can start from one, as in
+  `github.repos(["python/cpython", "pallets/flask"]).commits(limit=5)`. `channels()`
+  on YouTube, `accounts()` on Mastodon, `users()`, `orgs()` and `repos()` on GitHub,
+  `users()` on Hacker News, `blogs()` on Tumblr, `profiles()` on Threads and `pages()`
+  on Facebook are new. Accounts that do not exist are left out.
+- Addresses and `@name` work where GitHub, Hacker News, Kick, Pinterest, Stack
+  Exchange, Threads, Twitch and X take an account, a post, a repository or a question,
+  as in `x.post("https://x.com/jack/status/20")`.
+- Arguments with a fixed set of values have those as their type, so that an editor
+  offers them. Any value still goes to the API.
+- `similar()` and `users().tags()` on Stack Exchange take `since` and `until`.
+- `BasicAuth`, for servers that ask for a user name and a password.
+- A checkpoint file made by `.resumable()` can be continued with `--checkpoint`, and the
+  other way round.
+- `python -m socialreaper` runs the command, and `socialreaper help` shows its help.
+- `socialreaper completion bash`, `zsh` or `fish` prints a script that completes
+  platforms, steps, options and their values. `socialreaper completion --help` says
+  how to install it.
+- `-q` or `--quiet` turns off what the command says when all is well.
+- `-f csv` works without `-o`, and prints CSV to standard output.
+- A step that takes several ids or names takes them as words, as in
+  `socialreaper hackernews items 1 2 comments`.
+- For platforms of your own there are the nodes `Lookup` and `Ending`, `Page.carry`,
+  `Page.problem`, the effect `Place`, `_page_size_param` and
+  `Response.credentials_sent`, and `RateLimit` can be imported from `socialreaper`.
+  The guide names each class, method and argument that stays the same until 3.0.
+
+### Changed
+
+- Date arguments take the same values on every platform: a `datetime`, a `date`, a
+  string with either, or seconds since 1970. Eight digits in a string, such as
+  `"20260101"`, are a date. A year alone and a time in milliseconds raise
+  `ConfigurationError`.
+- `skip_errors()` covers the account or other item that a query starts from on every
+  platform, and the steps after it too. A list or a search that a query starts from
+  still raises its errors.
+- A list whose pages lead round in a circle raises `SchemaError`, as does one that
+  gives the same items on four pages in a row. Both used to go on for ever.
+- A GraphQL query that lacks what the next page needs raises `ConfigurationError` or
+  `SchemaError` after the items that arrived. It used to end as if it were complete.
+- A request that is throttled again after the wait that the API named waits at least
+  10 seconds, then 20, doubling up to 5 minutes. A 429 from GitHub that names no wait
+  is waited out for a minute, as GitHub asks.
+- The writers replace a file at the first item, or when the query ends without any, so
+  a run that fails before that leaves the earlier file as it was. They check that they
+  can write before the first request.
+- `write_json` no longer holds the items in memory. If a CSV or JSON file cannot be
+  written at the end, the error names the file that has its items. With a checkpoint
+  the next run writes it from them without a request.
+- The limit of any step can go up between two runs, and so can `--limit` with
+  `--checkpoint`, unless a lower one has cut off what is no longer read.
+  `--checkpoint` goes by what a command collects, so its options can be written in
+  another order.
+- `-P` with the name of one of the step's options sends it to the API under that name.
+  It was refused.
+- The last line of the command says how many items were skipped, and whether a limit
+  or a cap ended the run. A line names each path of `--select` that no item had. The
+  command says when it waits five seconds or more for a rate limit.
+- Errors of the command name what a misspelt word is close to, and say where an option
+  goes that is in the wrong place. Help fits the width of the terminal, and describes
+  every argument.
+- JSON on a terminal, error messages and logs show control characters as escapes, as
+  the text of an API could change the colours or write over the screen.
+- The `repr` of a request names its headers without their values, and that of a
+  response has the size of the content.
+
+### Fixed
+
+- Items are no longer lost or repeated when a list gains or loses some between two
+  runs. Lists with numbered pages or offsets, such as most of GitHub's and all of
+  Stack Exchange's, can still shift. The
+  [guide](https://socialreaper.readthedocs.io/en/latest/guide/resuming.html) says
+  which.
+- Lookups of several ids in one request, such as YouTube's `videos()`, continue with
+  the ids still to come when the list, a limit or the page size has changed.
+- With a checkpoint file, a run that is killed outright neither loses an item nor
+  writes it twice, also into a CSV.
+- `collect()` on a resumable query no longer loses the items of a run that fails. The
+  next run gives them again.
+- The checkpoint is saved while no items come, so a query with a rare `where()`
+  finishes under a daily quota. Closing an old iterator no longer overwrites a newer
+  checkpoint.
+- A query that continues with a higher limit asks for pages of the size that it needs.
+  After a trial with `limit=5` it asked for 5 items at a time, which used up YouTube's
+  daily quota. Lists with numbered pages, and those of Pinterest and Tumblr, keep the
+  size of the first run.
+- A list whose cursor is a parameter called `token` or `key` continues where it
+  stopped.
+- When a list fails part way through, items that are looked up from it several to a
+  request are given for all of the list that arrived.
+- Closing the terminal, losing an ssh connection or a second Ctrl-C no longer loses
+  the CSV of a run. A file that cannot be written in part has that part taken off
+  again.
+- Files keep their permissions and symbolic links when they are replaced, a file can
+  be written over in a directory where you cannot make a new one, and CSV and JSON can
+  go to a named pipe or `/dev/stdout`.
+- Mastodon status search no longer repeats statuses or cuts a search short with a
+  small `page_size`. `paginate()` leaves out repeats on Tumblr tags and Hacker News
+  searches by date.
+- An API key that is sent as a parameter no longer goes to another host, or over plain
+  HTTP, when a redirect or the link to the next page repeats it. With a base URL that
+  names a port, credentials go only to that port.
+- A Twitch or Kick token, or a cookie session, is kept when the request that was
+  refused did not carry it. Queries that share a Bluesky client renew an expired
+  session once.
+- No retry is sent before the time in `Retry-After`, and after a throttle all requests
+  on the same client wait for it, also those that were queued.
+- Ids and names with `/` or `..` in them are quoted in the paths of GitHub, X and
+  Stack Exchange. `github.user("../orgs/acme").repos()` used to read another endpoint.
+- Several ids, names, languages or tags can be one string with commas between them
+  wherever a method takes several. Some platforms looked for one value with a comma in
+  it.
+- With a proxy as GitHub's `base_url`, later pages and the comments of issues go
+  through it too. They went to api.github.com without the token.
+- `likes(since=...)` on Tumblr stops at that time, also together with `until`. It went
+  on to the first like of the blog.
+- Tumblr's client trusts the same certificates as the others. It used those of the
+  system, which some Python builds do not find.
+- `KEY= # a comment` in a `.env` file is an empty value.
+- `since` and `until` take `time.time()` on every platform, where any number raised
+  `AttributeError` on some.
+- `--variables` of `socialreaper github graphql` takes a JSON object. `--select` works
+  together with `--flatten`, and `--pretty always` and `--color always` apply to
+  files.
+- A step of a platform of your own can return a query class that its module imports
+  under another name. The command did not offer such a step.
+- Python 3.14 and later: a client can be made whose methods name the class they are
+  in, and the command works for one whose types are only imported under
+  `if TYPE_CHECKING:`.
+- On Windows, `resumable()` continues a query built from nodes of your own, and CSV on
+  standard output keeps the line breaks inside a cell.
+
 ## 2.0.0b1 (2026-12-19)
 
 A rewrite for the APIs as they are today. See the

@@ -22,21 +22,29 @@ The hooks a platform overrides, for platforms of your own
 ```{eval-rst}
 .. automethod:: socialreaper.Client._page
 .. automethod:: socialreaper.Client._error
+.. automethod:: socialreaper.Client._failure
 .. automethod:: socialreaper.Client._recover
 .. automethod:: socialreaper.Client._rate_limit
 .. automethod:: socialreaper.Client._bucket
 .. automethod:: socialreaper.Client._prepare
 .. automethod:: socialreaper.Client._credential_hosts
+.. automethod:: socialreaper.Client._source
 .. automethod:: socialreaper.Client._new_transport
 .. automethod:: socialreaper.Client._new_async_transport
+.. automethod:: socialreaper.Client._exchange
 .. automethod:: socialreaper.Client._follow
+.. automethod:: socialreaper.Client._page_size
+.. autoattribute:: socialreaper.Client._page_size_param
+.. automethod:: socialreaper.Client._until
+
+.. autoclass:: socialreaper.RateLimit
 ```
 
 ## Credentials
 
 ```{eval-rst}
 .. automodule:: socialreaper.auth
-   :members: Auth, CookieAuth, NoAuth, HeaderAuth, BearerAuth, QueryAuth, ClientCredentialsAuth
+   :members: Auth, CookieAuth, NoAuth, HeaderAuth, BearerAuth, BasicAuth, QueryAuth, ClientCredentialsAuth
    :member-order: bysource
 ```
 
@@ -44,25 +52,40 @@ The hooks a platform overrides, for platforms of your own
 
 ```{eval-rst}
 .. autoclass:: socialreaper.Query
-   :members: collect, acollect, first, afirst, limit, select, map, where, resume, resumable, continuing, skip_errors, raise_errors, with_parent
+   :members: collect, acollect, first, afirst, one, aone, limit, select, common, map, where, take_while, resume, resumable, continuing, skip_errors, raise_errors, with_parent
 
 .. autoclass:: socialreaper.QueryIterator
-   :members: checkpoint, save_progress, close
+   :members: checkpoint, ended, skipped, first_skipped, save_checkpoint, close
 
 .. autoclass:: socialreaper.AsyncQueryIterator
-   :members: checkpoint, save_progress, aclose
+   :members: checkpoint, ended, skipped, first_skipped, save_checkpoint, aclose
+
+.. autoclass:: socialreaper.query.Skipped
 ```
 
-Steps that queries are made of, for platforms of your own:
+What a query class can override and call, and the steps that queries are made
+of, for platforms of your own:
 
 ```{eval-rst}
+.. automethod:: socialreaper.Query._key
+.. automethod:: socialreaper.Query._each
+.. automethod:: socialreaper.Query._look_up
+
+.. autoclass:: socialreaper.query.Common
 .. autoclass:: socialreaper.query.Node
    :members: flow
 .. autoclass:: socialreaper.query.Paged
 .. autoclass:: socialreaper.query.Page
 .. autoclass:: socialreaper.query.Fixed
+.. autoclass:: socialreaper.query.Nested
+.. autoclass:: socialreaper.query.Concat
+.. autoclass:: socialreaper.query.Lookup
+.. autoclass:: socialreaper.query.Limited
+.. autoclass:: socialreaper.query.Ending
+.. autoclass:: socialreaper.query.Skippable
 .. autoclass:: socialreaper.query.Custom
 .. autoclass:: socialreaper.query.Emit
+.. autoclass:: socialreaper.query.Place
 .. autodata:: socialreaper.query.DONE
 .. autodata:: socialreaper.query.State
 .. autodata:: socialreaper.query.Flow
@@ -129,6 +152,6 @@ Steps that queries are made of, for platforms of your own:
    :member-order: bysource
 
 .. automodule:: socialreaper.testing
-   :members: MockTransport, json_response, instant, Cassette, RecordingTransport, ReplayTransport, Scrubber, Anonymiser, Rule
+   :members: MockTransport, json_response, instant, Cassette, RecordingTransport, ReplayTransport, Scrubber
    :member-order: bysource
 ```

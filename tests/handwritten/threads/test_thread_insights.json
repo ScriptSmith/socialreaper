@@ -1,0 +1,136 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,media_product_type,media_type,media_url,permalink,username,text,timestamp,shortcode,thumbnail_url,children,is_quote_post,quoted_post,reposted_post,gif_url,topic_tag,has_replies,alt_text,link_attachment_url",
+          "limit": "1"
+        },
+        "url": "https://graph.threads.com/v1.0/me/threads"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "has_replies": true,
+              "id": "17890000000000005",
+              "is_quote_post": false,
+              "media_product_type": "THREADS",
+              "media_type": "TEXT_POST",
+              "permalink": "https://example.com/@example_author/post/DExample005",
+              "shortcode": "DExample005",
+              "text": "Made-up post 5",
+              "timestamp": "2026-11-20T05:00:00+0000",
+              "topic_tag": "Fridays",
+              "username": "example_author"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "QVFIUexample1",
+              "before": "QVFIUexample0"
+            }
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "metric": "views,likes,replies,reposts,quotes,shares"
+        },
+        "url": "https://graph.threads.com/v1.0/17890000000000005/insights"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "description": "The number of views on your post.",
+              "id": "17890000000000005/insights/views/lifetime",
+              "name": "views",
+              "period": "lifetime",
+              "title": "Views",
+              "values": [
+                {
+                  "value": 250
+                }
+              ]
+            },
+            {
+              "description": "The number of likes on your post.",
+              "id": "17890000000000005/insights/likes/lifetime",
+              "name": "likes",
+              "period": "lifetime",
+              "title": "Likes",
+              "values": [
+                {
+                  "value": 12
+                }
+              ]
+            },
+            {
+              "description": "The number of replies on your post.",
+              "id": "17890000000000005/insights/replies/lifetime",
+              "name": "replies",
+              "period": "lifetime",
+              "title": "Replies",
+              "values": [
+                {
+                  "value": 3
+                }
+              ]
+            },
+            {
+              "description": "The number of reposts on your post.",
+              "id": "17890000000000005/insights/reposts/lifetime",
+              "name": "reposts",
+              "period": "lifetime",
+              "title": "Reposts",
+              "values": [
+                {
+                  "value": 1
+                }
+              ]
+            },
+            {
+              "description": "The number of quotes on your post.",
+              "id": "17890000000000005/insights/quotes/lifetime",
+              "name": "quotes",
+              "period": "lifetime",
+              "title": "Quotes",
+              "values": [
+                {
+                  "value": 0
+                }
+              ]
+            },
+            {
+              "description": "The number of shares on your post.",
+              "id": "17890000000000005/insights/shares/lifetime",
+              "name": "shares",
+              "period": "lifetime",
+              "title": "Shares",
+              "values": [
+                {
+                  "value": 2
+                }
+              ]
+            }
+          ]
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-16 from Meta's Threads API documentation, since no working token was at hand. The accounts, their posts and every id are made up.",
+  "version": 1
+}

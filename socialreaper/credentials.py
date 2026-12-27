@@ -14,7 +14,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .exceptions import ConfigurationError
+from .exceptions import ConfigurationError, _CredentialsError
+from .util import _signature
 
 if TYPE_CHECKING:
     from .client import Client
@@ -50,12 +51,11 @@ def parse_env_file(path: str | os.PathLike[str]) -> dict[str, str]:
             continue
         name, _, value = line.partition("=")
         name = name.strip().removeprefix("export ").strip()
-        value = value.strip()
-        quote = value[:1]
-        if quote in ('"', "'") and quote in value[1:]:
-            value = value[1 : value.index(quote, 1)]
-        elif " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
+        quote = value.strip()[:1]
+        if quote in ('"', "'") and quote in value.strip()[1:]:
+            value = value.split(quote, 2)[1]
+        else:
+            value = value.split(" #", 1)[0].strip()
         if name:
             values[name] = value
     return values
@@ -124,7 +124,7 @@ def from_env(
     """
     source = os.environ if environ is None else environ
     supplied = {name for name, value in (given or {}).items() if value is not None and value != ""}
-    signature = inspect.signature(cls.__init__)
+    signature = _signature(cls.__init__)
     found: dict[str, Any] = {}
     missing: list[str] = []
     for field in cls.env:
@@ -138,7 +138,7 @@ def from_env(
         if required and field not in supplied:
             missing.append(variable)
     if missing:
-        raise ConfigurationError(
+        raise _CredentialsError(
             f"{cls.title or cls.__name__} needs {' and '.join(missing)} to be set in the "
             "environment or in a .env file"
         )

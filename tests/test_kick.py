@@ -25,7 +25,9 @@ from socialreaper import (
 )
 from socialreaper.auth import BearerAuth, ClientCredentialsAuth
 from socialreaper.platforms.kick import Categories, Channels, Kick, Livestreams, Users
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 # Kick's own accounts, by user id. Their channels have the slugs "kick" and "kickesports".
 KICK = 6937907
@@ -193,7 +195,7 @@ def test_category_search_and_lookup(kick, first, collect):
     assert all("chess" in category["name"].lower() for category in found)
     # Kick's tag filter has no keyword: what it matches is not documented,
     # and this returns categories that do not list the tag.
-    tagged = collect(kick.categories(tag=["IRL"], limit=2))
+    tagged = collect(kick.categories(limit=2, params={"tag": ["IRL"]}))
     assert 0 < len(tagged) <= 2
     assert all("tags" in category for category in tagged)
     category = first(kick.category(JUST_CHATTING))
@@ -382,7 +384,7 @@ def test_an_app_token_on_a_user_endpoint_is_forbidden_and_gets_no_new_token():
 def test_a_bad_parameter():
     client, _ = offline(TOKEN, json_response({"data": {}, "message": "Invalid request"}, 400))
     with pytest.raises(BadRequestError, match="Invalid request") as caught:
-        client.livestreams(limit=5000, sort="bogus").collect()
+        client.livestreams(limit=5000, language="bogus").collect()
     assert caught.value.status == 400
 
 
@@ -472,7 +474,7 @@ def test_the_page_size_follows_the_limit():
 def test_filters_are_sent_as_repeated_parameters():
     client, transport = offline(TOKEN, ok([]), ok([]))
     client.livestreams(category_id=[15, 68], language="en", limit=3).collect()
-    client.categories(["chess", "rust"], tag="IRL", limit=3).collect()
+    client.categories(["chess", "rust"], limit=3, params={"tag": "IRL"}).collect()
     assert path(transport.requests[1]) == "v2/livestreams"
     assert transport.requests[1].params == {
         "limit": "3",
@@ -509,6 +511,12 @@ def test_more_categories_than_one_request_filters_by():
     assert [stream["id"] for stream in streams] == ["a", "b", "c"]
     assert [len(request.params["category_id"]) for request in transport.requests[1:]] == [25, 5]
 
+    # A limit that the first group reaches leaves the later groups unasked.
+    client, transport = offline(TOKEN, ok([{"id": "a"}, {"id": "b"}], cursor="next"))
+    streams = client.livestreams(category_id=range(1, 31), limit=2).collect()
+    assert [stream["id"] for stream in streams] == ["a", "b"]
+    assert len(transport.requests) == 2
+
 
 STREAMS = [
     {"id": "s1", "broadcaster_user": {"id": 11}, "channel": {"slug": "a"}, "category": {"id": 15}},
@@ -535,6 +543,43 @@ def test_edges_look_up_a_batch_in_one_request():
     assert client.channels(["a", "b"]).livestreams().collect() == STREAMS
     assert path(transport.requests[2]) == "v1/users/livestreams"
     assert transport.requests[2].params == {"user_id": ["11", "22"]}
+
+
+def test_categories_resume_when_their_channels_have_changed():
+    # Channel n streams in category 100 + n.
+    gone: set[int] = set()
+
+    def answer(request) -> Response:
+        if request.url.startswith("https://id.kick.com/"):
+            return TOKEN
+        if path(request) == "v1/channels":
+            numbers = [int(slug.removeprefix("c")) for slug in request.params["slug"]]
+            found = [number for number in numbers if number not in gone]
+            return ok(
+                [
+                    {"slug": f"c{n}", "broadcaster_user_id": n, "category": {"id": 100 + n}}
+                    for n in found
+                ]
+            )
+        return ok([{"id": int(found)} for found in request.params["id"]])
+
+    transport = MockTransport(answer)
+    client = Kick("the-client-id", "the-client-secret", transport=transport)
+    instant(client)
+    query = client.channels([f"c{n}" for n in range(1, 31)]).categories()
+    iterator = iter(query)
+    assert [next(iterator)["id"] for _ in range(2)] == [101, 102]
+    checkpoint = iterator.checkpoint
+    iterator.close()
+
+    # Without channel 3, channel 26 would move into the first batch of 25. The
+    # categories still to come from that batch are known, so it is not made up again.
+    gone.add(3)
+    transport.requests.clear()
+    resumed = [category["id"] for category in query.resume(checkpoint)]
+    assert resumed == list(range(103, 131))
+    asked = [len(r.params["id"]) for r in transport.requests if path(r) == "v2/categories"]
+    assert asked == [23, 5]
 
 
 def test_a_channel_that_is_off_air_has_no_category():

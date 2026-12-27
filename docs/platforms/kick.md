@@ -43,7 +43,7 @@ read with `fetch()`.
 Whether a channel is on air, and what it is streaming:
 
 ```python
-channel = kick.channel("kick").first()
+channel = kick.channel("kick").one()
 print(channel["stream"]["is_live"], channel["stream_title"], channel["category"]["name"])
 ```
 
@@ -97,6 +97,10 @@ ranked = sorted(kick.livestreams(), key=lambda stream: stream["viewer_count"], r
 | livestreams | `channels()`, `users()`, `categories()` |
 | categories | `livestreams(language=)` |
 
+A channel is named by its slug, with or without an `@`, or by its address,
+`https://kick.com/<slug>`. Users and categories are named by their ids, which
+are not in any address. `categories(name)` finds the id of a category.
+
 A channel and its user are two views of one account: a channel's
 `broadcaster_user_id` is its user's `user_id`. Ids are user ids throughout;
 `channel(id=...)` and `channels(ids=...)` take the broadcaster's. Users cannot
@@ -149,11 +153,16 @@ through it use Kick's default page size.
 - Livestreams are listed longest-running first, and there is no other order.
   Streams that end while the list is being read drop out and new ones are
   added at the end. Viewer counts are as of the request that returned them.
+- One request filters livestreams by at most 25 categories. Given more,
+  `livestreams(category_id=...)` asks for them 25 at a time, and each group's
+  livestreams come after the group before's, so the list as a whole is not
+  longest-running first. With a `limit`, the later groups may never be asked
+  for.
 - `categories(name)` matches the start of a name, ignoring case: `"chess"`
   finds "Chess Arena" but `"chatting"` does not find "Just Chatting". Kick also
-  has a `tag` filter, which can be passed as `categories(tag="...")`. What it
-  matches is not documented, and when tried it returned categories that do not
-  list the tag.
+  has a `tag` filter, which can be passed as
+  `categories(params={"tag": "..."})`. What it matches is not documented, and it
+  can return categories that do not list the tag.
 - A channel, user or category that does not exist is left out of lookups of
   several and raises `NotFoundError` for a single lookup. Kick returns lookups
   in its own order, not the order asked for.

@@ -1,23 +1,25 @@
 """Facebook.
 
-The first half replays cassettes, which stay on the maintainer's machine and
-are not in git; without them those tests are skipped. The token in ``.env``
-in December 2026 is a basic user token: it has only the ``public_profile``
-permission and its user manages no Page. What that token can do, and the
-API's refusals of what it cannot, are recorded from the live API (``test_me``
-to ``test_an_unknown_field``). ``ANONYMISE`` replaces the token owner's own
-profile in them, and the commenters and other people in any later recording.
+The first half replays cassettes. The recordings among them stay on the
+maintainer's machine and are not in git; without them those tests are skipped.
+The token in ``.env`` in December 2026 is a basic user token: it has only the
+``public_profile`` permission and its user manages no Page. What that token can
+do, and the API's refusals of what it cannot, are recorded from the live API
+(``test_me`` to ``test_an_unknown_field``). ``ANONYMISE`` replaces the token
+owner's own profile in them, and the commenters and other people in any later
+recording.
 
 The rest read a Page that the token's user manages, and their cassettes were
-written by hand from Meta's documented response shapes; each says so in its
-``note``. Recording them needs a user token with ``pages_show_list``,
-``pages_read_engagement``, ``pages_read_user_content`` and ``read_insights``,
-whose first managed Page has four posts or more, a comment with a reply on its
-newest post, an uploaded photo in an album, a video and 100 followers (for
-insights). ``test_search_pages`` also needs an app with Page Public Content
-Access. Record one test at a time by node id (``pytest
-"tests/test_facebook.py::test_page" --record``): a test that fails under
-``--record`` still saves what it recorded over its cassette.
+written by hand from Meta's documented response shapes. They are in
+``tests/handwritten``, except that of ``test_search_pages``, which holds
+Meta's sample answer and is not in git. Recording them needs a user token with
+``pages_show_list``, ``pages_read_engagement``, ``pages_read_user_content`` and
+``read_insights``, whose first managed Page has four posts or more, a comment
+with a reply on its newest post, an uploaded photo in an album, a video and 100
+followers (for insights). ``test_search_pages`` also needs an app with Page
+Public Content Access. Record one test at a time by node id (``pytest
+"tests/test_facebook.py::test_page" --record``). The recording is then used
+instead of the cassette written by hand, which stays as it is.
 
 The second half uses hand-written responses, most of them error bodies copied
 from the real API, for what cannot be recorded on demand.
@@ -29,7 +31,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -54,7 +56,9 @@ from socialreaper.platforms.facebook import (
     Posts,
     Videos,
 )
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 GRAPH = "https://graph.facebook.com/v27.0"
 
@@ -153,7 +157,7 @@ def page_id(facebook, first) -> str:
     """The first Page the token's user manages, which most recorded tests read."""
     page = first(facebook.my_pages(limit=1))
     if page is None:
-        # Under --record, keep the hand-written cassette instead of saving this answer over it.
+        # Under --record, save no recording of this answer.
         cassette = getattr(facebook._transport, "cassette", None)
         if cassette is not None:
             cassette.interactions.clear()
@@ -387,26 +391,27 @@ def test_resume_part_way_through(facebook, page_id):
 # -- hand-written responses ----------------------------------------------------
 
 # Error bodies marked "live" were returned by graph.facebook.com on 2026-12-16
-# or 2026-12-17. The rest are quoted from Meta's documentation.
+# or 2026-12-17. The rest are quoted from Meta's documentation. The trace ids and
+# the times in them are invented.
 
 EXPIRED = {  # live
     "error": {
-        "message": "Error validating access token: Session has expired on Sunday, 06-Sep-26 "
-        "00:12:16 PDT. The current time is Tuesday, 15-Dec-26 23:52:42 PST.",
+        "message": "Error validating access token: Session has expired on Thursday, 01-Jan-26 "
+        "00:00:00 PST. The current time is Friday, 02-Jan-26 00:00:00 PST.",
         "type": "OAuthException",
         "code": 190,
         "error_subcode": 463,
-        "fbtrace_id": "A3uoZ1w5esjaAD1m7gKcSeN",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
-INVALIDATED = {  # live, for an older token of the same user
+INVALIDATED = {  # live
     "error": {
         "message": "Error validating access token: The session has been invalidated because the "
         "user changed their password or Facebook has changed the session for security reasons.",
         "type": "OAuthException",
         "code": 190,
         "error_subcode": 460,
-        "fbtrace_id": "AGl_cBs7ApNzgVIlWv2KqAW",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 MALFORMED = {  # live
@@ -414,7 +419,7 @@ MALFORMED = {  # live
         "message": "Malformed access token",
         "type": "OAuthException",
         "code": 190,
-        "fbtrace_id": "AmCRwRnJc_AuFC8v3l_cSGs",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_TOKEN = {  # live
@@ -423,7 +428,7 @@ NO_TOKEN = {  # live
         "current user.",
         "type": "OAuthException",
         "code": 2500,
-        "fbtrace_id": "A1BefwCQH4c9jlD_bI1EnqA",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 MISSING = {  # live
@@ -434,7 +439,7 @@ MISSING = {  # live
         "code": 100,
         "type": "GraphMethodException",
         "error_subcode": 33,
-        "fbtrace_id": "A85dnHNUNSW2AQsb1ta50lD",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 NO_APP = {  # live
@@ -442,7 +447,7 @@ NO_APP = {  # live
         "message": "(#200) Provide valid app ID",
         "type": "OAuthException",
         "code": 200,
-        "fbtrace_id": "A0-PcTmdgD6gIXa0P-hn41m",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 REMOVED_PARAMETER = {  # live
@@ -450,7 +455,7 @@ REMOVED_PARAMETER = {  # live
         "message": "The date_format query parameter is deprecated in v26.0+.",
         "type": "FacebookApiException",
         "code": 100,
-        "fbtrace_id": "ArBt27E_9xr7TwObaYKxKyq",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 UNKNOWN_PATH = {  # live
@@ -458,7 +463,7 @@ UNKNOWN_PATH = {  # live
         "message": "Unknown path components: /facebook/picture",
         "type": "OAuthException",
         "code": 2500,
-        "fbtrace_id": "A0Px9DjIXsm2p12vGsNbOOY",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 # Quoted in Meta's developer community from older versions. Today a Page is
@@ -490,7 +495,7 @@ PAGE_THROTTLED = {  # documented
         "https://developers.facebook.com/docs/graph-api/overview/rate-limiting.",
         "type": "OAuthException",
         "code": 80001,
-        "fbtrace_id": "AmFGcW_3hwDB7qFbl_QdebZ",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 USER_THROTTLED = {  # documented
@@ -498,7 +503,7 @@ USER_THROTTLED = {  # documented
         "message": "(#32) Page request limit reached",
         "type": "OAuthException",
         "code": 32,
-        "fbtrace_id": "Fz54k3GZrio",
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
 TOO_DEEP = {  # documented
@@ -573,7 +578,7 @@ def test_the_proof_is_of_the_token_that_is_sent():
 
 
 def test_the_version_is_part_of_the_path():
-    client, transport = offline(*[json_response({"id": "1"}) for _ in range(3)], version="26.0")
+    client, transport = offline(*[json_response({"id": "1"}) for _ in range(3)], api_version="26.0")
     client.me().collect()
     client.fetch("v25.0/me")
     client.fetch("/me")
@@ -588,14 +593,14 @@ def test_the_version_is_part_of_the_path():
 def test_a_retired_version_is_reported_once(caplog):
     # Live: a call to v2.9 was answered with "facebook-api-version: v21.0".
     answer = json_response({"id": "1"}, headers={"facebook-api-version": "v21.0"})
-    client, _ = offline(answer, answer, version="v2.9")
+    client, _ = offline(answer, answer, api_version="v2.9")
     with caplog.at_level(logging.WARNING, logger="socialreaper"):
         client.me().collect()
         client.me().collect()
     warnings = [record.getMessage() for record in caplog.records]
     assert warnings == [
         "facebook: asked for Graph API v2.9 and was answered by v21.0; "
-        "set version= to a current one"
+        "set the API version to a current one"
     ]
 
 
@@ -776,6 +781,24 @@ def test_time_based_pages_follow_the_link_without_its_token():
     assert following.headers["Authorization"] == "Bearer the-token"
 
 
+def test_time_based_pages_keep_the_base_url_and_the_headers():
+    # The link names the production host, not the one the client was given.
+    link = f"{GRAPH}/1/feed?access_token=a-token-in-the-link&limit=2&until=1619389766"
+    link += "&__paging_token=enc_AdAamX"
+    client, transport = offline(
+        json_response({"data": [{"id": "1_1"}], "paging": {"next": link}}),
+        json_response({"data": [{"id": "1_2"}]}),
+        base_url="http://localhost:8080",
+    )
+    query = client.paginate("1/feed", params={"limit": 2}, headers={"Accept-Language": "en_GB"})
+    assert query.collect() == [{"id": "1_1"}, {"id": "1_2"}]
+    first, following = transport.requests
+    assert first.url == following.url == "http://localhost:8080/v27.0/1/feed"
+    assert following.params == {"limit": "2", "until": "1619389766", "__paging_token": "enc_AdAamX"}
+    assert following.headers["Accept-Language"] == "en_GB"
+    assert following.headers["Authorization"] == "Bearer the-token"
+
+
 def nested_comments(post_id: str, token: str, proof: str) -> dict[str, Any]:
     """What ``comments.summary(true)`` adds to a post: a list of its own, with a link."""
     link = (
@@ -854,10 +877,24 @@ def test_the_cursor_limit_ends_a_list_without_failing(caplog):
         json_response({"data": [{"id": "1_2_1"}]}),
     )
     with caplog.at_level(logging.WARNING, logger="socialreaper"):
-        comments = client.page("1").posts().comments().collect()
+        iterator = iter(client.page("1").posts().comments())
+        comments = list(iterator)
     assert [comment["id"] for comment in comments] == ["1_1_1", "1_2_1"]
     assert "pages no further" in caplog.text
+    assert iterator.ended == "cap"
     assert len(transport.requests) == 4
+
+    # Any list read with paginate() ends there too.
+    caplog.clear()
+    client, transport = offline(
+        json_response({"data": [{"id": "1_1_1"}], "paging": more}),
+        json_response(TOO_DEEP, 400),
+    )
+    with caplog.at_level(logging.WARNING, logger="socialreaper"):
+        comments = client.paginate("1_1/comments").collect()
+    assert [comment["id"] for comment in comments] == ["1_1_1"]
+    assert "pages no further" in caplog.text
+    assert transport.requests[1].params["after"] == "abc"
 
     # Asked for directly, the same answer is an ordinary error.
     client, _ = offline(json_response(TOO_DEEP, 400))
@@ -879,11 +916,10 @@ def test_a_list_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path
     progress = tmp_path / "pages.json"
 
     def run(limit: int) -> list[str]:
-        query = client.search_pages("news", limit=limit, access_token="a-made-up-token")
+        query = client.search_pages("news", limit=limit)
         return [page["id"] for page in query.resumable(progress)]
 
     assert run(2) == ["p0", "p1"]
-    assert "a-made-up-token" not in progress.read_text()
     transport.requests.clear()
     assert run(4) == ["p2", "p3"]
     assert [request.params["after"] for request in transport.requests] == ["2"]
@@ -904,14 +940,18 @@ def test_insights_do_not_follow_their_links():
         "id": "1/insights/page_follows/day",
     }
     answer = json_response({"data": [metric], "paging": {"previous": link, "next": link}})
-    client, transport = offline(answer, answer, answer)
+    client, transport = offline(answer, answer, answer, answer)
     since = datetime(2026, 11, 1, tzinfo=UTC)
     assert client.page("1").insights(
         "page_follows", since=since, until=date(2026, 11, 4)
     ).collect() == [metric]
-    assert client.node("1").edge("insights", metric="page_follows").collect() == [metric]
+    assert client.node("1").edge("insights", params={"metric": "page_follows"}).collect() == [
+        metric
+    ]
     assert client.paginate("1/insights/page_follows").collect() == [metric]
-    assert len(transport.requests) == 3
+    assert client.post("1_1").insights(metrics=["post_media_view"]).collect() == [metric]
+    assert len(transport.requests) == 4
+    assert transport.requests[3].params == {"metric": "post_media_view"}
     assert transport.requests[0].params == {
         "metric": "page_follows",
         "since": "1793491200",
@@ -931,11 +971,13 @@ def test_the_page_size_follows_the_limit():
 
 def test_friendly_parameters_and_extra_ones():
     client, transport = offline(*[json_response({"data": []}) for _ in range(5)])
-    client.page("1").posts(since="2026-01-31", until=1798761600, include_hidden=True).collect()
+    client.page("1").posts(
+        since="2026-01-31", until=1798761600, params={"include_hidden": True}
+    ).collect()
     client.page("1").photos().collect()
     client.page("1").videos(type="tagged").collect()
-    client.post("1_1").comments(order="reverse_chronological", filter="stream").collect()
-    client.post("1_1").reactions(type="LOVE", summary="total_count").collect()
+    client.post("1_1").comments(order="desc", filter="stream").collect()
+    client.post("1_1").reactions(type="LOVE", params={"summary": "total_count"}).collect()
     paths = [request.url.removeprefix(GRAPH + "/") for request in transport.requests]
     assert paths == ["1/posts", "1/photos", "1/videos", "1_1/comments", "1_1/reactions"]
     params = [{k: v for k, v in r.params.items() if k != "limit"} for r in transport.requests]
@@ -946,6 +988,51 @@ def test_friendly_parameters_and_extra_ones():
         {"order": "reverse_chronological", "filter": "stream"},
         {"type": "LOVE", "summary": "total_count"},
     ]
+
+
+def test_times_for_lists_without_a_date_filter_are_sent_in_seconds():
+    client, transport = offline(*[json_response({"data": []}) for _ in range(4)])
+    page = client.page("1")
+    east = timezone(timedelta(hours=10))
+    page.edge(
+        "ratings", params={"since": datetime(2026, 1, 1, 10, tzinfo=east), "until": "yesterday"}
+    ).collect()
+    page.tagged(params={"since": datetime(2026, 1, 1)}).collect()
+    page.photos(params={"until": date(2026, 1, 1)}).collect()
+    page.videos(params={"since": 1767225600.5, "until": None}).collect()
+    sent = [
+        {k: v for k, v in request.params.items() if k in ("since", "until")}
+        for request in transport.requests
+    ]
+    assert sent == [
+        {"since": "1767225600", "until": "yesterday"},
+        {"since": "1767225600"},
+        {"until": "1767225600"},
+        {"since": "1767225600"},
+    ]
+    with pytest.raises(ConfigurationError, match="a date is empty"):
+        page.edge("ratings", params={"since": ""})
+
+
+def test_comments_come_in_the_order_asked_for():
+    given = (None, "asc", "desc", "chronological", "reverse_chronological")
+    comments = json_response({"data": [{"id": "1_1_1"}]})
+    client, transport = offline(comments, *[json_response({"data": []}) for _ in given])
+    post = client.post("1_1")
+    post.comments(order="asc").replies(order="desc").collect()
+    for order in given[:-1]:
+        post.comments(order=order).collect()
+    assert [request.params.get("order") for request in transport.requests] == [
+        "chronological",
+        "reverse_chronological",
+        None,
+        "chronological",
+        "reverse_chronological",
+        "chronological",
+    ]
+    for order in ("newest", "ASC", True):
+        with pytest.raises(ConfigurationError, match='order must be "asc" or "desc"'):
+            post.comments(order=order)
 
 
 def test_my_pages_asks_for_no_tokens_unless_told_to():
@@ -966,7 +1053,7 @@ def test_comments_without_an_id_have_no_replies():
     assert len(transport.requests) == 1
 
 
-def test_a_comment_without_an_id_can_take_the_place_of_the_one_being_read():
+def test_the_place_among_replies_waits_while_a_comment_without_an_id_comes_first():
     more = {"cursors": {"after": "abc"}, "next": f"{GRAPH}/1_1_1/comments?after=abc"}
     client, _ = offline(
         json_response({"data": [{"id": "1_1_1"}]}),
@@ -980,7 +1067,7 @@ def test_a_comment_without_an_id_can_take_the_place_of_the_one_being_read():
         json_response({"data": comments}), json_response({"data": [{"id": "r1"}, {"id": "r2"}]})
     )
     replies = client.post("1_1").comments().replies().resume(saved).collect()
-    assert replies == [{"id": "r1"}, {"id": "r2"}]
+    assert replies == [{"id": "r2"}]
     assert len(transport.requests) == 2
 
 
@@ -1018,6 +1105,18 @@ def test_ids_are_quoted_in_paths():
     paths = [request.url.removeprefix(GRAPH + "/") for request in transport.requests]
     quoted = "a%20b%2Fc%3Fd%3D1%23e"
     assert paths == [quoted, f"{quoted}/posts", f"{quoted}/insights", quoted]
+
+
+def test_an_edge_can_have_a_path_and_parameters_of_its_own():
+    client, transport = offline(*[json_response({"data": []}) for _ in range(2)])
+    client.page("1").edge("insights/page_follows").collect()
+    client.page("1").edge("photos?type=tagged").collect()
+    insights, photos = transport.requests
+    assert insights.url == f"{GRAPH}/1/insights/page_follows"
+    assert photos.url == f"{GRAPH}/1/photos"
+    assert photos.params["type"] == "tagged"
+    with pytest.raises(ConfigurationError, match="is not an id or a name"):
+        client.page("1").edge("../2/posts")
 
 
 def test_query_types():

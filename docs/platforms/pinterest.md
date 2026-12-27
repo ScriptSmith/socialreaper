@@ -90,7 +90,7 @@ accounts' data either. See
 The account, and whether it is a business account:
 
 ```python
-me = pinterest.me().first()
+me = pinterest.me().one()
 print(me["username"], me["account_type"], me["pin_count"])
 ```
 
@@ -139,17 +139,18 @@ async for pin in pinterest.boards().pins(metrics=True):
 | boards | `pins(creative_types=None, metrics=False)`, `sections()` |
 | sections | `pins()` |
 
-Boards and pins are named by their numeric ids, as the API returns them. The
-name in a board's web address does not work. `board(id)` skips the lookup
-request when only its edges are used.
+Boards and pins are named by their numeric ids, as the API returns them. A pin
+can also be given as its address, `https://www.pinterest.com/pin/<id>/`, on the
+Pinterest of any country. A `pin.it` link and the address of a board have no id
+in them and are refused; `boards()` returns the ids of boards. `board(id)` skips
+the lookup request when only its edges are used.
 
 Pinterest describes a section with an `id` and a `name` only. Each section
 returned here also has a `board_id`, which the module adds because a
 section's pins cannot be requested without it. Every other item is passed
 through as the API returns it.
 
-`pins()` can leave pins out: on 17 December 2026 it returned 6 of an
-account's 7 pins, while `boards().pins()` returned all 7. To be sure of
+`pins()` can leave out pins that `boards().pins()` returns. To be sure of
 getting every pin, go through the boards.
 
 `pin_metrics` is null for pins that the account saved from someone else.
@@ -193,10 +194,9 @@ pass one comma-separated string. `creative_types` works either way.
   `x-ratelimit-limit: 100, 100;w=1;name="safety_net_app_id_user_id", 1000;w=60;name="org_read_app_id_user_id"`,
   `x-ratelimit-remaining: 99` and `x-ratelimit-reset: 1`. The client reads the
   remaining count and the seconds until the reset, and waits when a window
-  is used up. On 17 December 2026, for an application with Trial access,
-  these headers showed only per-second and per-minute windows (100 a second
-  overall; 1,000 a minute for the account, boards and pins; 60 a minute for
-  trends and analytics) and nothing about a daily allowance.
+  is used up. For an application with Trial access, these headers show only
+  per-second and per-minute windows (100 a second overall; 1,000 a minute for the
+  account, boards and pins; 60 a minute for trends and analytics) and nothing about a daily allowance.
 - A throttled request whose window resets more than an hour later is taken
   to be a used-up daily allowance, and raises `QuotaExceededError` without
   waiting.
@@ -215,22 +215,6 @@ pass one comma-separated string. `creative_types` works either way.
   `error.response.headers["x-pinterest-rid"]`.
 - A video pin's `media.video_url` is null unless Pinterest has granted the
   application access to video URLs.
-
-## Checked against the live API
-
-On 17 December 2026 the module was run against api.pinterest.com with a
-"production limited" test token of an application with Trial access, for a
-business account. That covers `me()`, `boards()`, `board()`, `pins()`,
-`pin()`, the pins and sections of boards, `trending_keywords()`, `call` and
-`paginate`, pagination with bookmarks, and the answers to a missing board or
-pin, another account's public board and pin, a bad parameter, a missing
-scope (`search/pins`, `search/boards`), the restricted public pin search, and
-a production token sent to the sandbox. Account analytics, followers and
-featured trend topics also answered.
-
-The account had no board sections, so section pins were only checked against
-an empty list. Not checked live: OAuth tokens, secret boards, video pins, a
-personal account, an exhausted daily allowance and a throttled request.
 
 ## Reference
 

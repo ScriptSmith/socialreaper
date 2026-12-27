@@ -99,6 +99,19 @@ Items of a feed wrap the post, as the API returns them. `item["reason"]` is
 there when the account reposted somebody else's post, and `item["reply"]`
 when the post answers another.
 
+What an account has posted and reposted since a day. The list has no date filter,
+so this stops at the first older item. A repost is in it by the time of the
+repost, which is in `reason`:
+
+```python
+def recent(item):
+    return item.get("reason", item["post"])["indexedAt"] >= "2026-11-01"
+
+
+for item in bluesky.profile("bsky.app").posts().take_while(recent):
+    print(item["post"]["uri"])
+```
+
 Who liked a post, saved to CSV:
 
 ```python
@@ -120,7 +133,7 @@ for reply in replies:
 A search, a month at a time, asynchronously:
 
 ```python
-async for post in bluesky.search("atproto", lang="en", since="2026-11-01", until="2026-12-01"):
+async for post in bluesky.search("atproto", language="en", since="2026-11-01", until="2026-12-01"):
     print(post["author"]["handle"], post["record"]["text"])
 ```
 
@@ -129,16 +142,16 @@ async for post in bluesky.search("atproto", lang="en", since="2026-11-01", until
 | Starting point | Returns |
 | --- | --- |
 | `profile(actor)`, `profiles(actors)` | profiles |
-| `search_users(query)` | profiles |
+| `search_profiles(query)` | profiles |
 | `post(post)`, `posts(posts)` | posts |
-| `search(query, sort=, since=, until=, author=, mentions=, lang=, domain=, url=, tag=)` | posts |
+| `search(query, sort=, since=, until=, author=, mentions=, language=, domain=, url=, tag=)` | posts |
 | `timeline()` (needs credentials) | posts, as feed items |
 | `feed(feed)` | feeds |
 | `list(list)` | lists |
 
 | From | Edges |
 | --- | --- |
-| profiles | `posts()`, `followers()`, `follows()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
+| profiles | `posts()`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
 | posts | `replies()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
 | feeds | `posts()` |
 | lists | `members()`, `posts()` |
@@ -147,6 +160,12 @@ An account is named by its handle (`bsky.app` or `@bsky.app`), its DID
 (`did:plc:...`) or its bsky.app profile URL. A post, feed or list is named by
 its bsky.app URL or its `at://` URI. Handles change and DIDs do not, so the
 client turns a handle inside a URL or URI into the DID once and uses that.
+
+Other apps for Bluesky, such as deer.social, have the same accounts and posts at
+the same paths, so a URL on any site with those paths works. The client reads
+only the path and sends nothing to that site. Where an account is expected, as in
+`profile()` and in `search(author=...)`, the URL or URI of a post, a feed or a
+list raises `ConfigurationError`.
 
 `profile(...)`, `post(...)`, `feed(...)` and `list(...)` skip their own lookup
 when only their edges are used. For that reason `with_parent()` on an edge of
@@ -169,6 +188,11 @@ without a session is sent again through the session when there are
 credentials, and goes that way from then on. A full URL is sent to the host it
 names, with the session's token only if that host is the account's service.
 
+`Bluesky(base_url=...)`, for a proxy or a mock server, replaces the address of
+the public API, `https://public.api.bsky.app/xrpc`. Post search always goes to
+`https://api.bsky.app/xrpc`, because the public API refuses it, and what needs a
+session goes to `service`.
+
 ## Limits
 
 - **Search without credentials stops after one page.** Bluesky answers the
@@ -180,8 +204,7 @@ names, with the session's token only if that host is the account's service.
   `until`.
 - **Replies are cut at about 200.** `replies()` and `thread()` read a post's
   thread in one response, and Bluesky shortens that response for busy posts
-  without saying so: 197 direct replies came back for a post with 931, and 95
-  for one with 96. Compare with the post's `replyCount`. A reply that was
+  without saying so. Compare with the post's `replyCount`. A reply that was
   deleted or is blocked appears as a stub with a `uri` and no `post`, and
   steps chained after `replies()`, such as `.replies()` or `.likes()`, pass
   over it.
@@ -193,8 +216,8 @@ names, with the session's token only if that host is the account's service.
   waits on. The public servers send no such headers; Bluesky calls their
   limits generous. The main one caches each answer for about 30 seconds, so
   a count can lag by that much.
-- **About ten logins a day** per account, seen in Bluesky's response headers
-  in December 2026 (its documentation says more). Running out raises
+- **About ten logins a day** per account, by Bluesky's response headers (its
+  documentation says more). Running out raises
   `QuotaExceededError`; public data stays readable meanwhile.
 - Posts can be edited. An edited post has `editedAt`.
 - A profile, post, feed or list that does not exist raises `NotFoundError`

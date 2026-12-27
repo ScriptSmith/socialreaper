@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Sequence
-from datetime import UTC, date, datetime
-from typing import Any, ClassVar, Self, TypeVar, Unpack
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
+from typing import Any, ClassVar, Literal, Self, TypeVar, Unpack
 
 from ..auth import QueryAuth
 from ..client import Client, ClientOptions
@@ -36,18 +36,44 @@ from ..exceptions import (
     ServerError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Item, Limited, Node, Page, Paged, Query
+from ..query import (
+    Common,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
-from ..util import chunks, compact, listify, unique
+from ..util import (
+    Order,
+    When,
+    compact,
+    epoch,
+    filled,
+    listify,
+    named,
+    refuse_empty,
+    segment,
+    split_list,
+    unique,
+)
 
 __all__ = ["StackExchange"]
 
 log = logging.getLogger("socialreaper")
 
-When = datetime | date | int | float | str | None
-Bound = datetime | date | int | float | str | None
+Bound = When
 Many = str | Iterable[str] | None
 Ids = int | str | Iterable[int | str] | None
+PostSort = Literal["activity", "creation", "votes"]
+CommentSort = Literal["creation", "votes"]
+TagSort = Literal["popular", "activity", "name"]
+SearchSort = Literal["relevance", "activity", "creation", "votes"]
 
 Q = TypeVar("Q", bound=Query[Any])
 S = TypeVar("S", bound="_Query")
@@ -91,6 +117,16 @@ _NARROWING = ("fromdate", "todate", "min", "max")
 
 _IDS = re.compile(r"-?\d+(;-?\d+)*")
 _SECONDS = re.compile(r"(\d+) seconds?")
+#: The sites with a domain of their own. The others are at NAME.stackexchange.com.
+_OWN_DOMAINS = frozenset(
+    {"askubuntu", "serverfault", "stackapps", "stackexchange", "stackoverflow", "superuser"}
+)
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "question": ("/questions/{id:d}/*", "/q/{id:d}/*"),
+    "answer": ("/a/{id:d}/*", "/questions/{question}/{title}/{id:d}"),
+    "user": ("/users/{id:d}/*",),
+}
 
 
 class _Query(Query[Item]):
@@ -107,6 +143,15 @@ class _Query(Query[Item]):
 class Questions(_Query):
     """Questions. Also what the searches return."""
 
+    _common = Common(
+        id="question_id",
+        url="link",
+        author="owner.display_name",
+        created_at="creation_date",
+        title="title",
+        text="body",
+    )
+
     def _key(self, item: Item) -> Any:
         return item.get("question_id")
 
@@ -114,11 +159,11 @@ class Questions(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Answers:
         """The answers to each question.
 
@@ -130,22 +175,22 @@ class Questions(_Query):
             costs a request of its own.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only answers posted at or after this time.
-        :param todate: Only answers posted at or before this time.
+        :param since: Only answers posted at or after this time.
+        :param until: Only answers posted before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "questions/{ids}/answers", Answers, limit, options)
 
     def comments(
         self,
         *,
         limit: int | None = None,
-        sort: str = "creation",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
-    ) -> Query[Item]:
+        sort: CommentSort = "creation",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
+    ) -> Comments:
         """The comments on each question, not those on its answers.
 
         Batched like :meth:`answers`. Each comment names its question in
@@ -154,31 +199,45 @@ class Questions(_Query):
         :param limit: Most comments per question.
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only comments posted at or after this time.
-        :param todate: Only comments posted at or before this time.
+        :param since: Only comments posted at or after this time.
+        :param until: Only comments posted before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
-        return _edge(self, "questions/{ids}/comments", Query, limit, options)
+        options = {**_window(sort, order, since, until), **params}
+        return _edge(self, "questions/{ids}/comments", Comments, limit, options)
 
     def revisions(
         self,
         *,
         limit: int | None = None,
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The edit history of each question, newest revision first.
 
         :param limit: Most revisions per question.
-        :param fromdate: Only revisions made at or after this time.
-        :param todate: Only revisions made at or before this time.
+        :param since: Only revisions made at or after this time.
+        :param until: Only revisions made before this time.
         """
-        return _revisions(self, limit, fromdate, todate, params)
+        return _revisions(self, limit, since, until, params)
 
 
 class Answers(_Query):
     """Answers."""
+
+    # Answers have no address unless the filter asks for it, and only the query knows their site.
+    @property
+    def _common(self) -> Common:  # ty: ignore[incompatible-property-override]
+        return Common(
+            id="answer_id",
+            url=[
+                "link",
+                lambda answer: f"https://{_host(self._site)}/a/{segment(answer['answer_id'])}",
+            ],
+            author="owner.display_name",
+            created_at="creation_date",
+            text="body",
+        )
 
     def _key(self, item: Item) -> Any:
         return item.get("answer_id")
@@ -187,12 +246,12 @@ class Answers(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "creation",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
-    ) -> Query[Item]:
+        sort: CommentSort = "creation",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
+    ) -> Comments:
         """The comments on each answer.
 
         Batched like :meth:`Questions.answers`. Each comment names its answer
@@ -201,27 +260,39 @@ class Answers(_Query):
         :param limit: Most comments per answer.
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only comments posted at or after this time.
-        :param todate: Only comments posted at or before this time.
+        :param since: Only comments posted at or after this time.
+        :param until: Only comments posted before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
-        return _edge(self, "answers/{ids}/comments", Query, limit, options)
+        options = {**_window(sort, order, since, until), **params}
+        return _edge(self, "answers/{ids}/comments", Comments, limit, options)
 
     def revisions(
         self,
         *,
         limit: int | None = None,
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The edit history of each answer, newest revision first.
 
         :param limit: Most revisions per answer.
-        :param fromdate: Only revisions made at or after this time.
-        :param todate: Only revisions made at or before this time.
+        :param since: Only revisions made at or after this time.
+        :param until: Only revisions made before this time.
         """
-        return _revisions(self, limit, fromdate, todate, params)
+        return _revisions(self, limit, since, until, params)
+
+
+class Comments(_Query):
+    """Comments on questions and answers."""
+
+    _common = Common(
+        id="comment_id",
+        url="link",
+        author="owner.display_name",
+        created_at="creation_date",
+        text="body",
+    )
 
 
 class Users(_Query):
@@ -234,11 +305,11 @@ class Users(_Query):
         self,
         *,
         limit: int | None = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """The questions each user asked.
 
@@ -248,21 +319,21 @@ class Users(_Query):
         :param limit: Most questions per user.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only questions asked at or after this time.
-        :param todate: Only questions asked at or before this time.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/questions", Questions, limit, options)
 
     def answers(
         self,
         *,
         limit: int | None = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Answers:
         """The answers each user posted.
 
@@ -272,22 +343,22 @@ class Users(_Query):
         :param limit: Most answers per user.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only answers posted at or after this time.
-        :param todate: Only answers posted at or before this time.
+        :param since: Only answers posted at or after this time.
+        :param until: Only answers posted before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/answers", Answers, limit, options)
 
     def comments(
         self,
         *,
         limit: int | None = None,
-        sort: str = "creation",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
-    ) -> Query[Item]:
+        sort: CommentSort = "creation",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
+    ) -> Comments:
         """The comments each user posted.
 
         Batched like :meth:`Questions.answers`. Each comment names its user
@@ -296,21 +367,21 @@ class Users(_Query):
         :param limit: Most comments per user.
         :param sort: ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only comments posted at or after this time.
-        :param todate: Only comments posted at or before this time.
+        :param since: Only comments posted at or after this time.
+        :param until: Only comments posted before this time.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
-        return _edge(self, "users/{ids}/comments", Query, limit, options)
+        options = {**_window(sort, order, since, until), **params}
+        return _edge(self, "users/{ids}/comments", Comments, limit, options)
 
     def badges(
         self,
         *,
         limit: int | None = None,
-        sort: str = "rank",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
-        **params: Any,
+        sort: Literal["rank", "name", "type", "awarded"] = "rank",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The badges each user has earned.
 
@@ -320,34 +391,48 @@ class Users(_Query):
         :param limit: Most badges per user.
         :param sort: ``rank``, ``name``, ``type`` or ``awarded``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: With ``sort="awarded"``, only badges earned at or after this time.
-        :param todate: With ``sort="awarded"``, only badges earned at or before this time.
+        :param since: Only badges earned at or after this time, when sorting by
+            ``awarded``.
+        :param until: Only badges earned before this time, when sorting by
+            ``awarded``.
         """
-        options = {**_window(sort, order, fromdate, todate), **params}
+        options = {**_window(sort, order, since, until), **params}
         return _edge(self, "users/{ids}/badges", Query, limit, options)
 
     def tags(
         self,
         *,
         limit: int | None = None,
-        sort: str = "popular",
-        order: str = "desc",
-        **params: Any,
+        sort: TagSort = "popular",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The tags each user has been active in.
 
         Batched like :meth:`Questions.answers`. Each tag names its user in
-        ``user_id``, and ``count`` is how many of the user's posts carry it.
+        ``user_id``, and ``count`` is how many of the user's questions and
+        answers carry it. An answer has the tags of its question. With
+        ``since`` or ``until`` only those posted in that time count, whenever
+        they were edited, and tags that none of them carries are left out.
 
         :param limit: Most tags per user.
         :param sort: ``popular``, ``activity`` or ``name``.
         :param order: ``desc`` or ``asc``.
+        :param since: Only count questions and answers posted at or after this time.
+        :param until: Only count questions and answers posted before this time.
         """
-        options = {**_window(sort, order), **params}
-        return _edge(self, "users/{ids}/tags", Query, limit, options)
+        options = _window(sort, order, since, until)
+        if until is not None:
+            # The API can answer a todate alone with what it answered to the same fromdate.
+            options.setdefault("fromdate", 0)
+        return _edge(self, "users/{ids}/tags", Query, limit, {**options, **params})
 
 
-def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dict[str, Any]) -> Q:
+def _edge(
+    query: _Query, path: str, cls: type[Q], limit: int | None, params: Mapping[str, Any]
+) -> Q:
     """The edge at ``path``, which has ``{ids}`` where the parents' ids go."""
     client, site = query._client, query._site
 
@@ -356,7 +441,7 @@ def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dic
         ids = [value for value in ids if value is not None]
         if not ids:
             return Fixed([])
-        return client._list(path.format(ids=_vector(ids)), limit, site, params)
+        return client._list(path.format(ids=_segment(ids)), limit, site, params)
 
     # One request for many parents returns a single list sorted across all of
     # them, which cannot be cut to so many per parent.
@@ -367,17 +452,17 @@ def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dic
 
 
 def _revisions(
-    query: _Query, limit: int | None, fromdate: When, todate: When, params: dict[str, Any]
+    query: _Query, limit: int | None, since: When, until: When, params: Mapping[str, Any]
 ) -> Query[Item]:
-    options = {**compact({"fromdate": _epoch(fromdate), "todate": _epoch(todate)}), **params}
+    options = {**compact({"fromdate": epoch(since), "todate": epoch(until)}), **params}
     return _edge(query, "posts/{ids}/revisions", Query, limit, options)
 
 
 def _window(
     sort: str | None,
     order: str | None,
-    fromdate: When = None,
-    todate: When = None,
+    since: When = None,
+    until: When = None,
     min: Bound = None,
     max: Bound = None,
 ) -> dict[str, Any]:
@@ -385,38 +470,18 @@ def _window(
         {
             "sort": sort,
             "order": order,
-            "fromdate": _epoch(fromdate),
-            "todate": _epoch(todate),
+            "fromdate": epoch(since),
+            "todate": epoch(until),
             "min": _bound(min, sort),
             "max": _bound(max, sort),
         }
     )
 
 
-def _epoch(value: When) -> int | str | None:
-    """A time as the API takes it: whole seconds since 1970."""
-    if value is None:
-        return None
-    if isinstance(value, (int, float)):
-        return int(value)
-    if isinstance(value, str):
-        if value.lstrip("-").isdigit():
-            return int(value)
-        try:
-            value = datetime.fromisoformat(value)
-        except ValueError:
-            return value
-    elif not isinstance(value, datetime):
-        value = datetime(value.year, value.month, value.day)
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
-    return int(value.timestamp())
-
-
 def _bound(value: Bound, sort: str | None) -> Any:
     """A ``min`` or ``max``: a time under a date sort or when given as one, otherwise as it is."""
-    if isinstance(value, date) or (isinstance(value, str) and sort in _DATE_SORTS):
-        return _epoch(value)
+    if isinstance(value, date) or sort in _DATE_SORTS:
+        return epoch(value)
     return value
 
 
@@ -426,23 +491,59 @@ def _flag(value: bool | None) -> str | None:
 
 
 def _vector(values: Any) -> str | None:
-    """Several values as the API takes them: joined with semicolons."""
-    items = listify(values)
+    """Several values as the API takes them: joined with semicolons. Text can hold several too."""
+    items = split_list(values, ",;")
     return ";".join(str(item) for item in items) if items else None
+
+
+def _site_name(site: str) -> str:
+    """``site`` in one form, whether it is an API name, a domain or the host of an address."""
+    name = site.strip().lower().removeprefix("www.")
+    for end in (".stackexchange.com", ".com", ".net"):
+        if name.endswith(end):
+            return name.removesuffix(end)
+    return name
+
+
+def _host(site: str) -> str:
+    """The host of ``site``, from any form of its name."""
+    name = _site_name(site)
+    last = name.rpartition(".")[2]
+    if last == "mathoverflow":
+        return f"{name}.net"
+    return f"{name}.com" if last in _OWN_DOMAINS else f"{name}.stackexchange.com"
+
+
+def _typed_id(value: Any, what: str, site: str) -> Any:
+    """The id of a ``question``, an ``answer`` or a ``user``, from the id or its address.
+
+    An address on another site than ``site`` is refused, as the same id is something else there.
+    """
+    return named(value, what, _ADDRESSES, _host(site))
+
+
+def _segment(ids: Any) -> str:
+    """Ids as one segment of a path, joined with semicolons. Text can hold several: ``"1;2;3"``."""
+    parts = [part for id in listify(ids) for part in str(id).split(";")]
+    return ";".join(segment(part) for part in parts or [""])
 
 
 class StackExchange(Client):
     """Client for the Stack Exchange API, version 2.3.
 
-    Every method takes ``filter=`` among its extra parameters to choose the
-    fields that come back for that call. After a response, ``quota_max`` and
+    A ``filter`` in the ``params`` of any method chooses the fields that come
+    back for that call. After a response, ``quota_max`` and
     ``quota_remaining`` hold the day's allowance and what is left of it.
+
+    On the command line::
+
+        socialreaper stackexchange questions --tagged python --limit 20
 
     :param key: An application's API key. Without one the API allows 300
         requests a day and 25 pages per query.
     :param site: The site to ask, by its API name (``stackoverflow``,
-        ``superuser``, ``math``) or its domain. Starting points take
-        ``site=`` to ask another one; :meth:`sites` lists them.
+        ``superuser``, ``math``) or its domain. Starting points take a ``site``
+        of their own to ask another one, and :meth:`sites` lists them.
     :param filter: The filter for every request that does not name one:
         ``withbody`` (bodies as HTML), ``default`` (no bodies), or the id of
         a filter made with the API's ``filters/create`` method. ``None``
@@ -467,9 +568,9 @@ class StackExchange(Client):
     ) -> None:
         # The key goes in the query string. The Authorization header that the
         # documentation now asks for raises the quota but leaves the limit of
-        # 25 pages in place (seen in December 2026).
+        # 25 pages in place.
         super().__init__(QueryAuth("key", key) if key else None, **options)
-        self.site = site
+        self.site = filled(site, "site")
         self.filter = filter
         #: The day's allowance of requests, from the latest response.
         self.quota_max: int | None = None
@@ -557,14 +658,18 @@ class StackExchange(Client):
                 spent = self.quota_remaining is not None and self.quota_remaining <= 0
             if spent:
                 cls = QuotaExceededError
-            return self._fail(response, cls, message=message, code=code, retry_after=wait)
+            return self._failure(response, cls, message=message, code=code, retry_after=wait)
         if cls is BadRequestError and "`key`" in message:
             cls = AuthenticationError
         elif cls is BadRequestError and message.startswith("No site found"):
             cls = NotFoundError
-        return self._fail(response, cls, message=message, code=code)
+        return self._failure(response, cls, message=message, code=code)
 
     # -- building blocks -----------------------------------------------------
+
+    def _site_for(self, site: str | None) -> str:
+        """The site a method asks: the one it was given, or else the client's."""
+        return self.site if site is None else filled(site, "site")
 
     def _method(self, request: Request) -> str:
         """The API method a request calls, ids left out: ``questions/{}/answers``.
@@ -581,46 +686,45 @@ class StackExchange(Client):
         return "/".join("{}" if _IDS.fullmatch(part) else part for part in parts)
 
     def _list(
-        self, path: str, limit: int | None, site: str | None, params: dict[str, Any]
+        self, path: str, limit: int | None, site: str | None, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for a list method, following its pages."""
         query = {"site": site, "pagesize": self._page_size(limit, BATCH), **params}
-        return Paged(Request("GET", path, query), self._page, limit)
+        return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _lookup(
-        self, path: str, ids: Sequence[Any], site: str, params: dict[str, Any]
+        self, path: str, key: str, ids: Sequence[Any], site: str, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node that fetches objects by id, 100 per request or the client's smaller page size.
 
-        ``path`` has ``{ids}``.
+        ``path`` has ``{ids}``, and ``key`` is what the objects have their id in.
         """
-        nodes = [
-            self._list(
-                path.format(ids=_vector(part)), None, site, {"pagesize": len(part), **params}
-            )
-            for part in chunks(ids, self._page_size(None, BATCH))
-        ]
-        return nodes[0] if len(nodes) == 1 else Concat(nodes)
 
-    def _one(self, path: str, what: str, site: str, params: dict[str, Any]) -> Node[Item]:
+        def fetch(part: list[Any]) -> Node[Item]:
+            return self._list(
+                path.format(ids=_segment(part)), None, site, {"pagesize": len(part), **params}
+            )
+
+        size = self._page_size(None, BATCH)
+        return Lookup(Fixed(ids), fetch, size, has=lambda item: item.get(key))
+
+    def _one(self, path: str, what: str, site: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist. The API answers 200 and no items if not."""
 
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, {"site": site, **params}), parse)
+        return Skippable(Paged(Request("GET", path, {"site": site, **params}), parse))
 
     def _start(
         self, cls: type[S], node: Node[Item], site: str, key: str = "", ids: Sequence[Any] = ()
     ) -> S:
         """A query of ``cls`` on ``site``. With ``key`` and ``ids``, its edges skip the lookup."""
-        query = cls(self, node)
+        query = cls(self, node, known=Fixed([{key: value} for value in ids]) if key else None)
         query._site = site
-        if key:
-            query._known = Fixed([{key: value} for value in ids])
         return query
 
     def _by_ids(
@@ -631,10 +735,13 @@ class StackExchange(Client):
         ids: Ids,
         limit: int | None,
         site: str,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> S:
-        values = unique(listify(ids))
-        node = self._lookup(path, values, site, params)
+        what = key.removesuffix("_id")
+        values = unique(_typed_id(value, what, site) for value in split_list(ids))
+        for value in values:
+            _segment(value)  # Refuses a bad one before the first request.
+        node = self._lookup(path, key, values, site, params)
         if limit is not None:
             return self._start(cls, Limited(node, limit), site)
         if any(params.get(name) is not None for name in _NARROWING):
@@ -649,9 +756,9 @@ class StackExchange(Client):
         window: dict[str, Any],
         limit: int | None,
         site: str | None,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> Questions:
-        site = site or self.site
+        site = self._site_for(site)
         options = {"tagged": _vector(tagged), **window, **params}
         return self._start(Questions, self._list(path, limit, site, options), site)
 
@@ -660,247 +767,295 @@ class StackExchange(Client):
     def questions(
         self,
         ids: Ids = None,
+        /,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: Literal["activity", "creation", "votes", "hot", "week", "month"] = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
-        """Questions on a site, or the questions with the given ids.
+        """Questions on a site, or those with the given ids or addresses.
 
-        Times are a ``datetime``, a ``date``, an ISO 8601 string or seconds
-        since 1970.
+        ``since`` and ``until`` take a date or a time.
 
-        :param ids: Fetch these questions instead of listing the site's.
-            Unknown ids are left out.
+        :param ids: Fetch these questions instead of listing the site's, by id
+            or by address. Unknown ids are left out.
         :param tagged: Only questions with this tag, or with all of these (five at most).
         :param sort: ``activity``, ``creation``, ``votes``, ``hot``, ``week`` or ``month``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only questions asked at or after this time.
-        :param todate: Only questions asked at or before this time.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names: a score for
             ``votes``, a time for ``activity`` and ``creation``.
         :param max: Greatest value of that field.
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         if ids is None:
             return self._questions("questions", tagged, window, limit, site, params)
         if tagged is not None:
             raise ConfigurationError("tagged does not apply to questions fetched by id")
         options = {**window, **params}
         return self._by_ids(
-            Questions, "questions/{ids}", "question_id", ids, limit, site or self.site, options
+            Questions, "questions/{ids}", "question_id", ids, limit, self._site_for(site), options
         )
 
-    def question(self, id: int | str, *, site: str | None = None, **params: Any) -> Questions:
-        """One question by id.
+    def question(
+        self, id: int | str, /, *, site: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Questions:
+        """One question, by id or by its address.
 
         Its edges, such as ``.answers()``, go straight to their own request.
 
+        :param id: The question's numeric id, or its address, such as
+            ``https://stackoverflow.com/questions/<id>``. An address on another
+            site than the one asked is refused.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such question.
         """
-        site = site or self.site
-        node = self._one(f"questions/{id}", "question", site, params)
+        site = self._site_for(site)
+        id = _typed_id(id, "question", site)
+        node = self._one(f"questions/{_segment(id)}", "question", site, params)
         return self._start(Questions, node, site, "question_id", [id])
 
     def featured(
         self,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions with an open bounty.
 
-        Takes the same parameters as :meth:`questions`, with ``sort`` one of
-        ``activity``, ``creation`` and ``votes``.
+        :param tagged: Only questions with this tag, or with all of these (five
+            at most).
+        :param sort: ``activity``, ``creation`` or ``votes``.
+        :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
+        :param min: Least value of the field that ``sort`` names: a score for
+            ``votes``, a time for ``activity`` and ``creation``.
+        :param max: Greatest value of that field.
+        :param limit: Most questions to return.
+        :param site: The site to ask instead of the client's.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         return self._questions("questions/featured", tagged, window, limit, site, params)
 
     def unanswered(
         self,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions the site counts as unanswered: none of their answers has an upvote.
 
-        Takes the same parameters as :meth:`questions`, with ``sort`` one of
-        ``activity``, ``creation`` and ``votes``.
+        :param tagged: Only questions with this tag, or with all of these (five
+            at most).
+        :param sort: ``activity``, ``creation`` or ``votes``.
+        :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
+        :param min: Least value of the field that ``sort`` names: a score for
+            ``votes``, a time for ``activity`` and ``creation``.
+        :param max: Greatest value of that field.
+        :param limit: Most questions to return.
+        :param site: The site to ask instead of the client's.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         return self._questions("questions/unanswered", tagged, window, limit, site, params)
 
     def no_answers(
         self,
         *,
         tagged: Many = None,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions that have no answers at all.
 
-        Takes the same parameters as :meth:`questions`, with ``sort`` one of
-        ``activity``, ``creation`` and ``votes``.
+        :param tagged: Only questions with this tag, or with all of these (five
+            at most).
+        :param sort: ``activity``, ``creation`` or ``votes``.
+        :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
+        :param min: Least value of the field that ``sort`` names: a score for
+            ``votes``, a time for ``activity`` and ``creation``.
+        :param max: Greatest value of that field.
+        :param limit: Most questions to return.
+        :param site: The site to ask instead of the client's.
         """
-        window = _window(sort, order, fromdate, todate, min, max)
+        window = _window(sort, order, since, until, min, max)
         return self._questions("questions/no-answers", tagged, window, limit, site, params)
 
     def answers(
         self,
         ids: Ids = None,
+        /,
         *,
-        sort: str = "activity",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: PostSort = "activity",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Answers:
-        """Answers on a site, or the answers with the given ids.
+        """Answers on a site, or those with the given ids or addresses.
 
-        :param ids: Fetch these answers instead of listing the site's.
-            Unknown ids are left out.
+        :param ids: Fetch these answers instead of listing the site's, by id
+            or by address. Unknown ids are left out.
         :param sort: ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only answers posted at or after this time.
-        :param todate: Only answers posted at or before this time.
+        :param since: Only answers posted at or after this time.
+        :param until: Only answers posted before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most answers to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
-        options = {**_window(sort, order, fromdate, todate, min, max), **params}
+        site = self._site_for(site)
+        options = {**_window(sort, order, since, until, min, max), **params}
         if ids is None:
             return self._start(Answers, self._list("answers", limit, site, options), site)
         return self._by_ids(Answers, "answers/{ids}", "answer_id", ids, limit, site, options)
 
-    def answer(self, id: int | str, *, site: str | None = None, **params: Any) -> Answers:
-        """One answer by id.
+    def answer(
+        self, id: int | str, /, *, site: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Answers:
+        """One answer, by id or by its address.
 
+        :param id: The answer's numeric id, or its address, such as
+            ``https://stackoverflow.com/a/<id>``.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such answer.
         """
-        site = site or self.site
-        node = self._one(f"answers/{id}", "answer", site, params)
+        site = self._site_for(site)
+        id = _typed_id(id, "answer", site)
+        node = self._one(f"answers/{_segment(id)}", "answer", site, params)
         return self._start(Answers, node, site, "answer_id", [id])
 
     def users(
         self,
         ids: Ids = None,
+        /,
         *,
         inname: str | None = None,
-        sort: str = "reputation",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: Literal["reputation", "creation", "name", "modified"] = "reputation",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
-        """Users of a site, or the users with the given ids.
+        """Users of a site, or those with the given ids or addresses.
 
-        :param ids: Fetch these users instead of listing the site's. Unknown
-            ids are left out.
+        :param ids: Fetch these users instead of listing the site's, by id or
+            by address. Unknown ids are left out.
         :param inname: Only users whose display name contains this.
         :param sort: ``reputation``, ``creation``, ``name`` or ``modified``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only users who joined at or after this time.
-        :param todate: Only users who joined at or before this time.
+        :param since: Only users who joined at or after this time.
+        :param until: Only users who joined before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most users to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
-        options = {**_window(sort, order, fromdate, todate, min, max), **params}
+        site = self._site_for(site)
+        options = {**_window(sort, order, since, until, min, max), **params}
         if ids is None:
+            refuse_empty(inname=inname)
             options = {"inname": inname, **options}
             return self._start(Users, self._list("users", limit, site, options), site)
         if inname is not None:
             raise ConfigurationError("inname does not apply to users fetched by id")
         return self._by_ids(Users, "users/{ids}", "user_id", ids, limit, site, options)
 
-    def user(self, id: int | str, *, site: str | None = None, **params: Any) -> Users:
-        """One user by id. The Community account, on every site, is ``-1``.
+    def user(
+        self, id: int | str, /, *, site: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Users:
+        """One user, by id or by the address of the profile.
 
+        :param id: The user's numeric id on the site, or the profile's address,
+            such as ``https://stackoverflow.com/users/<id>``. The Community
+            account is ``-1`` on every site.
         :param site: The site to ask instead of the client's.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        site = site or self.site
-        node = self._one(f"users/{id}", "user", site, params)
+        site = self._site_for(site)
+        id = _typed_id(id, "user", site)
+        node = self._one(f"users/{_segment(id)}", "user", site, params)
         return self._start(Users, node, site, "user_id", [id])
 
     def tags(
         self,
         *,
         inname: str | None = None,
-        sort: str = "popular",
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: TagSort = "popular",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The tags of a site, with how many questions carry each.
 
         :param inname: Only tags whose name contains this.
         :param sort: ``popular``, ``activity`` or ``name``.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only tags created at or after this time.
-        :param todate: Only tags created at or before this time.
+        :param since: Only tags created at or after this time.
+        :param until: Only tags created before this time.
         :param min: Least value of the field that ``sort`` names.
         :param max: Greatest value of that field.
         :param limit: Most tags to return.
         :param site: The site to ask instead of the client's.
         """
+        refuse_empty(inname=inname)
         options = {
             "inname": inname,
-            **_window(sort, order, fromdate, todate, min, max),
+            **_window(sort, order, since, until, min, max),
             **params,
         }
-        return Query(self, self._list("tags", limit, site or self.site, options))
+        return Query(self, self._list("tags", limit, self._site_for(site), options))
 
     def search(
         self,
@@ -910,20 +1065,20 @@ class StackExchange(Client):
         nottagged: Many = None,
         title: str | None = None,
         body: str | None = None,
-        user: int | None = None,
+        user: int | str | None = None,
         accepted: bool | None = None,
         answers: int | None = None,
         closed: bool | None = None,
         views: int | None = None,
-        sort: str | None = None,
-        order: str = "desc",
-        fromdate: When = None,
-        todate: When = None,
+        sort: SearchSort | None = None,
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         min: Bound = None,
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions that match a search, as the site's own search finds them.
 
@@ -934,7 +1089,7 @@ class StackExchange(Client):
         :param nottagged: Only questions with none of these tags.
         :param title: Text that the title must contain.
         :param body: Text that the body must contain.
-        :param user: Only questions asked by the user with this id.
+        :param user: Only questions asked by this user, given as for :meth:`user`.
         :param accepted: Only questions with an accepted answer (true) or without one (false).
         :param answers: Only questions with at least this many answers.
         :param closed: Only closed questions (true) or only open ones (false).
@@ -943,28 +1098,29 @@ class StackExchange(Client):
             Without it, ``relevance`` when there is a ``query`` and
             ``activity`` when there is not.
         :param order: ``desc`` or ``asc``.
-        :param fromdate: Only questions asked at or after this time.
-        :param todate: Only questions asked at or before this time.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
         :param min: Least value of the field that ``sort`` names. Not with ``relevance``.
         :param max: Greatest value of that field. Not with ``relevance``.
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
+        site = self._site_for(site)
+        refuse_empty(user=user)
         if sort is None:
             sort = "relevance" if query else "activity"
         options = {
-            "q": query,
+            "q": query or None,
             "tagged": _vector(tagged),
             "nottagged": _vector(nottagged),
             "title": title,
             "body": body,
-            "user": user,
+            "user": None if user is None else _typed_id(user, "user", site),
             "accepted": _flag(accepted),
             "answers": answers,
             "closed": _flag(closed),
             "views": views,
-            **_window(sort, order, fromdate, todate, min, max),
+            **_window(sort, order, since, until, min, max),
             **params,
         }
         node = self._list("search/advanced", limit, site, options)
@@ -976,11 +1132,13 @@ class StackExchange(Client):
         *,
         tagged: Many = None,
         nottagged: Many = None,
-        sort: str = "relevance",
-        order: str = "desc",
+        sort: SearchSort = "relevance",
+        order: Order = "desc",
+        since: When = None,
+        until: When = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions like one with the given title, as the site suggests when asking.
 
@@ -989,21 +1147,23 @@ class StackExchange(Client):
         :param nottagged: Leave out questions with any of these tags.
         :param sort: ``relevance``, ``activity``, ``creation`` or ``votes``.
         :param order: ``desc`` or ``asc``.
+        :param since: Only questions asked at or after this time.
+        :param until: Only questions asked before this time.
         :param limit: Most questions to return.
         :param site: The site to ask instead of the client's.
         """
-        site = site or self.site
+        site = self._site_for(site)
         options = {
             "title": title,
             "tagged": _vector(tagged),
             "nottagged": _vector(nottagged),
-            **_window(sort, order),
+            **_window(sort, order, since, until),
             **params,
         }
         return self._start(Questions, self._list("similar", limit, site, options), site)
 
-    def sites(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
-        """Every site in the network, with the name to pass as ``site`` in ``api_site_parameter``.
+    def sites(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
+        """Every site in the network, with the name that ``site`` takes in ``api_site_parameter``.
 
         :param limit: Most sites to return.
         """

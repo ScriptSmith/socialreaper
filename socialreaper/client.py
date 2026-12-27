@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Generator, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -34,12 +35,34 @@ from .exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    ResponseError,
     ServerError,
 )
-from .http import Effect, Request, Response, Send, Sleep
+from .http import (
+    Effect,
+    Request,
+    Response,
+    Send,
+    Sleep,
+    lower_scheme,
+    url_problem,
+)
 from .openapi import OpenAPI, Operation
-from .query import Flow, Item, Node, Page, Paged, Query, State, run_async, run_sync
+from .query import (
+    Flow,
+    Item,
+    Limited,
+    Node,
+    Page,
+    Paged,
+    Query,
+    State,
+    _check_limit,
+    run_async,
+    run_sync,
+)
 from .ratelimit import RateLimit, RateLimiter
+from .redact import Redactor
 from .retry import Retry, RetryPolicy
 from .transport import (
     AsyncHttpxTransport,
@@ -49,7 +72,7 @@ from .transport import (
     TransportError,
     tls_context,
 )
-from .util import check_extra_keywords
+from .util import listify, note_steps
 
 if TYPE_CHECKING:
     import os
@@ -73,6 +96,8 @@ MAX_REDIRECTS = 20
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+#: The headers that go along to another origin that may not receive credentials.
+_HARMLESS_HEADERS = frozenset({"accept", "accept-language", "content-type", "user-agent"})
 
 
 @dataclass
@@ -82,7 +107,8 @@ class Stats:
     Every query made from the client adds to the same counts.
 
     :ivar requests: Requests sent, retries included.
-    :ivar retries: Requests sent again after a failure.
+    :ivar retries: Requests sent again after a failure or a throttle. Sending
+        a request again with renewed credentials does not count.
     :ivar waited: Seconds spent waiting, for rate limits and before retries.
     :ivar waiting: What the client is waiting for right now, ``"rate limit"``
         or ``"retry"``, or ``None``.
@@ -103,7 +129,9 @@ class ClientOptions(TypedDict, total=False):
     """Keyword arguments every platform client accepts.
 
     :param base_url: Send requests to this address instead of the platform's
-        usual one, such as a sandbox or a self-hosted server.
+        usual one, such as a sandbox or a self-hosted server. One with a user
+        name or a password in it raises
+        :class:`~socialreaper.ConfigurationError`.
     :param min_interval: Least seconds between requests. Each platform has a
         default that suits its documented limits.
     :param retry: When to send a failed request again and how long to wait
@@ -156,7 +184,7 @@ class _Call(Node[Item]):
                 f"{operation.id} is a {operation.method} operation; socialreaper only reads"
             )
         request = client._operation_request(spec, operation, self.arguments)
-        return (yield from Paged(request, client._page, self.limit).flow(client, state))
+        return (yield from client._paged(request, self.limit).flow(client, state))
 
 
 class Client:
@@ -176,6 +204,10 @@ class Client:
     openapi_url: ClassVar[str | None] = None
     #: Whether to offer TLS session tickets. See :func:`socialreaper.transport.tls_context`.
     tls_session_tickets: ClassVar[bool] = True
+    #: What the API calls the number of items for a page. A query that continues then
+    #: asks for the pages after its place in the size of the new run. Only for an API
+    #: whose cursors point to an item: a page number means another place in another size.
+    _page_size_param: ClassVar[str | None] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -188,7 +220,12 @@ class Client:
             )
         if "name" in vars(cls) and not cls.__module__.startswith(f"{__package__}.platforms."):
             _check_name(cls)
-        check_extra_keywords(cls)
+        if isinstance(vars(cls).get("env"), str):
+            raise TypeError(
+                f"{cls.__name__}.env is a string, and has to be a tuple of argument names, "
+                f"such as ({cls.env!r},)"
+            )
+        note_steps(cls)
 
     def __init__(
         self,
@@ -212,7 +249,11 @@ class Client:
                 "page_size must be a number of 1 or more, or None for the most each endpoint allows"
             )
         self._auth: Auth = auth or NoAuth()
-        self._base_url = (base_url or self.base_url).rstrip("/")
+        self._base_url = lower_scheme(base_url or self.base_url).rstrip("/")
+        if problem := url_problem(self._base_url):
+            raise ConfigurationError(f"base_url {problem}")
+        if problem := url_problem(str(proxy or ""), proxy=True):
+            raise ConfigurationError(f"proxy {problem}; a password in it has to be percent-encoded")
         self._limiter = RateLimiter(self.min_interval if min_interval is None else min_interval)
         self.retry: RetryPolicy = retry or Retry()
         #: What this client has done so far. See :class:`Stats`.
@@ -297,6 +338,7 @@ class Client:
         :param json: A JSON body.
         :param headers: Extra headers, such as an ``Accept`` media type.
         """
+        _check_url(url)
         return self.send(Request(method, url, params or {}, headers or {}, json=json)).json()
 
     async def afetch(
@@ -309,6 +351,7 @@ class Client:
         headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Asynchronous :meth:`fetch`."""
+        _check_url(url)
         request = Request(method, url, params or {}, headers or {}, json=json)
         return (await self.asend(request)).json()
 
@@ -330,8 +373,18 @@ class Client:
         :param limit: Stop after this many items.
         :param headers: Extra headers, such as an ``Accept`` media type.
         """
+        _check_url(url)
         request = Request("GET", url, params or {}, headers or {})
-        return Query(self, Paged(request, self._page, limit))
+        query = Query(self, self._paged(request, limit))
+        named = {name.lower(): value for name, value in request.headers.items()}
+        step = {
+            "url": request.url,
+            "params": dict(request.params),
+            "headers": named,
+            "limit": limit,
+        }
+        query._note_step(self, "paginate", step)
+        return query
 
     def call(
         self,
@@ -355,7 +408,16 @@ class Client:
             parameter is called ``limit`` or ``params``.
         :param arguments: The operation's path, query and header parameters.
         """
-        return Query(self, _Call(operation, {**(params or {}), **arguments}, limit))
+        given = {**(params or {}), **arguments}
+        query = Query(self, _Call(operation, given, limit))
+        step = {
+            "operation": operation,
+            # Apart from the limit, since a parameter of the API can be called that too.
+            "arguments": given,
+            "limit": limit,
+        }
+        query._note_step(self, "call", step)
+        return query
 
     def operations(self, search: str = "", *, refresh: bool = False) -> list[Operation]:
         """The read operations in the platform's OpenAPI description.
@@ -421,12 +483,31 @@ class Client:
         """Split a list response into its items and the request for the next page."""
         raise NotImplementedError(f"{type(self).__name__} does not define generic pagination")
 
+    def _paged(self, request: Request, limit: int | None) -> Node[Item]:
+        """The node that :meth:`paginate` and :meth:`call` follow a list with.
+
+        By default a :class:`~socialreaper.query.Paged` that reads each page
+        with :meth:`_page`. Override it for lists that need more than
+        :meth:`_page` can say, such as leaving out items that come back on a
+        later page.
+        """
+        return Limited(Paged(request, self._page), limit)
+
     def _error(self, response: Response) -> ApiError | None:
-        """The error a response amounts to, or ``None`` if it succeeded."""
+        """The error a response amounts to, or ``None`` if it succeeded.
+
+        It only describes the response. What the client has to do about an
+        error goes in :meth:`_recover` or in the auth's
+        :meth:`~socialreaper.auth.Auth.invalidate`.
+
+        An override need not know every failure. When it gives ``None`` for a
+        status of 400 or more, the client raises the error that this method
+        makes of the response.
+        """
         if response.ok:
             return None
         code, message = self._error_details(response)
-        return self._fail(response, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _error_details(self, response: Response) -> tuple[str | int | None, str]:
         """Pull the API's error code and message out of a failed response."""
@@ -455,11 +536,14 @@ class Client:
             if not message:
                 message = str(body.get("message") or body.get("detail") or "")
         if not message:
-            message = response.text.strip()[:200]
+            message = response._preview()
         return code, message
 
     def _rate_limit(self, response: Response) -> RateLimit | None:
-        """What a response's headers say about the rate limit, if anything."""
+        """What a response's headers say about the rate limit, if anything.
+
+        Returns a :class:`~socialreaper.RateLimit`, or ``None``.
+        """
         return None
 
     def _credential_hosts(self) -> set[str]:
@@ -467,9 +551,17 @@ class Client:
 
         By default only the host of the base URL, so that a full URL to
         somewhere else (a link found in an item, say) cannot leak a token.
+        A base URL with a port other than the usual one names the host with
+        that port, so that the usual port gets no credentials.
         """
-        host = urlsplit(self._base_url).hostname
-        return {host} if host else set()
+        url = urlsplit(self._base_url)
+        host = url.hostname
+        if not host:
+            return set()
+        scheme, _, port = _origin(url)
+        if port == _DEFAULT_PORTS.get(scheme):
+            return {host}
+        return {f"[{host}]:{port}" if ":" in host else f"{host}:{port}"}
 
     def _credentials_for(self, request: Request) -> bool:
         """Whether credentials may go with a request.
@@ -479,8 +571,8 @@ class Client:
         the host was named with (443 unless the name has one). Plain HTTP
         to anywhere but the base URL only reaches this machine.
         """
-        url = urlsplit(request.url)
         try:
+            url = urlsplit(request.url)
             port = url.port
         except ValueError:
             return False
@@ -495,18 +587,34 @@ class Client:
         return named or port is None or port == _DEFAULT_PORTS[url.scheme]
 
     def _bucket(self, request: Request) -> str:
-        """Which rate limit a request counts against, for APIs with several."""
+        """Which rate limit a request counts against, for APIs with several.
+
+        Asked each time the request is about to be sent. ``request`` is as
+        the platform code made it. If the bucket depends on where
+        :meth:`_prepare` sends it, call that here.
+        """
         return ""
 
     def _recover(self, error: ApiError) -> bool:
         """Whether whatever caused ``error`` has been put right, so that the request can be sent again.
 
-        Asked about each error that :meth:`_error` returns, at most once for
-        each request, before the retry policy. Return ``True`` after
-        marking what is out of date, such as an identifier that the service
-        has changed, so that the auth's :meth:`~socialreaper.auth.Auth.ready`
-        reports it and :meth:`~socialreaper.auth.Auth.acquire` fetches it
-        again before the request is sent once more.
+        Asked about each error that :meth:`_error` returns, before the retry
+        policy, until it has returned ``True`` once for the request. Return
+        ``True`` after marking what is out of date, such as an identifier
+        that the service has changed, so that the auth's
+        :meth:`~socialreaper.auth.Auth.ready` reports it and
+        :meth:`~socialreaper.auth.Auth.acquire` fetches it again before the
+        request is sent once more. Or do so after changing where
+        :meth:`_prepare` sends the request.
+
+        Queries that run together share the client. If another one has put
+        the cause right while this error was on its way, return ``True`` too.
+
+        The client renews credentials without asking. It does that for the
+        first :class:`~socialreaper.AuthenticationError` of a request, if
+        the request had credentials (``error.response.credentials_sent``)
+        and the auth is ``refreshable``. One that was refused without
+        credentials is sent again only if this returns ``True``.
         """
         return False
 
@@ -533,7 +641,11 @@ class Client:
         return cls(self, node)
 
     def _source(self) -> str:
-        """Where this client gets its data, which tells resumable queries apart."""
+        """Where this client gets its data, which tells resumable queries apart.
+
+        By default the base URL. An override adds the settings that choose
+        the data, and leaves credentials out.
+        """
         return self._base_url
 
     def _page_size(self, limit: int | None, maximum: int, minimum: int = 1) -> int:
@@ -541,13 +653,16 @@ class Client:
 
         The endpoint's ``maximum``, cut to :attr:`page_size` if that is set,
         then to ``limit`` if there is one, and never below ``minimum``.
+
+        :raises ConfigurationError: If ``limit`` is negative or not a whole number.
         """
+        _check_limit(limit)
         size = maximum if self.page_size is None else min(maximum, self.page_size)
         if limit is not None:
             size = min(size, limit)
         return max(minimum, size)
 
-    def _fail(
+    def _failure(
         self,
         response: Response,
         cls: type[ApiError] | None = None,
@@ -556,18 +671,28 @@ class Client:
         code: str | int | None = None,
         retry_after: float | None = None,
     ) -> ApiError:
-        """Build the error for a failed response, choosing the class by status if not given."""
+        """Make the error for a response. It is returned, not raised.
+
+        Credentials that the API repeats in its ``message`` or ``code`` are hidden.
+
+        :param cls: The class of the error, chosen by the status if not given.
+        :param message: What went wrong, in the API's words where it has some.
+        :param code: The API's own code for the error.
+        :param retry_after: Seconds to wait before the next request, as the API
+            states them. Read from the ``Retry-After`` header if not given.
+        """
         if cls is None:
             cls = _error_class(response.status)
         if retry_after is None:
             retry_after = self._retry_after(response)
-        return cls(
+        error = cls(
             message or f"HTTP {response.status}",
             platform=self.name or None,
             response=response,
             code=code,
             retry_after=retry_after,
         )
+        return _censored(error, self._redactor)
 
     def _retry_after(self, response: Response) -> float | None:
         """Seconds to wait according to the ``Retry-After`` header."""
@@ -607,6 +732,11 @@ class Client:
 
     # -- the request pipeline --------------------------------------------
 
+    @property
+    def _redactor(self) -> Redactor:
+        """What keeps this client's credentials out of text and checkpoints."""
+        return Redactor(self._auth.secrets, self._auth.credential_params())
+
     def _exchange(self, request: Request) -> Generator[Effect, Any, Response]:
         """Send one request and return its successful response.
 
@@ -619,27 +749,44 @@ class Client:
         """
         failures = 0
         throttles = 0
+        just_throttled = False
         refreshed = False
         recovered = False
-        bucket = self._bucket(request)
+        request = request._hiding(self._redactor)
+        # The hooks read the URL as well, so it is checked before they do.
+        _check_url(request.url)
         while True:
+            # _recover can change where a request goes, and with that its bucket.
             prepared = self._prepare(request)
+            bucket = self._bucket(request)
             # Only the part of the wait that the API asked for counts against
             # max_wait. The spacing between requests is always sat out.
             blocked = self._limiter.blocked(self._clock(), bucket)
             if self.max_wait is not None and blocked > self.max_wait:
                 raise RateLimitError(
-                    "rate limit reached and the wait is longer than max_wait",
+                    "rate limit reached, and the wait is longer than the max wait of "
+                    f"{self.max_wait:g} seconds",
                     platform=self.name or None,
                     request=request,
                     retry_after=blocked,
                 )
-            wait = self._limiter.acquire(self._clock(), bucket)
+            asked = self._clock()
+            wait = self._limiter.acquire(asked, bucket)
+            # A wait has one line. After a throttle it has one however short it is.
+            if just_throttled:
+                log.info("%s: throttled; waiting %.0fs", self.name, wait)
+                just_throttled = False
+            elif wait >= 5:
+                log.info("%s: waiting %.0fs for the rate limit", self.name, wait)
             if wait > 0:
-                if wait >= 5:
-                    log.info("%s: waiting %.0fs for the rate limit", self.name, wait)
                 yield from self._pause(wait, "rate limit")
-            log.debug("%s: %s", self.name, request.describe())
+                # Another request may have closed the window meanwhile. The
+                # check is at the start that was reserved, since a timer can
+                # wake a little early.
+                if self._limiter.blocked(asked + wait, bucket) > 0:
+                    continue
+            if log.isEnabledFor(logging.DEBUG):
+                log.debug("%s: %s", self.name, request.describe())
             error: ApiError | None
             applied: list[int] = []
             try:
@@ -656,17 +803,28 @@ class Client:
                     raise
                 error = exc
             else:
-                response = Response(raw.status, raw.headers, raw.content, request)
+                response = Response(
+                    raw.status,
+                    raw.headers,
+                    raw.content,
+                    request,
+                    credentials_sent=raw.credentials_sent,
+                )
                 now = self._clock()
                 limit = self._rate_limit(response)
                 if limit is not None and limit.remaining is not None:
                     self.stats.remaining = limit.remaining
-                self._limiter.update(limit, now)
+                self._limiter.update(limit, now, bucket)
                 error = self._error(response)
+                if error is None and response.status >= 400:
+                    # An override may know only some failures. The others are no pages either.
+                    error = Client._error(self, response)
                 if error is None:
                     return response
+                error = _censored(error, self._redactor)
                 if (
                     isinstance(error, AuthenticationError)
+                    and response.credentials_sent
                     and self._auth.refreshable
                     and not refreshed
                 ):
@@ -675,7 +833,7 @@ class Client:
                     # them once: credentials a neighbour forgot or fetched
                     # since this request went out are not the ones the API
                     # refused.
-                    if not applied or applied[-1] == self._renewals:
+                    if applied[-1] == self._renewals:
                         self._renewals += 1
                         self._auth.invalidate()
                     continue
@@ -685,26 +843,31 @@ class Client:
 
             if isinstance(error, RateLimitError) and not isinstance(error, QuotaExceededError):
                 throttles += 1
-                # A stated wait of next to nothing, such as Retry-After: 0 or a
-                # reset time that the local clock puts in the past, is taken
-                # once. After that the growing wait applies.
-                if error.retry_after is None or (throttles > 1 and error.retry_after < 1.0):
-                    error.retry_after = min(300.0, 5.0 * 2 ** (throttles - 1))
+                # A stated wait is believed once, whatever it is: it can be next
+                # to nothing, such as Retry-After: 0 or a reset time that the
+                # local clock puts in the past. If the request is throttled
+                # again, it was too short, and the growing wait is the least.
+                least = min(300.0, 5.0 * 2 ** (throttles - 1))
+                if throttles == 1 and error.retry_after is not None:
+                    least = 1.0
+                error.retry_after = max(error.retry_after or 0.0, least)
                 pause = self.retry(error, throttles)
-                if pause is None:
-                    raise error
-                pause = max(pause, error.retry_after)
+                hold = error.retry_after if pause is None else max(pause, error.retry_after)
                 # Blocking the limiter first means later requests wait, or fail
-                # fast, instead of being sent into the same throttle.
-                self._limiter.block(pause, self._clock(), bucket)
-                if self.max_wait is not None and pause > self.max_wait:
+                # fast, instead of being sent into the same throttle, also when
+                # this one is not retried.
+                self._limiter.block(hold, self._clock(), bucket)
+                if pause is None or (self.max_wait is not None and hold > self.max_wait):
                     raise error
-                log.info("%s: throttled; waiting %.0fs", self.name, pause)
+                just_throttled = True
+                self.stats.retries += 1
                 continue
             failures += 1
             pause = self.retry(error, failures)
             if pause is None:
                 raise error
+            # A wait the server asked for is not cut short, whatever the policy says.
+            pause = max(pause, error.retry_after or 0.0)
             # A server that asks for a longer wait than max_wait is not waited for either.
             if self.max_wait is not None and (error.retry_after or 0.0) > self.max_wait:
                 raise error
@@ -727,24 +890,36 @@ class Client:
         each response to a step that had them. Without ``credentials`` none
         are added, and nothing is counted in :attr:`stats`. As in browsers, a
         303, and a 301 or 302 after a POST, continue as a GET without a body.
+        At a redirect to another origin that may not receive credentials, only
+        the headers ``Accept``, ``Accept-Language``, ``Content-Type`` and
+        ``User-Agent`` go along. Parameters that the auth added are dropped
+        from a location that repeats them, and added again where they may go. A
+        request to a host that may not receive credentials goes without each
+        parameter and field of its body that has one of this client's in it.
 
         The response returned holds the request of the last step without
-        credentials, and no ``Set-Cookie`` headers.
+        credentials, and no ``Set-Cookie`` headers. Its ``credentials_sent``
+        says whether that step had them.
 
         :param ensure: Fetch credentials first if the auth is not ready.
             ``False`` sends the credentials held so far, which is how an
             auth's :meth:`~socialreaper.auth.Auth.acquire` sends requests
-            that the session it is starting should go along with.
+            that the session it is starting should go along with. What such a
+            request holds itself goes to the host that the auth sends it to.
         :param applied: Gets how many times credentials had been forgotten or
             fetched, each time they were added.
         """
         for _ in range(MAX_REDIRECTS + 1):
+            request = request._hiding(self._redactor)
+            _check_url(request.url)
             outgoing = request
             trusted = False
+            held = 0
             if credentials:
                 if self._auth.needs(request) and self._credentials_for(request):
                     if ensure:
                         yield from self._ensure_credentials()
+                    held = self._renewals
                     outgoing = self._auth.apply(request)
                     if outgoing.url != request.url and not self._credentials_for(outgoing):
                         raise ConfigurationError(
@@ -753,10 +928,14 @@ class Client:
                         )
                     trusted = True
                     if applied is not None:
-                        applied.append(self._renewals)
+                        applied.append(held)
+                elif ensure and not self._credentials_for(request):
+                    outgoing = request = _without_held(self, request)
                 self.stats.requests += 1
             response: Response = yield Send(outgoing)
-            if trusted:
+            # A late answer to a request with older credentials says nothing about the new
+            # ones. It could take away the cookies of a session that was started since.
+            if trusted and held == self._renewals:
                 self._auth.observe(outgoing, response)
             following = _redirect(request, response, outgoing.url)
             if following is None:
@@ -765,18 +944,39 @@ class Client:
                     response.headers.without("set-cookie"),
                     response.content,
                     request,
+                    credentials_sent=trusted,
                 )
-            request = following
+            if trusted:
+                following = _without_added(following, request, outgoing)
+            request = self._onward(following, outgoing.url)
         raise TransportError(f"more than {MAX_REDIRECTS} redirects", retryable=False)
 
+    def _onward(self, following: Request, sent_to: str) -> Request:
+        """``following``, which a server named, without what may not go there.
+
+        Its headers can be those of the request that went to ``sent_to``. At
+        another origin that may not receive credentials, those that could hold
+        one are dropped, and so are the credentials of the client in its
+        parameters and its body.
+        """
+        url = urljoin(sent_to, following.url)
+        if _origin(urlsplit(url)) == _origin(urlsplit(sent_to)) or self._credentials_for(following):
+            return following
+        kept = {
+            name: value
+            for name, value in following.headers.items()
+            if name.lower() in _HARMLESS_HEADERS
+        }
+        return _without_held(self, following.replace(headers=kept))
+
     def _without_secrets(self, exc: TransportError) -> TransportError:
-        """``exc``, or a copy of it without this client's credentials in its text.
+        """``exc``, or a copy of it without the credentials of this client in its text.
 
         The HTTP library quotes a header that it refuses to send, so a token
         with a stray line break would otherwise end up in errors and logs.
         """
         text = str(exc)
-        hidden = _hide(text, self._auth.secrets())
+        hidden = self._redactor.text(text)
         return exc if hidden == text else TransportError(hidden, retryable=exc.retryable)
 
     def _pause(self, seconds: float, reason: str) -> Generator[Sleep, Any, None]:
@@ -802,13 +1002,16 @@ class Client:
             self._renewals += 1
             try:
                 yield from self._auth.acquire(self)
+            except ApiError as exc:
+                _censored(exc, self._redactor)
+                raise
             finally:
                 self._acquiring = False
             return
 
     def _outgoing(self, request: Request) -> Request:
         """Last touch before a request leaves, credentials already added."""
-        if any(name.lower() == "user-agent" for name in request.headers):
+        if "user-agent" in {name.lower() for name in request.headers}:
             return request
         return request.with_headers(**{"User-Agent": self.user_agent})
 
@@ -827,7 +1030,7 @@ class Client:
         if not url:
             raise ConfigurationError(
                 f"{self.title or type(self).__name__} does not publish an OpenAPI description. "
-                "Pass one with spec=..., or use fetch() and paginate() with a path."
+                "Use fetch or paginate with a path, or give the client a description with spec."
             )
         spec = None if refresh else openapi.read_cache(url)
         if spec is None:
@@ -838,8 +1041,12 @@ class Client:
                 raise NetworkError(str(exc), platform=self.name or None, request=request) from exc
             response = Response(response.status, response.headers, response.content, request)
             if not response.ok:
-                raise self._fail(response, message="could not download the OpenAPI description")
-            spec = OpenAPI.parse(response.content)
+                raise self._failure(response, message="could not download the OpenAPI description")
+            try:
+                spec = OpenAPI.parse(response.content)
+            except ConfigurationError as exc:
+                message = f"could not read the OpenAPI description: {exc}"
+                raise self._failure(response, ResponseError, message=message) from exc
             openapi.write_cache(url, spec)
         self._spec = spec
         return spec
@@ -852,7 +1059,7 @@ class Client:
         The description's server is used unless the client was given its own
         ``base_url`` (a sandbox, an Enterprise server), which then wins.
         """
-        overridden = self._base_url != type(self).base_url.rstrip("/")
+        overridden = self._base_url != lower_scheme(type(self).base_url).rstrip("/")
         server = self._base_url if overridden or not spec.server else spec.server
         return operation.request(server, **arguments)
 
@@ -893,22 +1100,36 @@ class Client:
 #: Client: together they fetch credentials, keep them to the hosts allowed to
 #: receive them and keep them out of messages.
 _SEALED = frozenset(
-    {"_follow", "_credentials_for", "_without_secrets", "_ensure_credentials", "_outgoing"}
+    {
+        "_follow",
+        "_credentials_for",
+        "_onward",
+        "_without_secrets",
+        "_ensure_credentials",
+        "_outgoing",
+        "_redactor",
+    }
 )
 
 
 def _check_name(cls: type[Client]) -> None:
-    """Refuse a platform of another package that takes the name of a built-in one.
+    """Refuse a platform of another package whose name is taken or cannot be used.
 
     The name picks the environment variables credentials are read from and
     the command line's platform, so taking a built-in name would read that
     platform's credentials. Names are compared as the variables spell them,
-    in capitals. A subclass of the built-in client may keep it.
+    in capitals. A subclass of the built-in client may keep it. A shell can
+    only set variables whose names are ASCII letters, digits and underscores.
     """
     from .platforms import BUILT_IN
 
     spelled = cls.name.upper()
     if spelled not in {name.upper() for name in BUILT_IN}:
+        if cls.name and not re.fullmatch(r"[A-Za-z0-9_]+", cls.name):
+            raise TypeError(
+                f"{cls.__name__} is called {cls.name!r}, which cannot be part of the name of an "
+                "environment variable; use only the letters a to z, digits and _"
+            )
         return
     if any(
         base is not cls and str(getattr(base, "name", "")).upper() == spelled
@@ -929,6 +1150,12 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
+def _check_url(url: str) -> None:
+    """Refuse a URL that nothing can be sent to, or that has a password in it."""
+    if problem := url_problem(url):
+        raise ConfigurationError(f"the URL {problem}")
+
+
 def _origin(url: SplitResult) -> tuple[str, str | None, int | None]:
     """Scheme, host and port of a URL, with the port filled in when it is the usual one."""
     try:
@@ -941,13 +1168,17 @@ def _origin(url: SplitResult) -> tuple[str, str | None, int | None]:
 def _redirect(request: Request, response: Response, sent_to: str) -> Request | None:
     """The request that a redirect asks for next, or ``None`` if ``response`` is not one.
 
-    Headers carry over, without credentials, since ``request`` has none. A
-    relative location is resolved against ``sent_to``, the URL the request
-    went to, which the auth may have changed.
+    Headers carry over as they are, without the credentials the auth added,
+    since ``request`` has none. A relative location is resolved against
+    ``sent_to``, the URL the request went to, which the auth may have changed.
+
+    :raises TransportError: If the location is malformed or has a password in it.
     """
     location = response.headers.get("location", "").strip()
     if response.status not in _REDIRECTS or not location:
         return None
+    if problem := url_problem(location):
+        raise TransportError(f"redirected to a URL that {problem}", retryable=False)
     url = urljoin(sent_to, location)
     if (response.status == 303 and request.method != "HEAD") or (
         response.status in (301, 302) and request.method == "POST"
@@ -957,17 +1188,43 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
     return following.replace(headers=request.headers, json=request.json, data=request.data)
 
 
-def _hide(text: str, secrets: Iterable[str]) -> str:
-    """``text`` with each secret replaced, also as it looks quoted in a ``repr``."""
-    forms: set[str] = set()
-    for secret in secrets:
-        if not isinstance(secret, str):
-            continue
-        for value in (secret, secret.strip()):
-            forms |= {value, repr(value)[1:-1], repr(value.encode())[2:-1]}
-    for form in sorted((form for form in forms if len(form) >= 4), key=len, reverse=True):
-        text = text.replace(form, "REDACTED")
-    return text
+def _without_held(client: Client, request: Request) -> Request:
+    """``request`` without the credentials of ``client`` in its parameters and its body.
+
+    An API can repeat the key that it was sent in a link to another host.
+    """
+    given = {"params": request.params, "json": request.json, "data": request.data}
+    return request.replace(**{"json": None, **client._redactor.without_held(given)})
+
+
+def _without_added(following: Request, request: Request, outgoing: Request) -> Request:
+    """``following`` without what the auth added to the parameters of ``request``.
+
+    A server that keeps the query string when it redirects repeats the
+    credential in the location. ``outgoing`` is the request as it was sent.
+    """
+    added = {
+        name: listify(value)
+        for name, value in outgoing.params.items()
+        if request.params.get(name) != value
+    }
+    kept: dict[str, Any] = {}
+    for name, value in following.params.items():
+        left = [one for one in listify(value) if one not in added.get(name, ())]
+        if left:
+            kept[name] = left if isinstance(value, list) else value
+    return following.replace(params=kept)
+
+
+def _censored(error: ApiError, redactor: Redactor) -> ApiError:
+    """``error``, with the credentials of a client hidden in what the API said.
+
+    It is changed in place, since a platform can build one of a class of its own.
+    """
+    hide = redactor.hidden
+    error.message, error.code = hide(error.message), hide(error.code)
+    error.args = tuple(hide(error.args))
+    return error
 
 
 def _error_class(status: int) -> type[ApiError]:

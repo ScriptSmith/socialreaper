@@ -30,7 +30,7 @@ from socialreaper import (
 )
 from socialreaper.auth import CookieAuth
 from socialreaper.http import Effect
-from socialreaper.query import Fixed, Page, Paged
+from socialreaper.query import Fixed, Limited, Node, Page, Paged
 from socialreaper.testing import json_response
 from socialreaper.transport import TransportError
 
@@ -150,7 +150,7 @@ class Session(CookieAuth):
             home = yield from client._follow(Request.get(f"{SITE}/"), ensure=False)
             found = re.search(r'src="([^"]+)"', home.text)
             if not home.ok or found is None:
-                raise client._fail(home, SchemaError, message="the home page has no script")
+                raise client._failure(home, SchemaError, message="the home page has no script")
             self.script = found[1]
         script = yield from client._follow(Request.get(self.script), credentials=False)
         self.operations = {
@@ -200,9 +200,9 @@ class SessionToy(Client):
 
     def _error(self, response: Response) -> ApiError | None:
         if response.status == 404 and "graphql/" in response.request.url:
-            return self._fail(response, StaleOperation, message="the operation id has changed")
+            return self._failure(response, StaleOperation, message="the operation id has changed")
         if response.status == 403 and response.json_or_none() is None:
-            return self._fail(response, BlockedError, message="the service asked for a check")
+            return self._failure(response, BlockedError, message="the service asked for a check")
         return super()._error(response)
 
     def _recover(self, error: ApiError) -> bool:
@@ -223,9 +223,9 @@ class SessionToy(Client):
             timeline["items"], response.request.with_params(variables=json.dumps(variables))
         )
 
-    def _operation(self, name: str, limit: int | None, **variables: Any) -> Paged[Item]:
+    def _operation(self, name: str, limit: int | None, **variables: Any) -> Node[Item]:
         request = Request.get(f"graphql/{name}", variables=json.dumps(variables))
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
     def users(self, *ids: str) -> Users:
         """Users, by id.

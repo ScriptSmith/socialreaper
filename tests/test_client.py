@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import dataclasses
 import gc
 import http.server
 import itertools
 import json
 import logging
 import os
+import pickle
 import random
 import threading
 import traceback
 import warnings
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -23,19 +27,37 @@ from socialreaper import (
     ApiError,
     AuthenticationError,
     BadRequestError,
+    Bluesky,
     Client,
     ConfigurationError,
+    Facebook,
     ForbiddenError,
+    GitHub,
+    HackerNews,
     NetworkError,
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
     Request,
+    ResponseError,
     Retry,
     ServerError,
+    StackExchange,
+    Threads,
+    Tumblr,
+    X,
     YouTube,
+    credentials,
 )
-from socialreaper.auth import Auth, BearerAuth, ClientCredentialsAuth, HeaderAuth, QueryAuth
+from socialreaper.auth import (
+    Auth,
+    BearerAuth,
+    ClientCredentialsAuth,
+    CookieAuth,
+    HeaderAuth,
+    QueryAuth,
+)
+from socialreaper.query import Page
 from socialreaper.ratelimit import RateLimit, RateLimiter
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import AsyncHttpxTransport, HttpxTransport, TransportError
@@ -131,6 +153,28 @@ def test_absolute_urls_are_left_alone():
     assert client._transport.requests[0].url == "https://elsewhere.test/x"
 
 
+@pytest.mark.parametrize("url", ["HTTPS://elsewhere.test/X", "Https://elsewhere.test/X"])
+def test_the_scheme_of_a_url_can_be_in_capitals(url):
+    clients = [Client(base_url="https://api.test"), Toy(), Bluesky(), Facebook("t"), GitHub()]
+    clients += [HackerNews(), StackExchange(), Threads("t"), Tumblr("t"), X("t"), YouTube("t")]
+    for client in clients:
+        client._transport = MockTransport(lambda request: json_response({}))
+        client.fetch(url)
+        assert client._transport.requests[0].url == "https://elsewhere.test/X", client
+    assert Request.get("a/HTTPS://b.test").url == "a/HTTPS://b.test"
+
+
+def test_a_base_url_and_a_redirect_can_have_a_scheme_in_capitals():
+    transport = redirecting("HTTPS://api.test/v1/next")
+    auth = QueryAuth("api_key", "k")
+    client = Client(auth, base_url="HTTPS://api.test/v1", transport=transport)
+    client.fetch("start")
+    assert [(request.url, dict(request.params)) for request in transport.requests] == [
+        ("https://api.test/v1/start", {"api_key": "k"}),
+        ("https://api.test/v1/next", {"api_key": "k"}),
+    ]
+
+
 def test_a_relative_url_without_a_base_url_is_a_configuration_error():
     client = Client(transport=MockTransport([]))
     with pytest.raises(ConfigurationError):
@@ -153,6 +197,15 @@ def test_the_response_and_errors_hold_the_request_without_credentials():
     assert caught.value.status == 400
 
 
+def test_a_response_says_whether_credentials_went_with_its_request():
+    transport = MockTransport(lambda request: json_response({"error": {"message": "nope"}}, 400))
+    client = Client(QueryAuth("key", "k"), base_url="https://api.test", transport=transport)
+    for url, sent in [("things", True), ("https://other.test/things", False)]:
+        with pytest.raises(BadRequestError) as caught:
+            client.fetch(url)
+        assert caught.value.response.credentials_sent is sent
+
+
 @pytest.mark.parametrize(
     ("status", "error"),
     [
@@ -173,6 +226,36 @@ def test_client_errors_are_raised_at_once(status, error):
     assert caught.value.platform == "toy"
     assert len(server.paths) == 1
     assert clock.sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (400, BadRequestError),
+        (401, AuthenticationError),
+        (404, NotFoundError),
+        (429, RateLimitError),
+        (500, ServerError),
+    ],
+)
+def test_a_failure_that_the_platforms_error_hook_lets_through_is_still_an_error(
+    collect, status, error
+):
+    class Tolerant(Toy):
+        def _error(self, response):
+            if response.status == 404:
+                return self._failure(response, message="no such list")
+            return None
+
+        def _page(self, response):
+            return Page(response.json().get("items", []))
+
+    answer = json_response({"error": {"message": f"failed with {status}"}}, status)
+    client = Tolerant(transport=MockTransport([answer]), retry=lambda error, attempt: None)
+    with pytest.raises(error) as caught:
+        collect(client.paginate("posts"))
+    message = "no such list" if status == 404 else f"failed with {status}"
+    assert (caught.value.status, caught.value.message) == (status, message)
 
 
 def test_paginate_uses_the_platforms_paging(collect):
@@ -253,22 +336,19 @@ def test_a_query_string_in_a_path_survives_a_key_sent_as_a_parameter(mode):
     assert sent == ["https://api.test/things?q=cats&sort=new&key=s3cret-key"]
 
 
-def test_a_credential_inside_a_url_is_hidden_from_errors_and_logs(caplog):
-    caplog.set_level(logging.DEBUG, logger="socialreaper")
-    client, server, _ = toy(ToyServer(posts=5, page_size=2))
-
-    def second_page_fails(request):
-        if request.params.get("cursor"):
-            return json_response({"error": {"message": "boom"}}, 400)
-        return server(request)
-
-    client._transport._handler = second_page_fails
-    query = client.paginate("https://toy.test/api/posts?access_token=s3cret-token&after=abc")
-    with pytest.raises(BadRequestError) as caught:
-        query.collect()
-    assert "s3cret-token" not in str(caught.value)
-    assert "posts?access_token=REDACTED&after=abc&cursor=2" in str(caught.value)
-    assert "s3cret-token" not in caplog.text
+def test_the_repr_of_a_request_names_its_headers_without_their_values():
+    request = Request(
+        "post",
+        "https://social.test/x?page_token=abc",
+        {"q": ["cats", "dogs"]},
+        {"authorization": "Bearer s3cret", "X-Mine": "s3cret"},
+        json={"id": 1},
+    )
+    assert repr(request) == (
+        "Request(method='POST', url='https://social.test/x', "
+        "params={'page_token': 'abc', 'q': ['cats', 'dogs']}, "
+        "headers=['authorization', 'X-Mine'], json={'id': 1}, data=None)"
+    )
 
 
 # -- retries ---------------------------------------------------------------
@@ -317,6 +397,13 @@ def test_server_errors_give_up_after_the_retries():
 
 def test_a_server_error_honours_retry_after():
     client, server, clock = toy()
+    server.failures.append((503, {"Retry-After": "7"}))
+    client.fetch("posts")
+    assert clock.sleeps == [7.0]
+
+
+def test_a_retry_function_does_not_cut_a_servers_retry_after_short():
+    client, server, clock = toy(retry=lambda error, attempt: 1.0 if attempt <= 3 else None)
     server.failures.append((503, {"Retry-After": "7"}))
     client.fetch("posts")
     assert clock.sleeps == [7.0]
@@ -379,11 +466,11 @@ def test_stats_count_requests_retries_and_waits():
         return 30.0
 
     client, server, _ = toy(retry=patient)
-    server.failures.extend([TransportError("reset"), 500])
+    server.failures.extend([TransportError("reset"), 500, (429, {"Retry-After": "2"})])
     client.fetch("posts")
-    assert seen == [(1, None), (2, None)]
-    assert (client.stats.requests, client.stats.retries) == (3, 2)
-    assert client.stats.waited == 60.0
+    assert seen == [(1, None), (2, None), (3, None)]
+    assert (client.stats.requests, client.stats.retries) == (4, 3)
+    assert client.stats.waited == 90.0
     assert client.stats.waiting is None
 
 
@@ -410,12 +497,83 @@ def test_a_throttled_request_waits_for_retry_after(fetch):
     assert clock.sleeps == [30.0]
 
 
+def test_each_wait_for_a_rate_limit_is_logged_once(fetch, caplog):
+    caplog.set_level(logging.INFO, logger="socialreaper")
+    client, server, clock = toy()
+    reset = {"x-remaining": "0", "x-reset": str(client._time() + 60)}
+    server.failures += [(429, {"Retry-After": "6"}), (429, {"Retry-After": "12"}), (429, reset)]
+    fetch(client, "posts")
+    # A window that a response closes without a throttle has its own line.
+    client._limiter.block(90.0, client._clock())
+    fetch(client, "posts")
+    assert caplog.messages == [
+        "toy: throttled; waiting 6s",
+        "toy: throttled; waiting 12s",
+        # The API gave a longer wait in its headers than the client's own.
+        "toy: throttled; waiting 42s",
+        "toy: waiting 90s for the rate limit",
+    ]
+    assert clock.sleeps == [6.0, 12.0, 42.0, 90.0]
+
+
+def test_a_throttle_that_ends_the_run_is_not_logged_as_a_wait(caplog):
+    caplog.set_level(logging.INFO, logger="socialreaper")
+    client, server, _ = toy(max_wait=30)
+    server.failures.append((429, {"x-remaining": "0", "x-reset": str(client._time() + 60)}))
+    with pytest.raises(RateLimitError, match="longer than the max wait of 30 seconds"):
+        client.fetch("posts")
+    assert caplog.messages == []
+
+
 def test_retry_after_as_a_date():
     client, server, clock = toy()
     clock.now = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC
     server.failures.append((429, {"Retry-After": "Tue, 14 Nov 2023 22:14:20 GMT"}))
     client.fetch("posts")
     assert clock.sleeps == [60.0]
+
+
+@pytest.mark.parametrize(
+    ("value", "wait"),
+    [
+        # A date in "-0000" has no time zone, and counts as UTC.
+        ("Tue, 14 Nov 2023 22:14:20 -0000", 60.0),
+        ("Tue, 14 Nov 2023 23:14:20 +0100", 60.0),
+        # One that has passed is no wait.
+        ("Tue, 14 Nov 2023 22:00:00 GMT", 0.0),
+        ("-5", 0.0),
+        ("soon", None),
+        ("", None),
+    ],
+)
+def test_the_forms_that_retry_after_can_take(value, wait):
+    client, _, clock = toy()
+    clock.now = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC
+    response = json_response({}, 429, {"Retry-After": value})
+    assert client._retry_after(response) == wait
+
+
+@pytest.mark.parametrize(
+    ("moment", "wait"),
+    [
+        ("2023-11-14T22:14:20Z", 60.0),
+        ("2023-11-14T23:14:20+01:00", 60.0),
+        ("2023-11-14T22:14:20", 60.0),
+        (datetime(2023, 11, 14, 22, 14, 20), 60.0),
+        (datetime(2023, 11, 14, 22, 14, 20, tzinfo=UTC), 60.0),
+        ("1700000060", 60.0),
+        (1_700_000_060, 60.0),
+        ("2023-11-14T22:00:00Z", 0.0),
+        (1_600_000_000, 0.0),
+        ("tomorrow", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_the_forms_that_a_reset_time_can_take(moment, wait):
+    client, _, clock = toy()
+    clock.now = 1_700_000_000.0  # 2023-11-14 22:13:20 UTC
+    assert client._until(moment) == wait
 
 
 def test_a_wait_longer_than_max_wait_raises():
@@ -429,6 +587,25 @@ def test_a_wait_longer_than_max_wait_raises():
     with pytest.raises(RateLimitError):
         client.fetch("posts")
     assert len(server.paths) == 1
+
+
+def test_a_throttle_that_is_not_retried_still_holds_back_the_next_request():
+    client, server, clock = toy(retry=Retry(throttles=0), max_wait=0)
+    server.failures.append((429, {"Retry-After": "30"}))
+    with pytest.raises(RateLimitError):
+        client.fetch("posts")
+    with pytest.raises(RateLimitError) as caught:
+        client.fetch("posts")
+    assert caught.value.retry_after == 30
+    assert len(server.paths) == 1
+
+    client, server, clock = toy(retry=Retry(throttles=0))
+    server.failures.append((429, {"Retry-After": "30"}))
+    with pytest.raises(RateLimitError):
+        client.fetch("posts")
+    assert client.fetch("posts")["items"]
+    assert clock.sleeps == [30.0]
+    assert len(server.paths) == 2
 
 
 def test_max_wait_none_waits_as_long_as_it_takes():
@@ -445,17 +622,26 @@ def test_throttling_without_retry_after_backs_off():
     assert clock.sleeps == [5.0, 10.0]
 
 
-def test_a_throttle_that_asks_for_no_wait_backs_off_from_the_second_time():
+@pytest.mark.parametrize(
+    ("stated", "sleeps"),
+    [
+        ("0", [1.0, 10.0, 20.0, 40.0]),
+        ("Tue, 14 Nov 2023 22:14:20 GMT", [1.0, 10.0, 20.0, 40.0]),
+        ("0.5", [1.0, 10.0, 20.0, 40.0]),
+        ("1", [1.0, 10.0, 20.0, 40.0]),
+        # No wait is too long to count as one that did not help.
+        ("2", [2.0, 10.0, 20.0, 40.0]),
+        ("15", [15.0, 15.0, 20.0, 40.0]),
+        ("60", [60.0, 60.0, 60.0, 60.0]),
+    ],
+)
+def test_a_throttle_that_a_stated_wait_does_not_end_backs_off(stated, sleeps):
     client, server, clock = toy()
-    server.failures.extend([(429, {"Retry-After": "0"})] * 3)
-    client.fetch("posts")
-    assert clock.sleeps == [10.0, 20.0]
-
-    client, server, clock = toy()
-    server.failures.extend([(429, {"Retry-After": "0.5"})] * 5)
+    clock.now = 1_800_000_000.0
+    server.failures.extend([(429, {"Retry-After": stated})] * 5)
     with pytest.raises(RateLimitError):
         client.fetch("posts")
-    assert clock.sleeps == [0.5, 10.0, 20.0, 40.0]
+    assert clock.sleeps == sleeps
     assert len(server.paths) == 5
 
 
@@ -497,6 +683,40 @@ def test_max_wait_zero_still_refuses_a_window_the_api_closed():
         client.fetch("posts")
     assert caught.value.retry_after == 45
     assert clock.sleeps == []
+
+
+def test_a_request_waiting_its_turn_heeds_a_window_closed_meanwhile():
+    class Slow(MockTransport):
+        async def asend(self, request):
+            # The other request starts waiting for its turn before this answer comes.
+            await asyncio.sleep(0)
+            return await super().asend(request)
+
+    async def scenario(max_wait):
+        def answer(request):
+            first = len(transport.requests) == 1
+            headers = {"X-Remaining": "0", "X-Reset": str(clock.now + 60)} if first else {}
+            return json_response({"items": []}, headers=headers)
+
+        transport = Slow(answer)
+        client = Toy(transport=transport, min_interval=0.05, max_wait=max_wait)
+        clock = instant(client)
+        results = await asyncio.gather(
+            client.afetch("posts"), client.afetch("posts"), return_exceptions=True
+        )
+        return results, len(transport.requests), clock.sleeps
+
+    results, sent, sleeps = asyncio.run(scenario(max_wait=0))
+    assert results[0] == {"items": []}
+    assert isinstance(results[1], RateLimitError)
+    assert results[1].retry_after == pytest.approx(60.0)
+    assert sent == 1
+    assert sleeps == pytest.approx([0.05])
+
+    results, sent, sleeps = asyncio.run(scenario(max_wait=None))
+    assert results == [{"items": []}, {"items": []}]
+    assert sent == 2
+    assert sleeps == pytest.approx([0.05, 60.0])
 
 
 def test_a_bucket_can_have_its_own_interval_that_concurrent_requests_share():
@@ -602,11 +822,40 @@ def test_concurrent_queries_in_other_buckets_go_on_while_one_bucket_waits():
     assert max(waits["posts"]) < 1
 
 
+def test_a_request_sent_elsewhere_the_second_time_counts_against_the_limit_there(fetch):
+    class Moving(Client):
+        base_url = "https://a.test"
+        host = "https://a.test"
+
+        def _prepare(self, request):
+            return request.replace(url=f"{self.host}/{request.url}")
+
+        def _bucket(self, request):
+            return self._prepare(request).url.split("/")[2]
+
+        def _recover(self, error):
+            self.host = "https://b.test"
+            return isinstance(error, AuthenticationError)
+
+    answers = [json_response({}, 401), json_response({}, 429, {"Retry-After": "40"})]
+    client = Moving(transport=MockTransport([*answers, json_response({"ok": True})]))
+    clock = instant(client)
+    client._limiter.space("b.test", 5.0)
+    assert fetch(client, "x") == {"ok": True}
+    urls = [request.url for request in client._transport.requests]
+    assert urls == ["https://a.test/x", "https://b.test/x", "https://b.test/x"]
+    assert clock.sleeps == [40.0]
+    assert client._limiter.blocked(0.0, "a.test") == 0.0
+    assert client._limiter.blocked(0.0, "b.test") > 0.0
+    # The spacing of the second host's requests counts too.
+    assert client._limiter.delay(client._clock(), "b.test") == 5.0
+
+
 def test_quota_errors_are_not_waited_out():
     class Metered(Toy):
         def _error(self, response):
             if response.status == 429:
-                return self._fail(response, QuotaExceededError, message="daily quota used up")
+                return self._failure(response, QuotaExceededError, message="daily quota used up")
             return super()._error(response)
 
     client = Metered(transport=MockTransport(ToyServer()))
@@ -628,6 +877,30 @@ def test_a_platform_can_hold_requests_back_without_counting_them():
     assert client.stats.remaining is None
     client.fetch("posts")
     assert clock.sleeps == [10.0]
+
+
+@pytest.mark.parametrize("limit", [{"remaining": 0, "reset_after": 60}, {"pause": 60}])
+@pytest.mark.parametrize(
+    ("named", "waits"),
+    [
+        ({}, {"search": 60.0, "core": 0.0}),
+        ({"bucket": "core"}, {"search": 0.0, "core": 60.0}),
+        ({"bucket": ""}, {"search": 60.0, "core": 60.0}),
+    ],
+)
+def test_a_rate_limit_holds_back_its_requests_bucket_unless_it_names_another(limit, named, waits):
+    class Bucketed(Toy):
+        def _bucket(self, request):
+            return "search" if "search" in request.url else "core"
+
+        def _rate_limit(self, response):
+            return RateLimit(**limit, **named)
+
+    client = Bucketed(transport=MockTransport([json_response({})]))
+    instant(client)
+    client.fetch("search")
+    now = client._clock()
+    assert {name: client._limiter.blocked(now, name) for name in waits} == waits
 
 
 def test_rate_limits_can_be_tracked_per_bucket():
@@ -711,6 +984,32 @@ def test_a_replaced_token_is_still_a_secret():
     client = credentialed(handle)
     client.fetch("a")
     assert client._auth.secrets() == ("the-id", "the-secret", "token-2", "token-1")
+
+
+@pytest.mark.parametrize("url", ["https://other.test/secret", "public", "moved"])
+def test_a_refusal_of_a_request_sent_without_credentials_keeps_them(url):
+    handle, state = token_server()
+
+    class SomeRequests(ClientCredentialsAuth):
+        def needs(self, request):
+            return not request.url.endswith("/public")
+
+    def answer(request: Request):
+        if request.url == "https://api.test/moved":
+            return json_response(None, 302, {"Location": "https://other.test/landed"})
+        return handle(request)
+
+    auth = SomeRequests("https://id.test/token", "the-id", "the-secret")
+    client = Client(auth, base_url="https://api.test", transport=MockTransport(answer))
+    instant(client)
+    client.fetch("a")
+    before = len(client._transport.requests)
+    with pytest.raises(AuthenticationError):
+        client.fetch(url)
+    sent = [request.url for request in client._transport.requests[before:]]
+    assert len(sent) == len(set(sent))
+    assert client.fetch("b")["token"] == "Bearer token-1"
+    assert state["issued"] == 1
 
 
 def test_fixed_credentials_are_not_retried_when_rejected():
@@ -976,6 +1275,13 @@ def test_from_env_reads_the_env_file_in_the_current_directory(tmp_path, monkeypa
     assert Toy.from_env()._auth.value == "from file"
 
 
+def test_a_value_in_an_env_file_ends_at_a_comment(tmp_path):
+    env_file = tmp_path / "toy.env"
+    env_file.write_text("A= # optional\nB=#1 # first\nC='a # b' # c\nD = it's\nE=\n")
+    held = {"A": "", "B": "#1", "C": "a # b", "D": "it's", "E": ""}
+    assert credentials.parse_env_file(env_file) == held
+
+
 def test_an_empty_variable_does_not_hide_the_env_files_value(tmp_path):
     env_file = tmp_path / "toy.env"
     env_file.write_text("SOCIALREAPER_TOY_TOKEN=from-file\nSOCIALREAPER_TOY_REGION=eu\n")
@@ -983,6 +1289,23 @@ def test_an_empty_variable_does_not_hide_the_env_files_value(tmp_path):
         environ = {"SOCIALREAPER_TOY_TOKEN": empty, "SOCIALREAPER_TOY_REGION": "us"}
         client = Toy.from_env(env_file=env_file, environ=environ)
         assert (client._auth.value, client.region) == ("from-file", "us")
+
+
+def test_load_env_file_sets_the_variables_that_are_not_set_yet(tmp_path, monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_TOY_REGION", "from-environment")
+    # Both are put back as they were after the test, whatever sets them meanwhile.
+    monkeypatch.setenv("SOCIALREAPER_TOY_TOKEN", "")
+    monkeypatch.delenv("SOCIALREAPER_TOY_TOKEN")
+    env_file = tmp_path / "toy.env"
+    env_file.write_text("SOCIALREAPER_TOY_TOKEN=abc\nSOCIALREAPER_TOY_REGION=from-file\n")
+    held = {"SOCIALREAPER_TOY_TOKEN": "abc", "SOCIALREAPER_TOY_REGION": "from-file"}
+
+    assert credentials.load_env_file(env_file) == held
+    assert os.environ["SOCIALREAPER_TOY_TOKEN"] == "abc"
+    assert os.environ["SOCIALREAPER_TOY_REGION"] == "from-environment"
+    assert credentials.load_env_file(env_file, override=True) == held
+    assert os.environ["SOCIALREAPER_TOY_REGION"] == "from-file"
+    assert credentials.load_env_file(tmp_path / "nowhere.env") == {}
 
 
 def test_from_env_complains_about_a_missing_env_file(tmp_path):
@@ -1078,6 +1401,8 @@ def test_error_text_mentions_what_matters():
     assert "HTTP 429" in text
     assert "retry after 5000s" in text
     assert "GET posts?q=x" in text
+    # A short wait keeps a decimal, so that half a second is not shown as none.
+    assert "retry after 0.5s" in str(RateLimitError("slow", retry_after=0.5))
 
 
 def test_credentials_only_go_to_the_api_host():
@@ -1114,10 +1439,63 @@ def test_credentials_go_over_https_or_to_the_base_urls_own_address():
 
     transport = MockTransport(lambda request: json_response({}))
     local = Toy(base_url="http://localhost:8080/api", transport=transport)
-    local.fetch("posts")
-    local.fetch("http://localhost:8080/api/posts")
-    local.fetch("http://localhost:9090/api/posts")
-    assert ["Authorization" in r.headers for r in transport.requests] == [True, True, False]
+    for url in (
+        "posts",
+        "http://localhost:8080/api/posts",
+        "http://localhost:9090/api/posts",
+        "http://localhost/api/posts",
+        "http://localhost:80/api/posts",
+        "https://localhost/api/posts",
+    ):
+        local.fetch(url)
+    assert ["Authorization" in r.headers for r in transport.requests] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+    ]
+
+    transport = MockTransport(lambda request: json_response({}))
+    ported = Toy(base_url="https://toy.test:8443/api", transport=transport)
+    for url in (
+        "posts",
+        "https://TOY.test:8443/api/posts",
+        "https://toy.test/api/posts",
+        "https://toy.test:443/api/posts",
+        "http://toy.test:8443/api/posts",
+    ):
+        ported.fetch(url)
+    assert ["Authorization" in r.headers for r in transport.requests] == [
+        True,
+        True,
+        False,
+        False,
+        False,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("base_url", "location"),
+    [
+        ("https://toy.test:8443/api", "https://toy.test/landed"),
+        ("http://localhost:8080/api", "http://localhost/landed"),
+        ("https://toy.test/api", "https://toy.test:8443/landed"),
+    ],
+)
+def test_a_redirect_between_ports_leaves_the_credentials_behind(base_url, location):
+    def handle(request: Request):
+        if request.url.endswith("/hop"):
+            return json_response(None, 302, {"Location": location})
+        return json_response({})
+
+    transport = MockTransport(handle)
+    Toy(base_url=base_url, transport=transport).fetch("hop")
+    hop, landed = transport.requests
+    assert hop.headers["Authorization"] == "Bearer good-token"
+    assert landed.url == location
+    assert "Authorization" not in landed.headers
 
 
 def test_redirects_are_followed_with_credentials_only_where_they_may_go(mode):
@@ -1170,6 +1548,287 @@ def test_how_redirects_are_followed():
         client.fetch("nowhere")
     assert caught.value.status == 302
     assert client.stats.retries == 0
+
+
+@pytest.mark.parametrize(
+    ("location", "problem"),
+    [
+        ("https://[bad", "is malformed"),
+        ("//[bad/x", "is malformed"),
+        ("https://user:pa55@ex\u2100mple.test/x", "is malformed"),
+        ("https://user:pa55@new.test/x", "has a user name or a password in it"),
+        ("//pa55@api.test/x", "has a user name or a password in it"),
+    ],
+)
+def test_a_redirect_to_a_url_that_is_refused_is_a_network_error(fetch, location, problem):
+    transport = redirecting(location)
+    client = Client(BearerAuth("s3cret-key"), base_url="https://api.test", transport=transport)
+    clock = instant(client)
+    with pytest.raises(NetworkError, match=f"^redirected to a URL that {problem}") as caught:
+        fetch(client, "start")
+    assert str(caught.value).endswith(" [GET start]")
+    assert "pa55" not in str(caught.value)
+    assert (len(transport.requests), clock.sleeps) == (1, [])
+
+
+@pytest.mark.parametrize(
+    "client",
+    [
+        Client(CookieAuth("sid=abcd"), base_url="https://api.test"),
+        # These read the URL in a hook or in their auth.
+        Bluesky(),
+        GitHub("t"),
+        HackerNews(),
+        StackExchange(),
+        Threads("t"),
+        Tumblr("k"),
+        X("t"),
+    ],
+    ids=lambda client: client.name or "client",
+)
+def test_a_malformed_url_is_a_configuration_error(fetch, client):
+    client._transport = MockTransport([])
+    for url in ("https://[bad/x", "https://user:pa55@ex\u2100mple.test/x"):
+        with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
+            fetch(client, url)
+        with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
+            client.send(Request.get(url))
+        with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
+            client.paginate(url)
+
+
+def test_a_query_stopped_by_a_malformed_redirect_has_a_checkpoint():
+    client, server, _ = toy(ToyServer(posts=5, page_size=2))
+    moved = json_response(None, 302, {"Location": "https://[bad"})
+    client._transport._handler = lambda r: moved if r.params.get("cursor") else server(r)
+    items = iter(client.posts())
+    assert [next(items)["id"], next(items)["id"]] == ["p0", "p1"]
+    with pytest.raises(NetworkError) as caught:
+        next(items)
+    client._transport._handler = server
+    rest = client.posts().resume(caught.value.checkpoint).collect()
+    assert [item["id"] for item in rest] == ["p2", "p3", "p4"]
+
+
+def test_a_malformed_base_url_is_a_configuration_error():
+    with pytest.raises(ConfigurationError, match="base_url") as caught:
+        Client(base_url="https://user:pa55@[bad/v1")
+    assert "pa55" not in str(caught.value)
+
+
+CALLERS_HEADERS = {
+    "Authorization": "Bearer user-secret",
+    "Cookie": "session=user-session",
+    "X-Api-Key": "user-key",
+    "X-Mine": "1",
+    "Accept": "application/json",
+}
+
+
+def redirecting(location: str) -> MockTransport:
+    """A transport that redirects ``/start`` to ``location`` and answers anything else."""
+
+    def handle(request: Request):
+        if request.url.endswith("/start"):
+            return json_response(None, 302, {"Location": location})
+        return json_response({"ok": True})
+
+    return MockTransport(handle)
+
+
+@pytest.mark.parametrize(
+    ("start", "location"),
+    [
+        ("https://api.test/start", "https://evil.test/next"),
+        ("https://api.test/start", "http://api.test/plain"),
+        ("https://elsewhere.test/start", "https://evil.test/next"),
+    ],
+)
+def test_a_redirect_to_another_origin_drops_the_callers_credential_headers(start, location):
+    transport = redirecting(location)
+    client = Client(HeaderAuth("X-Auth-Key", "k"), base_url="https://api.test", transport=transport)
+    client.fetch(start, headers=CALLERS_HEADERS)
+    first, then = transport.requests
+    assert first.headers.items() >= CALLERS_HEADERS.items()
+    assert then.url == location
+    assert {name for name in then.headers if name != "User-Agent"} == {"Accept"}
+
+
+@pytest.mark.parametrize(
+    ("start", "location"),
+    [
+        ("https://api.test/start", "/next"),
+        ("https://elsewhere.test/start", "https://elsewhere.test/next"),
+        ("https://api.test/start", "https://mirror.api.test/next"),
+    ],
+)
+def test_a_redirect_keeps_the_callers_headers_where_credentials_may_go(start, location):
+    class TwoHosts(Client):
+        def _credential_hosts(self):
+            return {"api.test", "mirror.api.test"}
+
+    transport = redirecting(location)
+    client = TwoHosts(base_url="https://api.test", transport=transport)
+    client.fetch(start, headers=CALLERS_HEADERS)
+    assert transport.requests[1].headers.items() >= CALLERS_HEADERS.items()
+
+
+@pytest.mark.parametrize(
+    "locations",
+    [
+        ["https://new.test/x?q=cats&api_key=s3cret-key"],
+        ["http://api.test/x?q=cats&api_key=s3cret-key"],
+        ["https://new.test/x?api_key=s3cret-key&q=cats&api_key=s3cret-key"],
+        ["/y?q=cats&api_key=s3cret-key", "https://new.test/x?q=cats&api_key=s3cret-key"],
+        ["https://new.test/x?q=cats&api_key=s3cret-key", "https://third.test/x?q=cats"],
+    ],
+)
+def test_a_redirect_that_repeats_the_key_does_not_take_it_elsewhere(fetch, locations):
+    answers = [json_response(None, 301, {"Location": location}) for location in locations]
+    transport = MockTransport([*answers, json_response({"ok": True})])
+    auth = QueryAuth("api_key", "s3cret-key")
+    client = Client(auth, base_url="https://api.test", transport=transport)
+    assert fetch(client, "x?q=cats") == {"ok": True}
+    for request in transport.requests:
+        own = request.url.startswith("https://api.test/")
+        assert request.params == {"q": "cats", **({"api_key": "s3cret-key"} if own else {})}
+
+
+def test_a_redirect_that_repeats_the_key_on_the_same_host_gets_it_once():
+    location = "/y?api_key=s3cret-key&page=2"
+    transport = MockTransport([json_response(None, 302, {"Location": location}), json_response({})])
+    client = Client(
+        QueryAuth("api_key", "s3cret-key"), base_url="https://api.test", transport=transport
+    )
+    client.fetch("x")
+    landed = transport.requests[1]
+    assert (landed.url, landed.params) == (
+        "https://api.test/y",
+        {"page": "2", "api_key": "s3cret-key"},
+    )
+
+
+def test_a_redirect_keeps_the_parameters_that_the_auth_did_not_add():
+    location = "https://new.test/x?key=the-callers&api_key=another&q=cats&q=dogs"
+    transport = MockTransport([json_response(None, 302, {"Location": location}), json_response({})])
+    client = Client(
+        QueryAuth("api_key", "s3cret-key"), base_url="https://api.test", transport=transport
+    )
+    client.fetch("x", params={"key": "the-callers"})
+    assert transport.requests[1].params == {
+        "key": "the-callers",
+        "api_key": "another",
+        "q": ["cats", "dogs"],
+    }
+
+
+class Linked(Client):
+    """Its API gives the address of the next page."""
+
+    base_url = "https://api.test"
+
+    def _page(self, response):
+        body = response.json()
+        following = Request.from_url(body["next"]) if body.get("next") else None
+        return Page(body["items"], following)
+
+
+@pytest.mark.parametrize("arrives", ["next link", "redirect", "redirect of another host"])
+@pytest.mark.parametrize(
+    ("link", "sent"),
+    [
+        ("https://new.test/y?q=cats&app_key=s3cret%2Fa%2Bb", {"q": "cats"}),
+        ("https://new.test/y?q=cats&app_key=s3cret/a+b", {"q": "cats"}),
+        ("https://new.test/y?q=cats&App-Key=s3cret%252Fa%252Bb", {"q": "cats"}),
+        ("https://new.test/y?app_key=mine&app_key=s3cret%2Fa%2Bb", {"app_key": ["mine"]}),
+        ("https://new.test/y?token=s3cret%2Fa%2Bb&page_token=2", {"page_token": "2"}),
+        ("http://api.test/y?q=cats&app_key=s3cret%2Fa%2Bb", {"q": "cats"}),
+        (
+            "https://new.test/y?app_key=mine&token=2&key=a",
+            {"app_key": "mine", "token": "2", "key": "a"},
+        ),
+    ],
+)
+def test_a_link_that_repeats_the_key_does_not_take_it_to_another_host(collect, arrives, link, sent):
+    def handle(request: Request):
+        if request.url.endswith("/y"):
+            return json_response({"items": []})
+        if arrives == "next link":
+            return json_response({"items": [{"id": 1}], "next": link})
+        if arrives == "redirect" or request.url.endswith("/hop"):
+            return json_response(None, 302, {"Location": link})
+        return json_response(None, 307, {"Location": "https://new.test/hop"})
+
+    transport = MockTransport(handle)
+    auth = QueryAuth("app_key", "s3cret/a+b")
+    collect(Linked(auth, transport=transport).paginate("x"))
+    assert transport.requests[0].params == {"app_key": "s3cret/a+b"}
+    assert transport.requests[-1].url == link.partition("?")[0]
+    assert transport.requests[-1].params == sent
+
+
+@pytest.mark.parametrize("url", ["https://new.test/x", "http://api.test/x"])
+def test_what_the_client_holds_goes_to_no_other_host_wherever_the_caller_put_it(url):
+    transport = MockTransport(lambda request: json_response({}))
+    client = Linked(BearerAuth("s3cret-token"), transport=transport)
+    given = {
+        "params": {
+            "access_token": "s3cret-token",
+            "q": "about s3cret-token",
+            "continue": "https://api.test/y?key=s3cret-token&page=2",
+            "page": "2",
+        },
+        "json": {
+            "auth": [{"token": ["s3cret-token"], "id": 1}],
+            "secret": {"value": "s3cret-token"},
+        },
+        "data": {"api_key": "s3cret-token", "password": "mine", "secret": ["s3cret-token", "mine"]},
+    }
+    client.send(Request("POST", url, **given))
+    client.send(Request("POST", url, json="s3cret-token"))
+    client.send(Request("POST", "x", **given))
+    other, text, own = transport.requests
+    assert (other.params, other.json, other.data) == (
+        {"page": "2"},
+        {"auth": [{"id": 1}], "secret": {}},
+        {"password": "mine", "secret": ["mine"]},
+    )
+    assert text.json is None
+    assert (own.params, own.json, own.data) == tuple(given.values())
+
+
+def test_a_redirect_does_not_take_a_credential_in_a_body_to_another_host():
+    location = "https://new.test/x"
+    transport = MockTransport([json_response(None, 307, {"Location": location}), json_response({})])
+    client = Linked(QueryAuth("app_key", "s3cret-key"), transport=transport)
+    client.fetch("x", method="POST", json={"app_key": "s3cret-key", "q": "cats"})
+    first, then = transport.requests
+    assert (first.json, then.json) == ({"app_key": "s3cret-key", "q": "cats"}, {"q": "cats"})
+
+
+@pytest.mark.parametrize("credentials", [True, False])
+def test_an_auth_can_send_what_it_holds_to_another_host(credentials):
+    class Renewed(QueryAuth):
+        def ready(self, now):
+            return self.value == "new-key"
+
+        def acquire(self, client):
+            request = Request.get("https://login.test/renew", app_key=self.value)
+            response = yield from client._follow(request, credentials=credentials, ensure=False)
+            self.value = response.json()["key"]
+
+        def secrets(self):
+            return ("old-key", self.value)
+
+    away = {"Location": "https://new.test/x?app_key=old-key&step=2"}
+    answers = [json_response(None, 302, away), json_response({"key": "new-key"}), json_response({})]
+    transport = MockTransport(answers)
+    Linked(Renewed("app_key", "old-key"), transport=transport).fetch("x")
+    assert [(request.url, request.params) for request in transport.requests] == [
+        ("https://login.test/renew", {"app_key": "old-key"}),
+        ("https://new.test/x", {"step": "2"}),
+        ("https://api.test/x", {"app_key": "new-key"}),
+    ]
 
 
 def test_a_client_can_be_used_in_one_event_loop_after_another():
@@ -1343,26 +2002,155 @@ def test_tokens_fetched_while_recording_are_scrubbed():
     assert "fresh-token-123" not in json.dumps(cassette.interactions)
 
 
-def test_credentials_in_urls_are_hidden_from_httpx_logs(caplog):
+@pytest.mark.parametrize(
+    ("name", "sent"),
+    [
+        ("App_Key", "App_Key"),
+        ("auth[token]", "auth%5Btoken%5D"),
+        ("$key", "%24key"),
+        ("CL\u00c9 1", "CL%C3%89+1"),
+        ("-k", "-k"),
+    ],
+)
+def test_a_query_auths_parameter_is_hidden_from_httpx_logs_whatever_its_name(caplog, name, sent):
     caplog.set_level(logging.INFO, logger="httpx")
-    logging.getLogger("httpx").info(
-        'HTTP Request: %s %s "%s"', "GET", "https://api.test/posts?api_key=s3cret-value&q=1", "200"
-    )
-    assert "s3cret-value" not in caplog.text
-    assert "api_key=REDACTED&q=1" in caplog.text
-
-
-def test_a_token_given_as_a_parameter_is_hidden_from_logs_and_errors(caplog):
-    caplog.set_level(logging.DEBUG)
-    logging.getLogger("httpx").info(
-        'HTTP Request: %s %s "%s"', "GET", "https://api.test/debug_token?input_token=s3cret", "400"
-    )
-    client = Client(base_url="https://api.test", transport=MockTransport([json_response({}, 400)]))
-    with pytest.raises(BadRequestError) as caught:
-        client.fetch("debug_token", params={"input_token": "s3cret-token", "fields": "a"})
+    with serve(Answer) as (address, server):
+        client = Client(QueryAuth(name, "abc+/=s3cret"), base_url=address)
+        with client:
+            client.fetch("x", params={"q": 1})
+    assert server.seen[0][0] == f"/x?q=1&{sent}=abc%2B%2F%3Ds3cret"
     assert "s3cret" not in caplog.text
-    assert "s3cret" not in str(caught.value)
-    assert "debug_token?input_token=REDACTED&fields=a" in str(caught.value)
+    assert f"x?q=1&{sent}=REDACTED " in caplog.text
+
+
+TOKEN = "s3cret|token+1"
+
+
+@pytest.mark.parametrize(
+    ("answer", "shown"),
+    [
+        (json_response({"error": {"message": f"bad token {TOKEN}"}}, 400), "bad token REDACTED"),
+        (json_response({"error": {"message": "no", "code": TOKEN}}, 400), "no .*code REDACTED"),
+        (json_response(text=f"<p>{TOKEN}</p>", status=400), "<p>REDACTED</p>"),
+        (json_response(text=f"<p>{TOKEN}</p>"), "expected JSON but got: '<p>REDACTED</p>'"),
+        (json_response(text="/x?t=s3cret%7Ctoken%2B1", status=400), r"/x\?t=REDACTED"),
+        # Neither half of a token at the end of the excerpt is left.
+        (json_response(text="x" * 190 + TOKEN, status=400), "x{190}REDACTED "),
+        (json_response(text="x" * 190 + TOKEN), "x{190}REDACTED'"),
+    ],
+)
+def test_a_credential_the_api_repeats_is_hidden_from_its_error(fetch, answer, shown):
+    client = Toy(TOKEN, transport=MockTransport([answer]), retry=Retry(attempts=0))
+    with pytest.raises(ApiError, match=shown) as caught:
+        fetch(client, "posts")
+    error = caught.value
+    assert "s3cret" not in f"{error} {error!r} {error.message} {error.code} {error.args}"
+    # What the API sent is there for whoever asks for it.
+    assert "s3cret" in error.response.text
+
+
+def test_a_credential_is_hidden_from_an_error_that_a_platform_builds_itself(fetch):
+    class Refused(ApiError):
+        def __init__(self, response):
+            super().__init__(f"refused {response.text}", code=response.text)
+
+    class Own(Toy):
+        def _error(self, response):
+            return Refused(response)
+
+    client = Own("s3cret-token", transport=MockTransport([json_response(text="s3cret-token")]))
+    with pytest.raises(Refused) as caught:
+        fetch(client, "posts")
+    assert (caught.value.message, caught.value.code) == ("refused REDACTED", "REDACTED")
+    assert caught.value.args == ("refused REDACTED",)
+
+
+def test_a_credential_is_hidden_from_an_error_found_while_reading_a_page(collect):
+    class Reads(Toy):
+        def _page(self, response):
+            raise self._failure(response, message=response.json()["problem"])
+
+    for answer in (
+        json_response({"problem": "bad s3cret-token"}),
+        json_response(text="s3cret-token"),
+    ):
+        client = Reads("s3cret-token", transport=MockTransport([answer]))
+        with pytest.raises(ApiError, match="REDACTED") as caught:
+            collect(client.posts())
+        assert "s3cret" not in str(caught.value)
+
+
+def test_a_credential_is_hidden_from_an_error_of_the_auth(fetch):
+    class Login(Auth):
+        def ready(self, now):
+            return False
+
+        def acquire(self, client):
+            response = yield from client._follow(
+                Request.get("https://api.test/login"), ensure=False
+            )
+            if response.ok:
+                response.json()
+            raise AuthenticationError(f"could not log in: {response.text}")
+
+        def secrets(self):
+            return ("s3cret-password",)
+
+    for status in (200, 401):
+        answers = [json_response(text="wrong: s3cret-password", status=status)]
+        client = Client(Login(), base_url="https://api.test", transport=MockTransport(answers))
+        with pytest.raises(ApiError, match="wrong: REDACTED") as caught:
+            fetch(client, "posts")
+        assert "s3cret" not in str(caught.value)
+
+
+def test_a_pickled_error_holds_no_credential_and_its_response_still_reads_as_json():
+    body = {"error": {"message": "no such route"}}
+    client = Toy("s3cret-token", transport=MockTransport([json_response(body, 404)]))
+    with pytest.raises(NotFoundError) as caught:
+        client.fetch("nowhere")
+    stored = pickle.dumps(caught.value)
+    assert b"s3cret" not in stored
+    error = pickle.loads(stored)  # noqa: S301 - made above
+    assert str(error) == str(caught.value)
+    assert error.response == caught.value.response
+    assert error.response.json() == body
+
+
+@pytest.mark.parametrize("duplicate", [copy.copy, copy.deepcopy, dataclasses.replace])
+def test_a_copy_of_a_response_reads_as_json_and_still_hides_the_credential(duplicate):
+    answers = [json_response({"items": []}), json_response(text="<p>s3cret-token</p>")]
+    client = Toy("s3cret-token", transport=MockTransport(answers))
+    response = client.send(Request.get("posts"))
+    # Both before and after the body is parsed.
+    assert duplicate(response).json() == response.json() == duplicate(response).json()
+    with pytest.raises(ResponseError, match="<p>REDACTED</p>"):
+        duplicate(client.send(Request.get("posts"))).json()
+
+
+def test_the_fields_of_a_response_show_no_credential():
+    client = Toy("s3cret-token", transport=MockTransport([json_response({})]))
+    response = client.send(Request.get("posts"))
+    for shown in (response, dataclasses.asdict(response), dataclasses.astuple(response)):
+        assert "s3cret" not in repr(shown)
+
+
+def test_a_credential_the_api_repeats_is_hidden_from_the_log(collect, caplog):
+    def handle(request):
+        if request.url.endswith("/comments"):
+            return json_response({"error": {"message": "not with s3cret-token"}}, 403)
+        if len(transport.requests) == 1:
+            return json_response({"error": {"message": "too busy for s3cret-token"}}, 503)
+        return json_response({"items": [{"id": "p0"}]})
+
+    transport = MockTransport(handle)
+    client = Toy("s3cret-token", transport=transport)
+    instant(client)
+    with caplog.at_level(logging.DEBUG, logger="socialreaper"):
+        assert collect(client.posts().comments().skip_errors()) == []
+    assert "too busy for REDACTED; retrying" in caplog.text
+    assert "skipping after error: toy: not with REDACTED" in caplog.text
+    assert "s3cret" not in caplog.text
 
 
 def test_an_httpx_client_that_follows_redirects_still_leaves_them_to_socialreaper():

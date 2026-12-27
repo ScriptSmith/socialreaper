@@ -18,9 +18,13 @@ from socialreaper import (
     ForbiddenError,
     NotFoundError,
     Request,
+    Response,
 )
 from socialreaper.platforms.twitch import Clips, Games, Streams, Twitch, Users, Videos
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+from socialreaper.util import listify
+
+from .anonymiser import Anonymiser, Rule
 
 TWITCHDEV = "141981764"
 #: Twitch's own channel.
@@ -105,7 +109,7 @@ def test_missing_user(twitch, first):
 
 
 def test_user_videos_follow_pages(twitch, collect):
-    videos = collect(twitch.user("twitchdev").videos(type="upload", limit=5, first=2))
+    videos = collect(twitch.user("twitchdev").videos(type="upload", limit=5, params={"first": 2}))
     assert len(videos) == 5
     assert all(video["user_id"] == TWITCHDEV and video["type"] == "upload" for video in videos)
     assert len({video["id"] for video in videos}) == 5
@@ -156,7 +160,7 @@ def test_top_games_chain_to_streams(twitch, collect):
 def test_clips_in_a_date_range(twitch, collect):
     clips = collect(
         twitch.user(id=TWITCHDEV).clips(
-            started_at="2024-01-01T00:00:00Z", ended_at="2026-12-01T00:00:00Z", limit=3
+            since="2024-01-01T00:00:00Z", until="2026-12-01T00:00:00Z", limit=3
         )
     )
     assert 0 < len(clips) <= 3
@@ -186,7 +190,7 @@ def test_generic_calls(twitch, fetch, collect):
 
 
 def test_resume_part_way_through(twitch):
-    query = twitch.user(id=TWITCHDEV).videos(type="upload", limit=4, first=2)
+    query = twitch.user(id=TWITCHDEV).videos(type="upload", limit=4, params={"first": 2})
     everything = [video["id"] for video in query]
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(3)]
@@ -257,6 +261,35 @@ def test_credentials_are_required():
         Twitch("id", "secret").game("a", id="1")
 
 
+def test_clips_before_a_time_need_a_time_to_start_from():
+    client, transport = offline(TOKEN, json_response({"data": []}), json_response({"data": []}))
+    with pytest.raises(ConfigurationError, match="until needs since"):
+        client.user(id="1").clips(until="2026-01-01")
+    with pytest.raises(ConfigurationError, match="until needs since"):
+        client.game(id="1").clips(until="2026-01-01")
+    assert transport.requests == []
+    client.user(id="1").clips(since="2025-12-01")
+    client.game(id="1").clips(since="2025-12-01", until="2026-01-01").collect()
+    params = transport.requests[-1].params
+    assert (params["started_at"], params["ended_at"]) == (
+        "2025-12-01T00:00:00Z",
+        "2026-01-01T00:00:00Z",
+    )
+
+    # The same goes for the API's own names, which may be mixed with the arguments.
+    with pytest.raises(ConfigurationError, match="until needs since"):
+        client.user(id="1").clips(params={"ended_at": "2026-01-01T00:00:00Z"})
+    client.user(id="1").clips(
+        until="2026-01-01", params={"started_at": "2025-12-01T00:00:00Z"}
+    ).collect()
+    assert transport.requests[-1].params == {
+        "broadcaster_id": "1",
+        "started_at": "2025-12-01T00:00:00Z",
+        "ended_at": "2026-01-01T00:00:00Z",
+        "first": "100",
+    }
+
+
 def test_a_rejected_token_is_replaced_once():
     unauthorized = json_response(
         {"error": "Unauthorized", "status": 401, "message": "Invalid OAuth token"}, 401
@@ -306,7 +339,7 @@ def test_a_bad_parameter():
     }
     client, _ = offline(TOKEN, json_response(body, 400))
     with pytest.raises(BadRequestError, match="malformed") as caught:
-        client.streams(first=101).collect()
+        client.streams(params={"first": 101}).collect()
     assert caught.value.status == 400
 
 
@@ -325,6 +358,30 @@ def test_throttling_waits_until_the_bucket_refills():
     transport._queue.extend([throttled, json_response({"data": [{"id": "1"}]})])
     assert client.top_games().collect() == [{"id": "1"}]
     assert client._sleep.__self__.sleeps == [12.0]
+
+
+@pytest.mark.parametrize(
+    ("remaining", "reset", "sleeps"),
+    [
+        # Throttled for another reason, with points left.
+        ("790", 3, [5.0, 10.0]),
+        (None, None, [5.0, 10.0]),
+        # A reset that the local clock puts in the past.
+        ("0", -30, [1.0, 10.0]),
+    ],
+)
+def test_throttling_without_a_wait_to_go_by_backs_off(remaining, reset, sleeps):
+    client, transport = offline(TOKEN)
+    headers = {}
+    if remaining is not None:
+        headers["Ratelimit-Remaining"] = remaining
+    if reset is not None:
+        headers["Ratelimit-Reset"] = str(client._clock() + reset)
+    body = {"error": "Too Many Requests", "status": 429, "message": ""}
+    throttled = json_response(body, 429, headers)
+    transport._queue.extend([throttled, throttled, json_response({"data": [{"id": "1"}]})])
+    assert client.top_games().collect() == [{"id": "1"}]
+    assert client._sleep.__self__.sleeps == sleeps
 
 
 def test_an_empty_bucket_delays_the_next_request():
@@ -363,9 +420,9 @@ def test_the_page_size_follows_the_client():
 
 def test_a_page_size_given_as_first_wins_everywhere():
     client, transport = offline(TOKEN, *[json_response({"data": []}) for _ in range(3)])
-    client.streams(first=50).collect()
-    client.user(id="1").videos(first=5).collect()
-    client.user(id="1").schedule(first=10, limit=3).collect()
+    client.streams(params={"first": 50}).collect()
+    client.user(id="1").videos(params={"first": 5}).collect()
+    client.user(id="1").schedule(limit=3, params={"first": 10}).collect()
     sizes = [request.params["first"] for request in transport.requests[1:]]
     assert sizes == ["50", "5", "10"]
     assert transport.requests[3].params == {"broadcaster_id": "1", "first": "10"}
@@ -400,18 +457,91 @@ def test_edges_use_the_right_ids():
     assert len(transport.requests) == 2
 
 
-@pytest.mark.parametrize("edge", ["streams", "channels", "teams", "emotes"])
-def test_limit_on_an_edge_without_one_is_sent_to_the_api(edge):
-    client, transport = offline(TOKEN, json_response({"data": []}))
-    with pytest.warns(UserWarning, match="limit=5 is sent to the API"):
-        query = getattr(client.user(id="1"), edge)(limit=5)
-    assert query.collect() == []
-    assert transport.requests[1].params["limit"] == "5"
+def helix(request: Request) -> Response:
+    """Two games with a video each, and the users who own the videos."""
+    if request.url.endswith("/token"):
+        return TOKEN
+    path = request.url.removeprefix("https://api.twitch.tv/helix/")
+    params = request.params
+    if path == "games":
+        games = {"7": "Chess", "8": "Go"}
+        asked = [*listify(params.get("id")), *listify(params.get("name"))]
+        return json_response(
+            {"data": [{"id": id, "name": n} for id, n in games.items() if {id, n} & {*asked}]}
+        )
+    if path == "videos":
+        game = {"v7": "7", "v8": "8"}
+        wanted = [
+            v for v, g in game.items() if v in params.get("id", "") or g == params.get("game_id")
+        ]
+        return json_response({"data": [{"id": v, "user_id": f"u{v[1:]}"} for v in wanted]})
+    return json_response({"data": [{"id": id, "login": f"{id}-login"} for id in params["id"]]})
+
+
+def test_the_only_user_takes_one_request(one):
+    # Helix sends a cursor with some answers that have nothing after them.
+    answer = json_response({"data": [{"id": "1", "login": "ada"}], "pagination": {"cursor": "x"}})
+    transport = MockTransport([answer])
+    twitch = Twitch(access_token="the-token", client_id="the-id", transport=transport)
+    assert one(twitch.user("ada"))["id"] == "1"
+    assert len(transport.requests) == 1
+
+
+def test_games_by_name_or_id_and_their_videos():
+    transport = MockTransport(helix)
+    client = Twitch("the-client-id", "the-client-secret", transport=transport)
+    instant(client)
+    games = client.games(["Chess", "Nothing"], ids=[8])
+    assert [game["id"] for game in games] == ["7", "8"]
+    names, ids = transport.requests[1:]
+    assert (names.params, ids.params) == ({"name": ["Chess", "Nothing"]}, {"id": ["8"]})
+
+    videos = client.game("Chess").videos(limit=5, type="highlight", sort="views", period="week")
+    assert isinstance(videos, Videos)
+    assert [video["id"] for video in videos] == ["v7"]
+    assert transport.requests[-1].params == {
+        "game_id": "7",
+        "type": "highlight",
+        "sort": "views",
+        "period": "week",
+        "first": "5",
+    }
+
+
+def test_a_video_and_the_user_who_owns_it():
+    transport = MockTransport(helix)
+    client = Twitch("the-client-id", "the-client-secret", transport=transport)
+    instant(client)
+    assert client.video("v7").collect() == [{"id": "v7", "user_id": "u7"}]
+    assert client.video("v7").users().collect() == [{"id": "u7", "login": "u7-login"}]
+    assert transport.requests[-1].params == {"id": ["u7"]}
+    with pytest.raises(NotFoundError, match="no such video"):
+        client.video("v9").collect()
+
+
+def test_the_users_who_are_streaming():
+    client, transport = offline(
+        TOKEN,
+        json_response({"data": [{"id": "s1", "user_id": "u1"}, {"id": "s2", "user_id": "u2"}]}),
+        json_response({"data": [{"id": "u1", "login": "one"}, {"id": "u2", "login": "two"}]}),
+    )
+    users = client.streams(limit=2).users()
+    assert [user["login"] for user in users] == ["one", "two"]
+    assert transport.requests[2].url == "https://api.twitch.tv/helix/users"
+    assert transport.requests[2].params == {"id": ["u1", "u2"]}
+
+
+def test_a_search_for_categories():
+    game = {"id": "7", "name": "Made-up Chess"}
+    client, transport = offline(TOKEN, json_response({"data": [game]}))
+    assert client.search_categories("chess", limit=5).collect() == [game]
+    assert transport.requests[1].url == "https://api.twitch.tv/helix/search/categories"
+    assert transport.requests[1].params == {"query": "chess", "first": "5"}
 
 
 def test_parameters_named_like_the_edges_own_are_sent_as_given():
     client, transport = offline(TOKEN, json_response({"data": []}))
-    client.user(id="1").teams(paged=True).collect()
+    client.user(id="1").teams(params={"paged": True}).collect()
     assert transport.requests[1].params == {"broadcaster_id": "1", "paged": "true"}
 
 

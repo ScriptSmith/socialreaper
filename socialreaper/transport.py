@@ -5,8 +5,10 @@ A transport turns a :class:`~socialreaper.http.Request` into a
 protocols use different method names (``send`` and ``asend``) so that one
 object can implement both, as the test transports do.
 
-This is the only module that imports the HTTP library. A platform that
-sends requests some other way, such as with another HTTP library, overrides
+Clients reach the HTTP library only through this module.
+:func:`~socialreaper.tools.download`, which uses no client, calls it
+directly. A platform that sends requests some other way, such as with
+another HTTP library, overrides
 :meth:`Client._new_transport <socialreaper.Client._new_transport>` and
 :meth:`Client._new_async_transport <socialreaper.Client._new_async_transport>`.
 Whatever it uses, a transport:
@@ -33,7 +35,6 @@ transport sends a request.
 from __future__ import annotations
 
 import logging
-import re
 import ssl
 from collections.abc import Mapping
 from http.cookiejar import CookieJar, DefaultCookiePolicy
@@ -41,7 +42,8 @@ from typing import Any, Protocol, runtime_checkable
 
 import httpx
 
-from .http import CREDENTIAL_PARAMS, Headers, Request, Response
+from .http import Headers, Request, Response
+from .redact import active
 
 __all__ = [
     "AsyncHttpxTransport",
@@ -53,13 +55,8 @@ __all__ = [
 ]
 
 
-_URL_CREDENTIAL = re.compile(
-    rf"(?i)\b({'|'.join(map(re.escape, sorted(CREDENTIAL_PARAMS)))})=([^&\s\"']+)"
-)
-
-
 class _HideCredentials(logging.Filter):
-    """Hides credentials in the URLs that httpx logs.
+    """Hides the credentials of the client that sends a request in what httpx logs.
 
     Some APIs take their key as a query parameter, and httpx logs every
     request's full URL at INFO, so ``logging.basicConfig(level=logging.INFO)``
@@ -68,7 +65,7 @@ class _HideCredentials(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        hidden = _URL_CREDENTIAL.sub(r"\1=REDACTED", message)
+        hidden = active().text(message)
         if hidden != message:
             record.msg, record.args = hidden, ()
         return True
@@ -161,7 +158,7 @@ def tls_context(*, session_tickets: bool = True) -> ssl.SSLContext:
     connections from OpenSSL 3.0, which many Python builds still bundle, when
     it offers them; Tumblr's API is one.
     """
-    context = ssl.create_default_context()
+    context = httpx.create_ssl_context()
     if not session_tickets:
         context.options |= ssl.OP_NO_TICKET
     return context

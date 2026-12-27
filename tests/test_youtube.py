@@ -13,6 +13,8 @@ from the real API.
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from socialreaper import (
@@ -36,13 +38,14 @@ from socialreaper.platforms.youtube import (
     YouTube,
     _Replies,
 )
+from socialreaper.query import Limited
 from socialreaper.testing import (
-    Anonymiser,
     MockTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 BBC_NEWS = "UC16niRr50-MSBwiO3YDb3RA"
 VIDEO = "9im1sjtgKQg"  # "How pregnancy reshapes your brain | BBC News"
@@ -146,7 +149,7 @@ def test_missing_channel(youtube, first):
 
 
 def test_channel_uploads_follow_pages(youtube, collect):
-    items = collect(youtube.channel(BBC_NEWS).uploads(limit=5, maxResults=3))
+    items = collect(youtube.channel(BBC_NEWS).uploads(limit=5, params={"maxResults": 3}))
     assert len(items) == 5
     assert all(item["snippet"]["channelId"] == BBC_NEWS for item in items)
     assert len({item["contentDetails"]["videoId"] for item in items}) == 5
@@ -187,7 +190,7 @@ def test_missing_video(youtube, first):
 
 
 def test_video_comments_follow_pages(youtube, collect):
-    threads = collect(youtube.video(BUSY_VIDEO).comments(limit=5, maxResults=3))
+    threads = collect(youtube.video(BUSY_VIDEO).comments(limit=5, params={"maxResults": 3}))
     assert len(threads) == 5
     assert len({thread["id"] for thread in threads}) == 5
     assert all(thread["snippet"]["videoId"] == BUSY_VIDEO for thread in threads)
@@ -197,7 +200,7 @@ def test_video_comments_follow_pages(youtube, collect):
 
 
 def test_comment_replies(youtube, collect):
-    threads = youtube.video(BUSY_VIDEO).comments(order="relevance", limit=3)
+    threads = youtube.video(BUSY_VIDEO).comments(sort="relevance", limit=3)
     replies = collect(threads.replies(limit=6).with_parent("thread_id"))
     assert replies
     assert all(reply["snippet"]["parentId"] == reply["thread_id"] for reply in replies)
@@ -209,7 +212,7 @@ def test_comment_replies(youtube, collect):
 
 
 def test_comment_thread(youtube, first, collect):
-    thread = first(youtube.video(BUSY_VIDEO).comments(order="relevance", limit=1))
+    thread = first(youtube.video(BUSY_VIDEO).comments(sort="relevance", limit=1))
     assert thread["snippet"]["totalReplyCount"] > 2
     again = first(youtube.comment_thread(thread["id"]))
     assert again["id"] == thread["id"]
@@ -226,7 +229,7 @@ def test_comments_turned_off_and_missing_videos_are_skipped(youtube, collect):
 
 
 def test_channel_comments(youtube, collect):
-    threads = collect(youtube.channel(BBC_NEWS).comments(limit=4, maxResults=2))
+    threads = collect(youtube.channel(BBC_NEWS).comments(limit=4, params={"maxResults": 2}))
     assert len(threads) == 4
     assert all(thread["snippet"]["channelId"] == BBC_NEWS for thread in threads)
     assert all("videoId" in thread["snippet"] for thread in threads)
@@ -254,7 +257,9 @@ def test_popular(youtube, collect):
 
 
 def test_search_follows_pages(youtube, collect):
-    results = collect(youtube.search("google io keynote", limit=5, region_code="US", maxResults=3))
+    results = collect(
+        youtube.search("google io keynote", limit=5, region_code="US", params={"maxResults": 3})
+    )
     assert len(results) == 5
     assert all(result["id"]["kind"] == "youtube#video" for result in results)
     assert len({result["id"]["videoId"] for result in results}) == 5
@@ -262,7 +267,7 @@ def test_search_follows_pages(youtube, collect):
 
 
 def test_channel_search(youtube, collect):
-    results = collect(youtube.channel(BBC_NEWS).search(limit=3, regionCode="US"))
+    results = collect(youtube.channel(BBC_NEWS).search(limit=3, params={"regionCode": "US"}))
     assert len(results) == 3
     assert all(result["snippet"]["channelId"] == BBC_NEWS for result in results)
     published = [result["snippet"]["publishedAt"] for result in results]
@@ -291,7 +296,7 @@ def test_paginate_any_list_endpoint(youtube, collect):
 
 
 def test_resume_part_way_through(youtube):
-    query = youtube.channel(BBC_NEWS).uploads(limit=4, maxResults=2)
+    query = youtube.channel(BBC_NEWS).uploads(limit=4, params={"maxResults": 2})
     everything = [item["id"] for item in query]
     assert len(everything) == 4
     iterator = iter(query)
@@ -486,12 +491,14 @@ def test_arguments_are_checked_before_any_request():
         client.channel()
     with pytest.raises(ConfigurationError):
         client.channel("@a", username="b")
-    with pytest.raises(ConfigurationError, match="cannot tell which channel"):
+    with pytest.raises(ConfigurationError, match="does not name one channel"):
         client.channel("https://www.youtube.com/c/SomeName")
-    with pytest.raises(ConfigurationError, match="video id"):
+    with pytest.raises(ConfigurationError, match="does not name one video"):
         client.video("https://www.youtube.com/feed/trending")
     with pytest.raises(ConfigurationError, match="relevance"):
-        client.video("v1").comments(order="relevance", search_terms="x")
+        client.video("v1").comments(sort="relevance", search_terms="x")
+    with pytest.raises(ConfigurationError, match="relevance"):
+        client.video("v1").comments(params={"order": "relevance", "searchTerms": "x"})
     assert transport.requests == []
 
 
@@ -689,6 +696,35 @@ def test_a_list_without_items_is_empty():
         client.channel("@x").collect()
 
 
+def test_several_channels_are_asked_for_by_id_in_one_request_and_by_name_in_one_each():
+    ids = [f"UC{number:022}" for number in range(60)]
+    client, transport = offline(
+        json_response(listing(*reversed(ids[:50]))),
+        json_response(listing(*ids[51:])),
+        json_response(listing("UCb")),
+        json_response(listing()),
+        json_response(listing("UCc")),
+        json_response(listing("UCd")),
+    )
+    query = client.channels(
+        ["@b", *ids, "youtube.com/@Gone", f"https://www.youtube.com/channel/{ids[0]}"],
+        usernames="c, d,C",
+        parts="id",
+    )
+    assert [channel["id"] for channel in query] == [*ids[:50], *ids[51:], "UCb", "UCc", "UCd"]
+    selectors = [dict(request.params) for request in transport.requests]
+    assert {params.pop("part") for params in selectors} == {"id"}
+    # Without maxResults, five results a page is what the API documents.
+    assert selectors == [
+        {"id": ",".join(ids[:50]), "maxResults": "50"},
+        {"id": ",".join(ids[50:]), "maxResults": "50"},
+        {"forHandle": "@b"},
+        {"forHandle": "@Gone"},
+        {"forUsername": "c"},
+        {"forUsername": "d"},
+    ]
+
+
 def test_lookups_are_split_into_requests_of_50_and_keep_their_order():
     ids = [f"v{number}" for number in range(120)]
 
@@ -750,6 +786,53 @@ def test_a_channel_without_uploads_has_no_videos():
         client.channel(BBC_NEWS).videos().collect()
 
 
+def uploads(videos: list[str]):
+    """Answers for a channel whose uploads playlist holds ``videos``, and for their lookups."""
+    channel = {"id": "UCx", "contentDetails": {"relatedPlaylists": {"uploads": "UUx"}}}
+
+    def answer(request: Request):
+        if request.url.endswith("/channels"):
+            return json_response({"items": [channel]})
+        if request.url.endswith("/playlistItems"):
+            start = int(request.params.get("pageToken") or 0)
+            end = start + int(request.params["maxResults"])
+            items = [
+                {"id": f"item-{video}", "contentDetails": {"videoId": video}}
+                for video in videos[start:end]
+            ]
+            more = {"nextPageToken": str(end)} if end < len(videos) else {}
+            return json_response({"items": items, **more})
+        return json_response(listing(*request.params["id"].split(",")))
+
+    return answer
+
+
+@pytest.mark.parametrize("source", ["channel", "playlist"])
+def test_videos_resume_when_their_playlist_has_changed(tmp_path, source):
+    videos = ["a", "b", "c", "d"]
+    client = YouTube("the-api-key", transport=MockTransport(uploads(videos)))
+    progress = tmp_path / "progress.json"
+
+    def run(limit: int, take: int | None = None) -> list[str]:
+        start = client.channel("@x") if source == "channel" else client.playlist("UUx")
+        iterator = iter(start.videos(limit=limit).resumable(progress))
+        taken = [video["id"] for video in itertools.islice(iterator, take)]
+        iterator.save_checkpoint()
+        return taken
+
+    # A higher limit adds videos to the request the first run stopped in.
+    assert run(2, take=1) == ["a"]
+    assert run(4) == ["b", "c", "d"]
+
+    # A new upload moves every video along the playlist, and a deleted one moves
+    # those after it back.
+    progress.unlink()
+    assert run(4, take=1) == ["a"]
+    videos.insert(0, "new")
+    videos.remove("a")
+    assert run(4) == ["b", "c", "d"]
+
+
 def thread(found: str, total: int, inside: int) -> dict:
     replies = [{"id": f"{found}.r{n}", "snippet": {"parentId": found}} for n in range(inside)]
     body: dict = {"id": found, "snippet": {"totalReplyCount": total}}
@@ -808,28 +891,29 @@ def test_replies_resume_when_a_thread_gains_or_loses_replies():
     # Held replies, then held again: the rest of them, without a request for replies.
     assert stop_after(2) == (
         ["t1.r0", "t1.r1"],
-        {"parent": None, "child": {"index": 2}, "key": "t1"},
+        {
+            "parent": None,
+            "child": {"inner": {"given": ["t1.r0", "t1.r1"]}, "count": 2},
+            "key": "t1",
+        },
     )
     transport.requests.clear()
-    assert [reply["id"] for reply in query.resume({"parent": None, "child": {"index": 2}})] == [
-        "t1.r2",
-        "t1.r3",
-        "t1.r4",
-    ]
+    _, checkpoint = stop_after(2)
+    transport.requests.clear()
+    assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r2", "t1.r3", "t1.r4"]
     assert paths() == ["commentThreads"]
 
-    # Held replies, then a sixth reply: the API's pages, from their start, since
-    # the API does not say that they come in the order the thread holds them.
+    # Held replies, then a sixth reply: the API's pages, without those given.
     _, checkpoint = stop_after(3)
     total["replies"] = 6
     transport.requests.clear()
-    assert [reply["id"] for reply in query.resume(checkpoint)] == [f"t1.r{n}" for n in range(6)]
+    assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r3", "t1.r4", "t1.r5"]
     assert paths() == ["commentThreads", "comments", "comments"]
 
     # The API's pages, then one reply deleted: the page the checkpoint names.
     taken, checkpoint = stop_after(4)
     assert taken == ["t1.r0", "t1.r1", "t1.r2", "t1.r3"]
-    assert checkpoint["child"]["request"]["params"]["pageToken"] == "PAGE2"
+    assert checkpoint["child"]["inner"]["request"]["params"]["pageToken"] == "PAGE2"
     total["replies"] = 5
     transport.requests.clear()
     assert [reply["id"] for reply in query.resume(checkpoint)] == ["t1.r4"]
@@ -859,7 +943,7 @@ def test_replies_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_pa
     request = Request("GET", "comments", {"part": "id,snippet", "parentId": "t1", "maxResults": 2})
 
     def run(held: tuple[dict, ...] | None, limit: int) -> list[str]:
-        node = _Replies(request, client._page, limit, held)
+        node = Limited(_Replies(request, client._page, held=held), limit)
         progress = tmp_path / ("fetched.json" if held is None else "held.json")
         return [reply["id"] for reply in Query(client, node).resumable(progress)]
 
@@ -888,6 +972,14 @@ def test_replies_in_another_format_are_fetched():
     client.video("v1").comments(text_format="plainText").replies(text_format="plainText").collect()
     assert len(transport.requests) == 1
     assert transport.requests[0].params["textFormat"] == "plainText"
+    # So will the API's default, html, whether it is named or not.
+    for query in (
+        lambda video: video.comments().replies(text_format="html"),
+        lambda video: video.comments(text_format="html").replies(),
+    ):
+        client, transport = offline(json_response(threads))
+        assert len(query(client.video("v1")).collect()) == 2
+        assert len(transport.requests) == 1
 
     # A thread named by id is asked for its replies directly.
     client, transport = offline(json_response(listing("t9.r0")))
@@ -925,11 +1017,12 @@ def test_search_parameters_get_their_api_names():
     client.search(
         "cats",
         limit=5,
-        order="date",
-        published_after="2026-01-01",
+        sort="date",
+        since="2026-01-01",
+        until="2026-06-01T12:00:00Z",
         region_code="US",
         video_duration="short",
-        safeSearch="none",
+        params={"safeSearch": "none"},
     ).collect()
     assert transport.requests[0].params == {
         "part": "snippet",
@@ -937,6 +1030,7 @@ def test_search_parameters_get_their_api_names():
         "type": "video",
         "order": "date",
         "publishedAfter": "2026-01-01T00:00:00Z",
+        "publishedBefore": "2026-06-01T12:00:00Z",
         "regionCode": "US",
         "videoDuration": "short",
         "safeSearch": "none",
@@ -944,15 +1038,28 @@ def test_search_parameters_get_their_api_names():
     }
 
     client, transport = offline(json_response(listing()))
-    client.channel(BBC_NEWS).search(published_before="2026-06-01").collect()
+    client.channel(BBC_NEWS).search(since="2026-01-01", until="2026-06-01").collect()
     assert transport.requests[0].params == {
         "part": "snippet",
         "type": "video",
         "order": "date",
+        "publishedAfter": "2026-01-01T00:00:00Z",
         "publishedBefore": "2026-06-01T00:00:00Z",
         "channelId": BBC_NEWS,
         "maxResults": "50",
     }
+
+
+def test_what_to_sort_by_is_called_order_by_the_api():
+    client, transport = offline(*[json_response(listing()) for _ in range(6)])
+    for step in (client.search, client.channel(BBC_NEWS).search, client.video("v1").comments):
+        step(sort="relevance").collect()
+        step(params={"order": "rating"}).collect()
+    assert [request.params["order"] for request in transport.requests] == [
+        "relevance",
+        "rating",
+    ] * 3
+    assert all("sort" not in request.params for request in transport.requests)
 
 
 def test_channel_comments_and_the_popular_chart():

@@ -34,7 +34,9 @@ from socialreaper.platforms.x import (
     Users,
     X,
 )
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 XDEVELOPERS = "2244994945"
 #: The post pinned to @XDevelopers' profile in December 2026.
@@ -163,7 +165,7 @@ def test_missing_user(x, first):
 
 
 def test_user_posts_follow_pages(x, collect):
-    posts = collect(x.user(id=XDEVELOPERS).posts(limit=8, max_results=5))
+    posts = collect(x.user(id=XDEVELOPERS).posts(limit=8, params={"max_results": 5}))
     assert len(posts) == 8
     assert len({post["id"] for post in posts}) == 8
     assert all(post["author_id"] == XDEVELOPERS for post in posts)
@@ -215,8 +217,8 @@ def test_search_archive(x, collect):
             "from:XDevelopers -is:retweet -is:reply",
             archive=True,
             limit=10,
-            start_time="2026-02-06",
-            end_time=date(2026, 2, 7),
+            since="2026-02-06",
+            until=date(2026, 2, 7),
         )
     )
     assert [post["id"] for post in posts] == [PINNED]
@@ -259,7 +261,7 @@ def test_generic_calls(x, fetch, collect):
 
 
 def test_resume_part_way_through(x):
-    query = x.user(id=XDEVELOPERS).posts(limit=8, max_results=5)
+    query = x.user(id=XDEVELOPERS).posts(limit=8, params={"max_results": 5})
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(6)]
     rest = [post["id"] for post in query.resume(iterator.checkpoint)]
@@ -388,7 +390,7 @@ def test_limit_has_no_default_where_every_item_is_billed():
         client.search("python")
     with pytest.raises(TypeError, match="limit"):
         client.user(id=1).posts()
-    with pytest.raises(ConfigurationError, match="limit must be a number"):
+    with pytest.raises(ConfigurationError, match="limit must be a whole number"):
         client.search("python", limit="all")
 
 
@@ -435,7 +437,7 @@ def test_a_batch_lookup_keeps_what_it_found():
 def test_a_bad_parameter():
     client, _ = offline(json_response(BAD_PARAMETER, 400))
     with pytest.raises(BadRequestError, match="not between 10 and 100") as caught:
-        client.search("from:XDevelopers", limit=1, max_results=1, bogus=1).collect()
+        client.search("from:XDevelopers", limit=1, params={"max_results": 1, "bogus": 1}).collect()
     assert caught.value.code == "invalid-request"
     assert "[bogus] is not one of" in caught.value.message
 
@@ -465,6 +467,17 @@ def test_throttling_without_retry_after_waits_for_the_window():
     )
     assert client.search("python", limit=10).collect() == [{"id": "1"}]
     assert client._sleep.__self__.sleeps == [30.0]
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"retry-after": "0"}, {"x-rate-limit-remaining": "0", "x-rate-limit-reset": "900000"}],
+)
+def test_throttling_that_says_to_go_on_at_once_backs_off(headers):
+    throttled = json_response(THROTTLED_OLD_STYLE, 429, headers)
+    client, _ = offline(throttled, throttled, json_response(page("1")))
+    assert client.search("python", limit=10).collect() == [{"id": "1"}]
+    assert client._sleep.__self__.sleeps == [1.0, 10.0]
 
 
 def test_a_daily_limit_is_waited_for_until_it_resets():
@@ -522,6 +535,32 @@ def test_rate_limits_are_kept_per_endpoint():
     assert client._bucket(Request.get("https://api.x.com/2/tweets/search/all")) == (
         "tweets/search/all"
     )
+    # A gateway can put its own path before the version, or leave the version to the request.
+    for base, version in (
+        ("https://gateway.example/x/2", ""),
+        ("https://gateway.example/2", ""),
+        ("https://gateway.example", "/2"),
+        ("https://api.x.com", "/2"),
+    ):
+        client = X("token", base_url=base)
+        full = Request.get(f"{base}{version}/tweets/search/all")
+        assert client._bucket(full) == "tweets/search/all"
+        assert client._bucket(Request.get("users/5/tweets")) == "users/:id/tweets"
+
+
+@pytest.mark.parametrize(
+    ("base", "url"),
+    [
+        ("https://gateway.example/x/2", "https://gateway.example/x/2/tweets/search/all"),
+        ("https://gateway.example", "https://gateway.example/2/tweets/search/all"),
+    ],
+)
+def test_archive_search_by_full_url_is_spaced_under_another_base(base, url):
+    client, transport = offline(*[json_response(page(str(n))) for n in range(3)], base_url=base)
+    for _ in range(3):
+        client.paginate(url, params={"query": "python"}).collect()
+    assert [r.url for r in transport.requests] == [url] * 3
+    assert client._sleep.__self__.sleeps == [1.0, 1.0]
 
 
 @pytest.mark.parametrize("body", [CREDITS_DEPLETED, USAGE_CAPPED])
@@ -596,7 +635,7 @@ def test_the_page_size_follows_the_limit():
     )
     client.search("python", limit=250).collect()
     client.user(id=5).posts(limit=3).collect()
-    client.search("python", limit=250, max_results=20).collect()
+    client.search("python", limit=250, params={"max_results": 20}).collect()
     assert [r.params["max_results"] for r in transport.requests] == ["84", "5", "20"]
 
 
@@ -615,7 +654,8 @@ def serve_short_pages(short_by: int, pages: int = 10) -> tuple[X, MockTransport,
     def handle(request):
         asked = int(request.params["max_results"])
         sizes.append(asked)
-        ids = [f"{len(sizes)}-{n}" for n in range(max(0, asked - short_by))]
+        start = request.params.get("pagination_token", "t0")
+        ids = [f"{start}-{n}" for n in range(max(0, asked - short_by))]
         return json_response(
             page(*ids, next_token=f"t{len(sizes)}" if len(sizes) < pages else None)
         )
@@ -661,7 +701,7 @@ def test_pages_after_the_first_keep_to_the_client_page_size():
 def test_a_max_results_given_by_the_caller_is_kept_on_every_page():
     # As the docstring of posts() advises when exclude makes pages short.
     client, _, sizes = serve_short_pages(80)
-    assert len(client.user(id=5).posts(limit=30, max_results=100).collect()) == 30
+    assert len(client.user(id=5).posts(limit=30, params={"max_results": 100}).collect()) == 30
     assert sizes == [100, 100]
 
 
@@ -730,19 +770,39 @@ def test_posts_are_asked_for_in_the_tweet_vocabulary_without_expansions():
     }
 
 
+def test_the_time_range_of_a_search_is_sent_under_the_apis_names():
+    client, transport = offline(json_response(page("1")))
+    client.search("python", limit=10, since="2026-12-01", until=date(2026, 12, 8)).collect()
+    params = transport.requests[0].params
+    assert (params["start_time"], params["end_time"]) == (
+        "2026-12-01T00:00:00Z",
+        "2026-12-08T00:00:00Z",
+    )
+
+
+def test_what_to_sort_by_is_called_sort_order_by_the_api():
+    client, transport = offline(*[json_response(page()) for _ in range(3)])
+    client.search("python", limit=10).collect()
+    client.search("python", limit=10, sort="relevancy").collect()
+    client.search("python", limit=10, params={"sort_order": "relevancy"}).collect()
+    orders = [request.params.get("sort_order") for request in transport.requests]
+    assert orders == [None, "relevancy", "relevancy"]
+    assert all("sort" not in request.params for request in transport.requests)
+
+
 def test_friendly_keywords_become_api_parameters():
     client, transport = offline(json_response(page("1")), json_response(page("2")))
     client.user(id=5).posts(
         limit=5,
         exclude=["reposts", "replies"],
-        start_time=date(2026, 12, 1),
-        end_time="2026-12-08T12:00:00Z",
+        since=date(2026, 12, 1),
+        until="2026-12-08T12:00:00Z",
         since_id=100,
         fields=["created_at", "lang"],
         expansions=["author_id", "attachments.media_keys"],
         user_fields="username,verified",
         media_fields=["url"],
-        poll_fields=["options"],
+        params={"poll.fields": ["options"]},
     ).collect()
     assert transport.requests[0].params == {
         "max_results": "5",
@@ -761,9 +821,18 @@ def test_friendly_keywords_become_api_parameters():
     assert transport.requests[1].params == {"query": "python", "max_results": "10"}
 
 
+@pytest.mark.parametrize(
+    "exclude", ["reposts,replies", "reposts, replies", ["reposts", "replies"], ["reposts,replies"]]
+)
+def test_reposts_are_excluded_as_retweets_however_the_list_is_written(exclude):
+    client, transport = offline(json_response(page("1")))
+    client.user(id=5).posts(limit=5, exclude=exclude).collect()
+    assert transport.requests[0].params["exclude"] == "retweets,replies"
+
+
 def test_asking_in_the_post_vocabulary_drops_the_default_fields():
     client, transport = offline(json_response(page("1")))
-    client.search("python", limit=10, post_fields=["created_at"]).collect()
+    client.search("python", limit=10, params={"post.fields": ["created_at"]}).collect()
     params = transport.requests[0].params
     assert params["post.fields"] == "created_at"
     assert "tweet.fields" not in params
@@ -852,7 +921,7 @@ def test_a_referenced_posts_author_and_media_come_along_with_it():
     renamed = {**body, "includes": {**body["includes"], "posts": body["includes"]["tweets"]}}
     del renamed["includes"]["tweets"]
     client, _ = offline(json_response(renamed))
-    quoting = client.search("python", limit=10, post_fields="author_id").first()
+    quoting = client.search("python", limit=10, params={"post.fields": "author_id"}).first()
     assert [user["id"] for user in quoting["includes"]["users"]] == ["10", "12", "13"]
     assert quoting["includes"]["media"] == [{"media_key": "3_1", "type": "photo"}]
 
@@ -874,7 +943,9 @@ def test_archive_search_is_spaced_a_second_apart():
 
 def test_the_cap_for_context_annotations_holds_in_the_post_vocabulary():
     client, transport = offline(json_response(page("1")))
-    client.search("python", archive=True, limit=None, post_fields="context_annotations").collect()
+    client.search(
+        "python", archive=True, limit=None, params={"post.fields": "context_annotations"}
+    ).collect()
     assert transport.requests[0].params["max_results"] == "100"
 
 
@@ -917,6 +988,16 @@ def test_a_user_given_by_id_is_not_looked_up():
     client, transport = offline(json_response(page("1")))
     assert client.user(id=5).posts(limit=5).collect() == [{"id": "1"}]
     assert [r.url for r in transport.requests] == ["https://api.x.com/2/users/5/tweets"]
+
+
+def test_an_id_stays_one_segment_of_the_path_on_its_edges_too():
+    client, transport = offline(json_response({"data": {"id": "7"}}), json_response(page("1")))
+    client.user(id="5/../7").collect()
+    client.user(id="5/../7").posts(limit=5).collect()
+    assert [r.url for r in transport.requests] == [
+        "https://api.x.com/2/users/5%2F..%2F7",
+        "https://api.x.com/2/users/5%2F..%2F7/tweets",
+    ]
 
 
 def test_call_uses_the_names_in_the_openapi_description():

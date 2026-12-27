@@ -4,8 +4,7 @@
   responses.
 * :class:`Cassette` with :class:`RecordingTransport` and
   :class:`ReplayTransport` records real API exchanges to a JSON file, with
-  credentials scrubbed, and replays them offline. :class:`Anonymiser`
-  replaces the members of the public in a recording with stand-ins.
+  credentials scrubbed, and replays them offline.
 * :func:`instant` makes a client's waits return immediately.
 
 All transports here work for both synchronous and asynchronous use.
@@ -14,16 +13,17 @@ All transports here work for both synchronous and asynchronous use.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
-from .http import CREDENTIAL_PARAMS, Headers, Request, Response
+from .files import replacing
+from .http import Headers, Request, Response
+from .redact import REDACTED, without_secrets
 from .retry import Retry
 from .transport import AsyncTransport, Transport, TransportError
 
@@ -34,20 +34,16 @@ if TYPE_CHECKING:
 
 __all__ = [
     "REDACTED",
-    "Anonymiser",
     "Cassette",
     "CassetteMismatch",
     "FakeClock",
     "MockTransport",
     "RecordingTransport",
     "ReplayTransport",
-    "Rule",
     "Scrubber",
     "instant",
     "json_response",
 ]
-
-REDACTED = "REDACTED"
 
 Handler = Callable[[Request], "Response | TransportError"]
 
@@ -162,43 +158,93 @@ def instant(client: Client, start: float = 1_000_000.0) -> FakeClock:
 
 # -- recording and replaying ---------------------------------------------------
 
-_SENSITIVE_NAMES = frozenset(
-    {
-        "access_token",
-        "accessjwt",
-        "api_key",
-        "apikey",
-        "app_password",
-        "appsecret_proof",
-        "authorization",
-        "client_id",
-        "client-id",
-        "client_secret",
-        "cookie",
-        "id_token",
-        "input_token",
-        "key",
-        "password",
-        "proxy-authorization",
-        "refresh_token",
-        "refreshjwt",
-        "secret",
-        "set-cookie",
-        "sig",
-        "signature",
-        "token",
-        "x-api-key",
-    }
-)
-
 _KEPT_RESPONSE_HEADERS = re.compile(
     r"content-type|link|retry-after|deprecation|sunset|x-poll-interval"
     r"|.*rate-?limit.*|.*usage.*|.*quota.*|.*backoff.*|.*api-version.*"
 )
 
-_URL_SECRET = re.compile(
-    rf"(?i)\b({'|'.join(map(re.escape, sorted(CREDENTIAL_PARAMS)))})=([^&\"'\s\\]+)"
+
+# Endings of names whose values are credentials, such as ``X-Goog-Api-Key`` and
+# ``my_api_key``. A plain ``_token`` is not one of them, since ``page_token`` and
+# ``next_token`` say where a page is.
+_CREDENTIAL_ENDINGS = (
+    "_id_token",
+    "access_key",
+    "access_token",
+    "accesstoken",
+    "api_key",
+    "api_token",
+    "apikey",
+    "app_secret",
+    "auth_key",
+    "auth_token",
+    "authtoken",
+    "client_secret",
+    "consumer_secret",
+    "csrf_token",
+    "csrftoken",
+    "password",
+    "refresh_token",
+    "security_token",
+    "session_token",
+    "subscription_key",
+    "token_secret",
+    "xsrf_token",
 )
+
+# Names of parameters, headers and fields of a body whose values are credentials,
+# as _words() writes them.
+_CREDENTIAL_NAMES = frozenset(
+    {
+        *(ending.strip("_") for ending in _CREDENTIAL_ENDINGS),
+        "access_jwt",
+        "accessjwt",
+        "appsecret_proof",
+        "authorization",
+        "cookie",
+        "input_token",
+        "key",
+        "private_token",
+        "proxy_authorization",
+        "refresh_jwt",
+        "refreshjwt",
+        "secret",
+        "set_cookie",
+        "sig",
+        "signature",
+        "token",
+        "x_auth",
+        "x_token",
+    }
+)
+
+_BETWEEN_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[\W_]+")
+
+
+def _words(name: Any) -> str:
+    """``name`` in lower case with ``_`` between its words, which is how names are compared.
+
+    ``Api-Key``, ``apiKey`` and ``API_KEY`` are all ``api_key``.
+    """
+    name = str(name)
+    return _BETWEEN_WORDS.sub("_", name).strip("_").lower() or name.lower()
+
+
+def _is_credential(name: str) -> bool:
+    """Whether ``name`` is that of a credential, in any spelling."""
+    name = _words(name)
+    return (
+        name in _CREDENTIAL_NAMES
+        or name.endswith(_CREDENTIAL_ENDINGS)
+        # GitHub's hide_secret is an ordinary parameter.
+        or (name.startswith("x_") and name.endswith("_secret"))
+    )
+
+
+# Each starts at the first character of a name or a scheme only, so a long text takes no
+# longer than its length.
+_USERINFO = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z0-9+.-]+://)[^\s/?#\"']+@")
+_PAIR = re.compile(r"(?<![\w.%+$\[\]~-])([\w.%+$\[\]~-]+)=([^&?#\s\"'\\<>]+)")
 
 
 class Scrubber:
@@ -207,8 +253,11 @@ class Scrubber:
     Three rules apply, to both sides of an exchange: values of parameters,
     headers and JSON keys whose name is sensitive (``access_token``,
     ``Authorization``, ...) are replaced; so is every occurrence of each
-    string in ``secrets``; and so are ``access_token=...`` style pairs inside
-    any text, which is how "next page" URLs leak tokens.
+    string in ``secrets``, also as it looks in a URL; and so are
+    ``access_token=...`` style pairs and passwords in URLs inside any text,
+    which is how "next page" URLs leak tokens.
+
+    :param names: More names that are sensitive.
     """
 
     def __init__(
@@ -218,24 +267,26 @@ class Scrubber:
         more: Callable[[], Iterable[str]] | None = None,
     ) -> None:
         self.secrets = sorted({s for s in secrets if s and len(s) >= 4}, key=len, reverse=True)
-        self.names = _SENSITIVE_NAMES | {name.lower() for name in names}
+        # A client id is no secret, but it says whose app made the recording.
+        self._names = {_words(name) for name in ("client_id", *names)}
         #: Called each time for secrets that only exist once requests have
         #: run, such as a token a client fetched: pass ``client._auth.secrets``.
         self.more = more
 
-    def _all_secrets(self) -> list[str]:
-        if self.more is None:
-            return self.secrets
-        found = {s for s in self.more() if s and len(s) >= 4} | set(self.secrets)
-        return sorted(found, key=len, reverse=True)
+    def _hides(self, name: str) -> bool:
+        return _is_credential(name) or _words(name) in self._names
 
     def text(self, value: str) -> str:
-        for secret in self._all_secrets():
-            value = value.replace(secret, REDACTED)
-        return _URL_SECRET.sub(lambda match: f"{match.group(1)}={REDACTED}", value)
+        value = _USERINFO.sub(rf"\1{REDACTED}@", value)
+        value = _PAIR.sub(
+            lambda pair: f"{pair[1]}={REDACTED}" if self._hides(unquote_plus(pair[1])) else pair[0],
+            value,
+        )
+        return without_secrets(value, [*self.secrets, *(self.more() if self.more else ())])
 
     def value(self, value: Any, name: str | None = None) -> Any:
-        if name is not None and name.lower() in self.names and value not in (None, ""):
+        # A flag or an empty value is no credential, whatever its name.
+        if name is not None and value and value is not True and self._hides(name):
             return REDACTED
         if isinstance(value, str):
             return self.text(value)
@@ -285,431 +336,36 @@ class Cassette:
         path: str | os.PathLike[str],
         interactions: Sequence[dict[str, Any]] = (),
         note: str = "",
-        *,
-        anonymised: bool = False,
     ) -> None:
         self.path = Path(path)
         self.interactions: list[dict[str, Any]] = list(interactions)
         #: Free text kept in the file, such as why a cassette was written by
         #: hand instead of recorded. Recording again starts without it.
         self.note = note
-        #: Whether an :class:`Anonymiser` has been applied.
-        self.anonymised = anonymised
 
     @classmethod
     def load(cls, path: str | os.PathLike[str]) -> Cassette:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
-        return cls(
-            path,
-            data.get("interactions", []),
-            data.get("note", ""),
-            anonymised=bool(data.get("anonymised")),
-        )
+        return cls(path, data.get("interactions", []), data.get("note", ""))
 
-    def save(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    def _data(self) -> dict[str, Any]:
         data: dict[str, Any] = {"version": self.VERSION, "interactions": self.interactions}
         if self.note:
             data["note"] = self.note
-        if self.anonymised:
-            data["anonymised"] = True
-        text = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True)
-        self.path.write_text(text + "\n", encoding="utf-8")
-
-
-# -- anonymising ---------------------------------------------------------------
-
-_WORDS = ("lorem", "ipsum", "dolor", "sit", "amet", "elit", "sed", "do", "tempor", "magna")
-
-# Not git@host:owner/repo, which is an address of a repository.
-_EMBEDDED_EMAIL = re.compile(
-    r"[\w.%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-]|\.[A-Za-z0-9]|:)"
-)
-
-_TOKEN_SPLIT = re.compile(r"[/?&=,;:\s]+")
-
-
-@dataclass(frozen=True)
-class Rule:
-    """One kind of object, in recorded responses, that belongs to a person.
-
-    ``match`` picks the objects out: it is called with every JSON object in
-    every response. The other fields are dotted paths inside a matched object
-    (``"snippet.authorDisplayName"``); a path that crosses a list applies to
-    each element.
-
-    :ivar match: Whether an object is of this kind.
-    :ivar ids: Identifiers. Each is swapped for a stand-in of the same form
-        everywhere in the cassette, requests and headers included, so that
-        follow-up requests still match on replay. A lower-case copy of an id
-        is swapped too.
-    :ivar handles: Usernames and handles, replaced by ``user`` and a short
-        hash. A leading ``@`` and a server (``@host``, or the last two labels
-        of a domain handle such as ``.bsky.social``) are kept. Handles that
-        appear elsewhere, as in request paths, belong in ``ids`` as well.
-    :ivar names: Display names, replaced by ``Person`` and a short hash.
-    :ivar text: Free text written by the person, replaced by filler words.
-    :ivar urls: Links to the person or their content, and their images:
-        replaced by a link on example.com that keeps the file extension.
-    :ivar clear: Fields emptied whatever they hold.
-    :ivar owner: Path to the person who wrote this object, as an object or an
-        id. The object is kept unchanged when its owner is kept.
-    :ivar trim: Lists to cut down to the given length, kept or not, for
-        endpoints without a page size.
-    """
-
-    match: Callable[[Mapping[str, Any]], bool]
-    ids: Sequence[str] = ()
-    handles: Sequence[str] = ()
-    names: Sequence[str] = ()
-    text: Sequence[str] = ()
-    urls: Sequence[str] = ()
-    clear: Sequence[str] = ()
-    owner: str | None = None
-    trim: Mapping[str, int] = field(default_factory=dict)
-
-
-class Anonymiser:
-    """Replaces the members of the public in a cassette with stand-ins.
-
-    Recordings of comments, replies, followers and search results name people
-    who have nothing to do with the test. The :class:`Rule` objects say what
-    their accounts and posts look like; the anonymiser swaps their ids,
-    handles, names, text and links for stand-ins derived from a hash of the
-    real value, so recording again gives the same stand-ins for the same
-    people. Email addresses inside longer text are replaced too.
-
-    An object is kept as it is when the test asked for it: when one of its ids
-    or handles appears in a request before any response contained it, or is
-    in ``keep``. The owner of a kept object is kept too, so a test that starts
-    from an official account still sees that account's own posts.
-    """
-
-    def __init__(self, *rules: Rule, keep: Iterable[str] = ()) -> None:
-        self.rules = rules
-        self.keep = {_normal(value) for value in keep}
-
-    def cassette(self, cassette: Cassette) -> None:
-        """Anonymise a cassette in place and mark it as done."""
-        bodies = [
-            interaction["response"]["json"]
-            for interaction in cassette.interactions
-            if "json" in interaction["response"]
-        ]
-        keep = self.keep | _asked_for(cassette.interactions)
-        self._settle(bodies, keep)
-        swaps: dict[str, str] = {}
-        numbers: dict[int, int] = {}
-        for body in bodies:
-            self._walk(body, keep, swaps, numbers)
-        for interaction in cassette.interactions:
-            _swap_all(interaction, swaps, numbers)
-            response = interaction["response"]
-            if "json" in response:
-                response["json"] = _scrub_emails(response["json"])
-        cassette.anonymised = True
-
-    def _rule(self, item: Mapping[str, Any]) -> Rule | None:
-        for rule in self.rules:
-            if rule.match(item):
-                return rule
-        return None
-
-    def _identity(self, item: Mapping[str, Any], rule: Rule) -> set[str]:
-        values = {_normal(v) for path in (*rule.ids, *rule.handles) for v in _values(item, path)}
-        return {value for value in values if value}
-
-    def _owner(self, item: Mapping[str, Any], rule: Rule) -> set[str]:
-        if rule.owner is None:
-            return set()
-        found: set[str] = set()
-        for owner in _values(item, rule.owner):
-            if isinstance(owner, Mapping):
-                owner_rule = self._rule(owner)
-                if owner_rule is not None:
-                    found |= self._identity(owner, owner_rule)
-            elif owner is not None:
-                found.add(_normal(owner))
-        return found
-
-    def _kept(self, item: Mapping[str, Any], rule: Rule, keep: set[str]) -> bool:
-        return bool((self._identity(item, rule) | self._owner(item, rule)) & keep)
-
-    def _settle(self, bodies: list[Any], keep: set[str]) -> None:
-        """Grow ``keep`` with the owners of kept objects until nothing changes."""
-        while True:
-            before = len(keep)
-            for item in _objects(bodies):
-                rule = self._rule(item)
-                if rule is not None and self._kept(item, rule, keep):
-                    keep |= self._identity(item, rule) | self._owner(item, rule)
-            if len(keep) == before:
-                return
-
-    def _walk(
-        self, value: Any, keep: set[str], swaps: dict[str, str], numbers: dict[int, int]
-    ) -> None:
-        if isinstance(value, list):
-            for item in value:
-                self._walk(item, keep, swaps, numbers)
-            return
-        if not isinstance(value, dict):
-            return
-        rule = self._rule(value)
-        if rule is not None:
-            for path, size in rule.trim.items():
-                _replace(value, path, lambda v, size=size: v[:size] if isinstance(v, list) else v)
-            if not self._kept(value, rule, keep):
-                self._anonymise(value, rule, swaps, numbers)
-        for item in value.values():
-            self._walk(item, keep, swaps, numbers)
-
-    def _anonymise(
-        self, item: dict[str, Any], rule: Rule, swaps: dict[str, str], numbers: dict[int, int]
-    ) -> None:
-        for path in rule.ids:
-            for value in _values(item, path):
-                if isinstance(value, bool):
-                    continue
-                # The same id can be a number in one place and a string in
-                # another, so a numeric id is swapped in both forms.
-                if isinstance(value, int):
-                    numbers[value] = _fake_number(value)
-                    if value >= 10:
-                        swaps[str(value)] = str(numbers[value])
-                elif isinstance(value, str) and len(value) >= 2:
-                    swaps[value] = _fake_id(value)
-                    if value.isdigit() and not value.startswith("0"):
-                        numbers[int(value)] = int(swaps[value])
-                    # A login is often repeated in lower case, as in a repository's name.
-                    if value.lower() != value and len(value) >= 4:
-                        swaps.setdefault(value.lower(), swaps[value].lower())
-        for paths, fake in (
-            (rule.handles, _fake_handle),
-            (rule.names, _fake_name),
-            (rule.text, _fake_text),
-            (rule.urls, _fake_url),
-        ):
-            for path in paths:
-                _replace(item, path, lambda v, fake=fake: _each_string(v, fake))
-        for path in rule.clear:
-            _replace(item, path, _empty)
-
-
-def _normal(value: Any) -> str:
-    return str(value).strip().lstrip("@").lower()
-
-
-def _digest(value: str, kind: str) -> str:
-    return hashlib.sha256(f"socialreaper:{kind}:{value}".encode()).hexdigest()
-
-
-def _fake_id(value: str) -> str:
-    """A stand-in with the same length, character classes and ``scheme:`` prefix."""
-    prefix, _, rest = value.rpartition(":")
-    if prefix:
-        prefix += ":"
-    stream = iter(int(digit, 16) for digit in _digest(value, "id") * 4)
-    out = []
-    for position, char in enumerate(rest):
-        if char.isdigit():
-            digit = next(stream) % 10
-            if position == 0 and digit == 0 and char != "0":
-                digit = 1
-            out.append(str(digit))
-        elif "a" <= char <= "z":
-            out.append(chr(ord("a") + next(stream) % 26))
-        elif "A" <= char <= "Z":
-            out.append(chr(ord("A") + next(stream) % 26))
-        else:
-            out.append(char)
-    return prefix + "".join(out)
-
-
-def _fake_number(value: int) -> int:
-    return int(_fake_id(str(value))) if value >= 0 else value
-
-
-def _fake_handle(value: str) -> str:
-    """A stand-in that keeps a handle's server or domain, and nothing of the name.
-
-    ``user@host`` keeps ``@host``; a domain handle such as
-    ``first.last.bsky.social`` keeps its last two labels; ``@first.last``
-    keeps nothing.
-    """
-    at = "@" if value.startswith("@") else ""
-    body = value[len(at) :]
-    local, sep, domain = body.partition("@")
-    if not sep:
-        labels = body.split(".")
-        local, sep, domain = body, "", ""
-        if len(labels) >= 3:
-            sep, domain = ".", ".".join(labels[-2:])
-    return f"{at}user{_digest(local.lower(), 'handle')[:6]}{sep}{domain}"
-
-
-def _fake_name(value: str) -> str:
-    return f"Person {_digest(value, 'name')[:4]}"
-
-
-def _fake_text(value: str) -> str:
-    digest = _digest(value, "text")
-    count = max(1, min(40, len(value.split())))
-    words = [_WORDS[int(digest[i % 64 : i % 64 + 2], 16) % len(_WORDS)] for i in range(count)]
-    text = " ".join(words).capitalize() + "."
-    return f"<p>{text}</p>" if value.lstrip().startswith("<") else text
-
-
-def _each_string(value: Any, fake: Callable[[str], str]) -> Any:
-    """``fake`` applied to a string, or to each string in a list."""
-    if isinstance(value, str):
-        return fake(value) if value else value
-    if isinstance(value, list):
-        return [_each_string(element, fake) for element in value]
-    return value
-
-
-def _fake_url(value: str) -> str:
-    """A stand-in on example.com, since a host can name a person or a place too."""
-    parts = urlsplit(value)
-    scheme = parts.scheme or "https"
-    name = parts.path.rsplit("/", 1)[-1]
-    suffix = name[name.rfind(".") :] if "." in name and len(name) - name.rfind(".") <= 5 else ""
-    return f"{scheme}://example.com/anonymised/{_digest(value, 'url')[:12]}{suffix}"
-
-
-def _empty(value: Any) -> Any:
-    if isinstance(value, list):
-        return []
-    if isinstance(value, dict):
-        return {}
-    if isinstance(value, str):
-        return ""
-    return None
-
-
-def _values(item: Any, path: str) -> list[Any]:
-    """Every value at a dotted path, fanning out over lists."""
-    found: list[Any] = []
-
-    def visit(value: Any, keys: list[str]) -> None:
-        if isinstance(value, list):
-            for element in value:
-                visit(element, keys)
-        elif not keys:
-            found.append(value)
-        elif isinstance(value, Mapping) and keys[0] in value:
-            visit(value[keys[0]], keys[1:])
-
-    visit(item, path.split("."))
-    return found
-
-
-def _replace(item: Any, path: str, change: Callable[[Any], Any]) -> None:
-    """Apply ``change`` to every value at a dotted path, in place."""
-
-    def visit(value: Any, keys: list[str]) -> None:
-        if isinstance(value, list):
-            for element in value:
-                visit(element, keys)
-        elif isinstance(value, dict) and keys and keys[0] in value:
-            if len(keys) == 1:
-                value[keys[0]] = change(value[keys[0]])
-            else:
-                visit(value[keys[0]], keys[1:])
-
-    visit(item, path.split("."))
-
-
-def _objects(value: Any) -> Iterable[dict[str, Any]]:
-    if isinstance(value, list):
-        for item in value:
-            yield from _objects(item)
-    elif isinstance(value, dict):
-        yield value
-        for item in value.values():
-            yield from _objects(item)
-
-
-def _asked_for(interactions: Sequence[Mapping[str, Any]]) -> set[str]:
-    """Values the test put in its requests before any response mentioned them."""
-    seen = ""
-    asked: set[str] = set()
-    for interaction in interactions:
-        request = interaction["request"]
-        words: list[str] = []
-        path = urlsplit(request["url"]).path
-        for segment in path.split("/"):
-            words += [segment, segment.rsplit(".", 1)[0]]
-        for value in _strings(request.get("params")) + _strings(request.get("json")):
-            words += [value, *_TOKEN_SPLIT.split(value)]
-        for word in words:
-            if len(word) >= 2 and word not in seen:
-                asked.add(_normal(word))
-        seen += json.dumps(interaction["response"], ensure_ascii=False)
-    return asked
-
-
-def _strings(value: Any) -> list[str]:
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, Mapping):
-        return [s for item in value.values() for s in _strings(item)]
-    if isinstance(value, list):
-        return [s for item in value for s in _strings(item)]
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return [str(value)]
-    return []
-
-
-def _swap_all(value: Any, swaps: Mapping[str, str], numbers: Mapping[int, int]) -> Any:
-    """Swap ids everywhere inside ``value`` (in place for containers)."""
-    if not swaps and not numbers:
-        return value
-    pattern = _swap_pattern(swaps, numbers)
-
-    def swap_text(text: str) -> str:
-        if text in swaps:
-            return swaps[text]
-        if pattern is None:
-            return text
-        return pattern.sub(lambda m: swaps.get(m.group(0)) or str(numbers[int(m.group(0))]), text)
-
-    def visit(item: Any) -> Any:
-        if isinstance(item, str):
-            return swap_text(item)
-        if isinstance(item, bool):
-            return item
-        if isinstance(item, int):
-            return numbers.get(item, item)
-        if isinstance(item, list):
-            item[:] = [visit(element) for element in item]
-        elif isinstance(item, dict):
-            for key in list(item):
-                item[key] = visit(item[key])
-        return item
-
-    return visit(value)
-
-
-def _swap_pattern(swaps: Mapping[str, str], numbers: Mapping[int, int]) -> re.Pattern[str] | None:
-    words = [w for w in swaps if len(w) >= 4] + [str(n) for n in numbers if len(str(n)) >= 4]
-    if not words:
-        return None
-    alternatives = "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True))
-    return re.compile(rf"(?<![\w-])(?:{alternatives})(?![\w-])")
-
-
-def _scrub_emails(value: Any) -> Any:
-    if isinstance(value, str):
-        if _EMBEDDED_EMAIL.fullmatch(value.strip()):
-            return value
-        return _EMBEDDED_EMAIL.sub("someone@example.com", value)
-    if isinstance(value, list):
-        return [_scrub_emails(item) for item in value]
-    if isinstance(value, dict):
-        return {key: _scrub_emails(item) for key, item in value.items()}
-    return value
+        return data
+
+    def save(self) -> None:
+        """Write the file, through a temporary file so that a failure keeps the old one."""
+        data = self._data()
+        try:
+            content = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True).encode()
+        except UnicodeEncodeError:
+            # Half of a surrogate pair, as an API sends when it cuts text off
+            # in the middle of an emoji, has no UTF-8 form. JSON escapes keep
+            # it exactly.
+            content = json.dumps(data, indent=2, sort_keys=True).encode()
+        with replacing(self.path, "wb") as file:
+            file.write(content + b"\n")
 
 
 class RecordingTransport:

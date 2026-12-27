@@ -25,13 +25,14 @@ cursor in a variable.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .exceptions import ConfigurationError, ResponseError
+from .exceptions import ConfigurationError, ResponseError, SchemaError
 from .http import Request, Response
-from .query import Flow, Item, Node, Page, Paged, State
+from .query import Flow, Item, Limited, Node, Page, Paged, State
 
 if TYPE_CHECKING:
     from .client import Client
@@ -60,6 +61,7 @@ class GraphQL(Node[Item]):
         and the whole ``data`` object is the only item.
     :param limit: Stop after this many nodes.
     :param cursor_variable: Name of the query variable that takes the cursor.
+        A value for it in ``variables`` starts the connection after that cursor.
     :param edges: Yield the connection's edges instead of their nodes, for
         fields that live on the edge (such as when a star was given).
     """
@@ -84,9 +86,9 @@ class GraphQL(Node[Item]):
         data = body.get("data") if isinstance(body, dict) else None
         if errors and data is None:
             message = "; ".join(str(error.get("message", "")) for error in errors)
-            raise client._fail(response, ResponseError, message=message or "GraphQL error")
+            raise client._failure(response, ResponseError, message=message or "GraphQL error")
         if not isinstance(data, dict):
-            raise client._fail(response, ResponseError, message="GraphQL response has no data")
+            raise client._failure(response, ResponseError, message="GraphQL response has no data")
         if self.path is None:
             return Page([data])
         connection: Any = data
@@ -96,7 +98,7 @@ class GraphQL(Node[Item]):
                 # The errors say why it is missing, and the rest of the list is
                 # still there: ending here would pass for the end of it.
                 message = "; ".join(str(error.get("message", "")) for error in errors)
-                raise client._fail(response, ResponseError, message=message or "GraphQL error")
+                raise client._failure(response, ResponseError, message=message or "GraphQL error")
             if connection is None:
                 # A null on the way means the object does not exist or is hidden.
                 return Page([])
@@ -117,20 +119,46 @@ class GraphQL(Node[Item]):
                 f"the connection at {self.path!r} needs 'nodes' or 'edges {{ node }}' in the query"
             )
         info = connection.get("pageInfo")
-        if not isinstance(info, dict):
-            if self.limit is not None and len(nodes) >= self.limit:
-                return Page(nodes)
-            raise ConfigurationError(
+        if not (isinstance(info, dict) and "hasNextPage" in info and "endCursor" in info):
+            problem: Exception = ConfigurationError(
                 f"to page through {self.path!r} the query must select "
                 "pageInfo { hasNextPage endCursor }"
             )
-        following = None
-        if info.get("hasNextPage") and info.get("endCursor"):
-            following = self._request(str(info["endCursor"]))
+            return Page(nodes, problem=problem)
+        if not info["hasNextPage"]:
+            return Page(nodes)
+        name = self.cursor_variable
+        if not re.search(rf"\$\s*{re.escape(name)}(?!\w)", self.query):
+            problem = ConfigurationError(
+                f"to page through {self.path!r} the query must declare ${name}: String and "
+                f"pass it to the connection, as after: ${name}"
+            )
+            return Page(nodes, problem=problem)
+        if not info["endCursor"]:
+            problem = client._failure(
+                response,
+                SchemaError,
+                message=f"the connection at {self.path!r} has another page but no endCursor",
+            )
+            return Page(nodes, problem=problem)
+        following = self._request(str(info["endCursor"]))
+        if following == response.request:
+            problem = client._failure(
+                response,
+                SchemaError,
+                message=(
+                    f"the connection at {self.path!r} answered a cursor with the same cursor, "
+                    f"which leads to no next page. Check that the query passes ${name} to it, "
+                    f"as after: ${name}"
+                ),
+            )
+            # A page ends at its cursor, so these nodes come from before the one it was given.
+            return Page([], problem=problem)
         return Page(nodes, following)
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         paged = Paged(
-            self._request(None), lambda response: self._parse(client, response), self.limit
+            self._request(self.variables.get(self.cursor_variable)),
+            lambda response: self._parse(client, response),
         )
-        return paged.flow(client, state)
+        return Limited(paged, self.limit).flow(client, state)

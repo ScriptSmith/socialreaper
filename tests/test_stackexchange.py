@@ -11,6 +11,8 @@ recorded on demand, with error bodies copied from the API.
 from __future__ import annotations
 
 import asyncio
+import inspect
+import itertools
 import logging
 from datetime import UTC, date, datetime
 
@@ -30,8 +32,10 @@ from socialreaper import (
     ServerError,
 )
 from socialreaper.platforms.stackexchange import Answers, Questions, StackExchange, Users
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import AsyncHttpxTransport, HttpxTransport
+
+from .anonymiser import Anonymiser, Rule
 
 # Stack Apps is the network's small site about the API itself. Questions 1 and
 # 7 are its FAQ, written by Stack Exchange staff.
@@ -126,8 +130,7 @@ def test_questions_follow_pages(se, collect):
             sort="creation",
             order="asc",
             limit=3,
-            pagesize=2,
-            filter="default",
+            params={"pagesize": 2, "filter": "default"},
         )
     )
     assert len({question["question_id"] for question in questions}) == 3
@@ -179,7 +182,7 @@ def test_question_edges_skip_the_lookup(se, collect, mode):
 def test_questions_chain_to_answers_in_one_request(se, collect, mode):
     answers = collect(
         se.questions(site=APPS, tagged="faq", sort="votes", limit=2)
-        .answers(pagesize=2, filter="default")
+        .answers(params={"pagesize": 2, "filter": "default"})
         .limit(2)
     )
     assert len(answers) == 2
@@ -197,7 +200,9 @@ def test_questions_chain_to_answers_in_one_request(se, collect, mode):
 
 def test_a_limit_per_question_asks_each_question(se, collect, mode):
     answers = collect(
-        se.questions([DOCS, LISTING], site=APPS).answers(sort="votes", limit=1, filter="default")
+        se.questions([DOCS, LISTING], site=APPS).answers(
+            sort="votes", limit=1, params={"filter": "default"}
+        )
     )
     assert [answer["question_id"] for answer in answers] == [DOCS, LISTING]
     if mode == "sync" and hasattr(se._transport, "cassette"):
@@ -208,7 +213,7 @@ def test_a_limit_per_question_asks_each_question(se, collect, mode):
 
 
 def test_answers(se, collect):
-    answers = collect(se.answers(site=APPS, sort="votes", limit=2, filter="default"))
+    answers = collect(se.answers(site=APPS, sort="votes", limit=2, params={"filter": "default"}))
     assert len(answers) == 2
     assert answers[0]["score"] >= answers[1]["score"]
     assert {"answer_id", "question_id", "owner", "is_accepted"} <= answers[0].keys()
@@ -275,13 +280,17 @@ def test_tags(se, collect):
 
 
 def test_search(se, collect):
-    questions = collect(se.search("oauth", site=APPS, tagged="support", limit=2, filter="default"))
+    questions = collect(
+        se.search("oauth", site=APPS, tagged="support", limit=2, params={"filter": "default"})
+    )
     assert len(questions) == 2
     assert all("support" in question["tags"] for question in questions)
 
 
 def test_similar(se, collect):
-    questions = collect(se.similar("How do I get an API key", site=APPS, limit=2, filter="default"))
+    questions = collect(
+        se.similar("How do I get an API key", site=APPS, limit=2, params={"filter": "default"})
+    )
     assert len(questions) == 2
     assert {"question_id", "title", "link"} <= questions[0].keys()
 
@@ -293,15 +302,15 @@ def test_sites(se, collect):
 
 
 def test_featured_unanswered_and_no_answers(se, collect):
-    featured = collect(se.featured(limit=2, filter="default"))
+    featured = collect(se.featured(limit=2, params={"filter": "default"}))
     assert 0 < len(featured) <= 2
     assert all("bounty_amount" in question for question in featured)
 
-    unanswered = collect(se.unanswered(site=APPS, limit=2, filter="default"))
+    unanswered = collect(se.unanswered(site=APPS, limit=2, params={"filter": "default"}))
     assert len(unanswered) == 2
     assert not any(question["is_answered"] for question in unanswered)
 
-    bare = collect(se.no_answers(site=APPS, limit=2, filter="default"))
+    bare = collect(se.no_answers(site=APPS, limit=2, params={"filter": "default"}))
     assert len(bare) == 2
     assert all(question["answer_count"] == 0 for question in bare)
 
@@ -321,8 +330,7 @@ def test_resume_part_way_through(se):
         sort="creation",
         order="asc",
         limit=4,
-        pagesize=2,
-        filter="default",
+        params={"pagesize": 2, "filter": "default"},
     )
     iterator = iter(query)
     taken = [next(iterator)["question_id"] for _ in range(3)]
@@ -379,6 +387,15 @@ def test_the_key_goes_in_the_query_string():
     assert request.headers["User-Agent"].startswith("socialreaper/")
 
 
+def test_an_empty_search_is_a_search_without_words():
+    client, transport = offline(page(), page())
+    for query in ("", None):
+        client.search(query).collect()
+    empty, none = transport.requests
+    assert "q" not in empty.params
+    assert empty == none
+
+
 def test_no_key_is_needed():
     client, transport = offline(page(), key=None)
     assert client.questions().collect() == []
@@ -395,7 +412,7 @@ def test_no_key_is_needed():
 def test_errors_do_not_show_the_key():
     client, _ = offline(error(400, "bad_parameter", "pagesize"))
     with pytest.raises(BadRequestError) as caught:
-        client.questions(pagesize=101).collect()
+        client.questions(params={"pagesize": 101}).collect()
     assert "the-key" not in str(caught.value)
     assert "key" not in caught.value.request.params
 
@@ -565,7 +582,7 @@ def test_the_page_size_follows_the_limit():
     client, transport = offline(page(), page(), page())
     client.questions(limit=3).collect()
     client.questions(limit=250).collect()
-    client.questions(limit=250, pagesize=7).collect()
+    client.questions(limit=250, params={"pagesize": 7}).collect()
     assert [request.params["pagesize"] for request in transport.requests] == ["3", "100", "7"]
 
 
@@ -583,6 +600,32 @@ def test_the_page_size_follows_the_client():
     assert sizes == ["30", "10", "30", "30", "20", "100", "100"]
     counts = [len(path.split("/")[1].split(";")) for path in paths(transport)[3:5]]
     assert counts == [30, 20]
+
+
+@pytest.mark.parametrize(("before", "after"), [(1, 2), (2, 1), (3, 2), (None, 2), (2, None)])
+@pytest.mark.parametrize("taken", [1, 3])
+def test_a_lookup_by_ids_resumes_under_another_page_size(tmp_path, before, after, taken):
+    def answer(request):
+        ids = request.url.removeprefix(API).split("/")[1].split(";")
+        return page(*[{"question_id": int(found)} for found in ids])
+
+    def run(page_size: int | None, take: int | None = None) -> list[int]:
+        transport = MockTransport(answer)
+        client = StackExchange(None, transport=transport, min_interval=0, page_size=page_size)
+        iterator = iter(client.questions([1, 2, 3, 4]).resumable(tmp_path / "progress.json"))
+        found = [question["question_id"] for question in itertools.islice(iterator, take)]
+        iterator.save_checkpoint()
+        requests.append(paths(transport))
+        return found
+
+    requests: list[list[str]] = []
+    first = run(before, taken)
+    assert first == [1, 2, 3, 4][:taken]
+    assert first + run(after) == [1, 2, 3, 4]
+    if (before, after, taken) == (2, 1, 1):
+        # What is left of the request the first run stopped in, then the rest,
+        # split by the new page size.
+        assert requests[1] == ["questions/2", "questions/3", "questions/4"]
 
 
 def test_lookups_are_split_into_requests_of_100():
@@ -674,7 +717,7 @@ def test_edges_ask_the_site_their_parents_came_from():
 def test_the_filter_can_be_set_on_the_client_or_the_call():
     client, transport = offline(page(), page(), filter="!abc")
     client.questions().collect()
-    client.questions(filter="default").collect()
+    client.questions(params={"filter": "default"}).collect()
     assert [request.params["filter"] for request in transport.requests] == ["!abc", "default"]
 
     client, transport = offline(page(), filter=None)
@@ -716,12 +759,46 @@ def test_raw_calls_get_the_site_only_where_the_method_takes_one():
     assert all(request.params["filter"] == "withbody" for request in transport.requests)
 
 
+def test_every_date_range_is_sent_under_the_apis_names():
+    client, transport = offline(*[page() for _ in range(19)])
+    for start in (client, client.question(1), client.answer(1), client.user(1)):
+        for name, step in inspect.getmembers(type(start), inspect.isfunction):
+            if "since" in inspect.signature(step).parameters:
+                given = ("How do I get a key",) if name == "similar" else ()
+                getattr(start, name)(*given, since="2026-01-01", until=date(2026, 1, 2)).collect()
+    assert len(transport.requests) == 19
+    for request in transport.requests:
+        assert (request.params["fromdate"], request.params["todate"]) == (
+            "1767225600",
+            "1767312000",
+        )
+        assert request.params.keys().isdisjoint({"since", "until"})
+
+
+def test_one_end_of_a_range_of_tags_is_not_taken_for_the_other():
+    # The API answers a request with one date from its cache, whichever end the date was.
+    answers: dict[str, object] = {}
+
+    def answer(request):
+        dates = [request.params[name] for name in ("fromdate", "todate") if name in request.params]
+        made = page({"name": "older" if "todate" in request.params else "newer", "count": 1})
+        return answers.setdefault("+".join(dates), made)
+
+    client = StackExchange(transport=MockTransport(answer), min_interval=0)
+    instant(client)
+    tags = client.user(1).tags
+    assert [tag["name"] for tag in tags(since="2026-01-01")] == ["newer"]
+    assert [tag["name"] for tag in tags(until="2026-01-01")] == ["older"]
+    assert tags(until="2026-01-01", params={"fromdate": 5}).first() == {"name": "older", "count": 1}
+    assert client._transport.requests[-1].params["fromdate"] == "5"
+
+
 def test_times_become_seconds_since_1970():
-    client, transport = offline(page(), page())
+    client, transport = offline(page(), page(), page())
     client.questions(
         sort="creation",
-        fromdate=datetime(2026, 1, 1, tzinfo=UTC),
-        todate=date(2026, 1, 2),
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+        until=date(2026, 1, 2),
         min=datetime(2026, 1, 1, 12),
         max=1767312000,
     ).collect()
@@ -729,13 +806,18 @@ def test_times_become_seconds_since_1970():
     assert (params["fromdate"], params["todate"]) == ("1767225600", "1767312000")
     assert (params["min"], params["max"]) == ("1767268800", "1767312000")
 
-    client.answers(sort="votes", fromdate="2026-01-01", todate="1767312000", min=10).collect()
+    client.answers(sort="votes", since="2026-01-01", until="1767312000", min=10).collect()
     params = transport.requests[1].params
     assert (params["fromdate"], params["todate"], params["min"]) == (
         "1767225600",
         "1767312000",
         "10",
     )
+
+    # As time.time() and datetime.timestamp() give them.
+    client.questions(sort="activity", min=1767225600.9, max=1767312000.5).collect()
+    params = transport.requests[2].params
+    assert (params["min"], params["max"]) == ("1767225600", "1767312000")
 
 
 def test_search_parameters():
@@ -756,7 +838,7 @@ def test_search_parameters():
     assert (params["accepted"], params["closed"]) == ("True", "False")
     assert (params["answers"], params["user"], params["sort"]) == ("1", "4", "relevance")
 
-    client.search(tagged="python", wiki="True").collect()
+    client.search(tagged="python", params={"wiki": "True"}).collect()
     params = transport.requests[1].params
     assert (params["sort"], params["wiki"]) == ("activity", "True")
     assert "q" not in params
@@ -810,6 +892,25 @@ def test_a_limit_on_a_lookup_by_ids():
     assert paths(transport) == ["questions/1;2;3", "questions/1/answers"]
 
 
+def test_ids_stay_one_segment_of_the_path_on_their_edges_too():
+    client, transport = offline(*[page({"question_id": 1}) for _ in range(6)])
+    client.question("123/answers").collect()
+    client.question("123/answers").answers().collect()
+    client.questions(["1", "../users/2"]).collect()
+    client.answer("5?x").comments().collect()
+    client.user("../questions").collect()
+    # Semicolons separate ids, and a string of several still asks for each.
+    client.user("7;8").badges().collect()
+    assert paths(transport) == [
+        "questions/123%2Fanswers",
+        "questions/123%2Fanswers/answers",
+        "questions/1;..%2Fusers%2F2",
+        "answers/5%3Fx/comments",
+        "users/..%2Fquestions",
+        "users/7;8/badges",
+    ]
+
+
 def test_a_lookup_by_ids_that_narrows_them_is_asked_before_its_edges():
     client, transport = offline(page({"question_id": 1}), page({"answer_id": 10}))
     answers = client.questions([1, 2, 3], sort="votes", min=10).answers().collect()
@@ -818,8 +919,8 @@ def test_a_lookup_by_ids_that_narrows_them_is_asked_before_its_edges():
     assert transport.requests[0].params["min"] == "10"
 
     for narrowed in (
-        lambda client: client.answers([5, 6], fromdate="2026-01-01").comments(),
-        lambda client: client.users([7, 8], todate=1767312000).badges(),
+        lambda client: client.answers([5, 6], since="2026-01-01").comments(),
+        lambda client: client.users([7, 8], until=1767312000).badges(),
         lambda client: client.questions([1, 2], sort="creation", max=date(2026, 1, 1)).answers(),
     ):
         client, transport = offline(page(), page())

@@ -22,7 +22,7 @@ queries = {
     "bluesky": bluesky.search("#chess", limit=100),
     "facebook": facebook.page("chess").posts(limit=10).comments(limit=100),
     "twitch": twitch.game("Chess").clips(limit=100),
-    "pinterest": pinterest.trending_keywords(include_keywords="chess"),
+    "pinterest": pinterest.trending_keywords(params={"include_keywords": "chess"}),
 }
 for platform, query in queries.items():
     write_jsonl(query, f"{platform}.jsonl")

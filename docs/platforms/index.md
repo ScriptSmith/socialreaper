@@ -16,7 +16,7 @@ module collects and which limits apply.
 | [Threads](threads.md) | `Threads` | access token | Mostly the token owner's own content without App Review. |
 | [Tumblr](tumblr.md) | `Tumblr` | API key | |
 | [Twitch](twitch.md) | `Twitch` | app id and secret | |
-| [X](x.md) | `X` | bearer token | Paid per item read. |
+| [X](x.md) | `X` | bearer token | Paid per item read, $0.005 for a post. |
 | [YouTube](youtube.md) | `YouTube` | API key | Daily quota. |
 
 Reddit, which socialreaper 1.x supported, is gone: Reddit stopped accepting

@@ -26,11 +26,11 @@ but are not tested.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, ClassVar, Unpack
-from urllib.parse import quote, urlsplit
+from typing import Any, ClassVar, Literal, Unpack
+from urllib.parse import urlsplit
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
@@ -40,11 +40,36 @@ from ..exceptions import (
     ConfigurationError,
     NotFoundError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Fixed, Item, Node, Page, Paged, Query
+from ..query import (
+    Common,
+    Concat,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+)
 from ..ratelimit import RateLimit
-from ..util import link_header, listify
+from ..util import (
+    address,
+    filled,
+    handle,
+    link_header,
+    named,
+    refuse_empty,
+    segment,
+    split_list,
+    split_url,
+    unique,
+)
+from ._several import several
 
 __all__ = ["Mastodon"]
 
@@ -54,10 +79,26 @@ Many = str | Iterable[str] | None
 STATUSES = 40
 #: Most accounts in one response.
 ACCOUNTS = 80
+#: Most ids of accounts that one lookup takes.
+ACCOUNT_BATCH = 40
 #: Most trending hashtags or links in one response.
 TRENDS = 20
 #: Most search results of one kind in one response.
 SEARCH = 40
+
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "account": ("/@{name}", "/users/{name}"),
+    "status": (
+        "/@{name}/{id:d}/*",
+        "/deck/@{name}/{id:d}/*",
+        "/users/{name}/statuses/{id}/*",
+        "/ap/users/{account}/statuses/{id}/*",
+        # GoToSocial, whose ids have letters in them.
+        "/@{name}/statuses/{id}",
+    ),
+    "server": ("{host}/*",),
+}
 
 # Lists that are paged with ``offset`` and send no ``Link`` header.
 _OFFSET_PATHS = ("api/v1/directory", "api/v1/accounts/search")
@@ -79,7 +120,7 @@ class Accounts(_Query):
         only_media: bool = False,
         pinned: bool = False,
         tagged: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Each account's statuses, newest first.
 
@@ -103,12 +144,12 @@ class Accounts(_Query):
                 only_media=only_media,
                 pinned=pinned,
             ),
-            "tagged": tagged.lstrip("#") if tagged else None,
+            "tagged": None if tagged is None else _tag(tagged),
             **params,
         }
         return self._each(
             lambda account: client._list(
-                f"api/v1/accounts/{_segment(self._key(account))}/statuses",
+                f"api/v1/accounts/{segment(self._key(account))}/statuses",
                 limit,
                 STATUSES,
                 options,
@@ -116,7 +157,7 @@ class Accounts(_Query):
             Statuses,
         )
 
-    def followers(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Accounts:
         """The accounts that follow each account, newest follower first.
 
         Empty for an account that hides its followers. For an account on
@@ -127,7 +168,7 @@ class Accounts(_Query):
         client = self._client
         return self._each(
             lambda account: client._list(
-                f"api/v1/accounts/{_segment(self._key(account))}/followers",
+                f"api/v1/accounts/{segment(self._key(account))}/followers",
                 limit,
                 ACCOUNTS,
                 params,
@@ -135,7 +176,7 @@ class Accounts(_Query):
             Accounts,
         )
 
-    def following(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def following(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Accounts:
         """The accounts each account follows, most recently followed first.
 
         Empty for an account that hides who it follows.
@@ -145,7 +186,7 @@ class Accounts(_Query):
         client = self._client
         return self._each(
             lambda account: client._list(
-                f"api/v1/accounts/{_segment(self._key(account))}/following",
+                f"api/v1/accounts/{segment(self._key(account))}/following",
                 limit,
                 ACCOUNTS,
                 params,
@@ -157,30 +198,57 @@ class Accounts(_Query):
 class Statuses(_Query):
     """Statuses: posts, replies and boosts."""
 
+    # A boost stands for the status it boosts, as it does for the steps that follow.
+    _common = Common(
+        id=["reblog.id", "id"],
+        url=["reblog.url", "reblog.uri", "url", "uri"],
+        author=["reblog.account.acct", "account.acct"],
+        created_at=["reblog.created_at", "created_at"],
+        text=["reblog.content", "content"],
+    )
+
     def _key(self, item: Item) -> Any:
         # A boost is a wrapper with an id of its own. Its replies, boosts and
         # favourites all belong to the status it boosts.
         reblog = item.get("reblog")
         return (reblog.get("id") if isinstance(reblog, dict) else None) or item.get("id")
 
-    def replies(self, *, limit: int | None = None, direct: bool = False, **params: Any) -> Statuses:
-        """The replies under each status: everything below it in the thread, in thread order.
+    def replies(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
+        """The direct replies to each status, not the replies to those.
 
-        The API sends them in one response and stops at 60 replies, 20 levels
-        deep, without a token. With a token it stops at 4,096.
+        They are picked out of the response that :meth:`conversation` reads,
+        which stops at 60 replies without a token and at 4,096 with one,
+        counting those at every depth. A direct reply that comes after a long
+        discussion can therefore be missing, even where there are fewer than
+        60 direct ones.
 
         :param limit: Most replies per status.
-        :param direct: Only replies to the status itself, not replies to those.
         """
         client = self._client
         return self._each(
             lambda status: client._thread(
-                self._key(status), "descendants", limit, params, direct=direct
+                self._key(status), "descendants", limit, params, direct=True
             ),
             Statuses,
         )
 
-    def ancestors(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def conversation(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
+        """Every reply under each status, at any depth, as one flat list in thread order.
+
+        A reply comes before the replies to it, and ``in_reply_to_id`` names
+        the status it answers. The API sends them in one response and stops
+        at 60 replies, 20 levels deep, without a token. With a token it stops
+        at 4,096, at any depth. The statuses above are under :meth:`ancestors`.
+
+        :param limit: Most replies per status.
+        """
+        client = self._client
+        return self._each(
+            lambda status: client._thread(self._key(status), "descendants", limit, params),
+            Statuses,
+        )
+
+    def ancestors(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
         """The statuses each status replies to, from the start of the thread to its parent.
 
         Without a token the API stops at 40.
@@ -193,7 +261,7 @@ class Statuses(_Query):
             Statuses,
         )
 
-    def reblogged_by(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def reblogged_by(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Accounts:
         """The accounts that boosted each status, most recent first.
 
         :param limit: Most accounts per status.
@@ -201,7 +269,7 @@ class Statuses(_Query):
         client = self._client
         return self._each(
             lambda status: client._list(
-                f"api/v1/statuses/{_segment(self._key(status))}/reblogged_by",
+                f"api/v1/statuses/{segment(self._key(status))}/reblogged_by",
                 limit,
                 ACCOUNTS,
                 params,
@@ -209,7 +277,9 @@ class Statuses(_Query):
             Accounts,
         )
 
-    def favourited_by(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def favourited_by(
+        self, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Accounts:
         """The accounts that favourited each status, most recent first.
 
         :param limit: Most accounts per status.
@@ -217,7 +287,7 @@ class Statuses(_Query):
         client = self._client
         return self._each(
             lambda status: client._list(
-                f"api/v1/statuses/{_segment(self._key(status))}/favourited_by",
+                f"api/v1/statuses/{segment(self._key(status))}/favourited_by",
                 limit,
                 ACCOUNTS,
                 params,
@@ -242,13 +312,17 @@ class Tags(_Query):
         any: Many = None,
         all: Many = None,
         none: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Public statuses with each hashtag, newest first.
 
-        Takes the same parameters as :meth:`Mastodon.hashtag`.
-
         :param limit: Most statuses per hashtag.
+        :param local: Only statuses posted on this instance.
+        :param remote: Only statuses from other servers.
+        :param only_media: Only statuses with media attached.
+        :param any: Also statuses with any of these hashtags.
+        :param all: Only statuses that have all of these hashtags too.
+        :param none: Leave out statuses with any of these hashtags.
         """
         client = self._client
         options = {**_tag_options(local, remote, only_media, any, all, none), **params}
@@ -261,7 +335,7 @@ class Links(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("url")
 
-    def statuses(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def statuses(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
         """Public statuses that share each link, newest first. Needs Mastodon 4.3.
 
         A link that has stopped trending since it was listed has none.
@@ -283,20 +357,28 @@ def _flags(**flags: bool) -> dict[str, Any]:
     return {name: True for name, on in flags.items() if on}
 
 
+def _timeline_options(local: bool, remote: bool, only_media: bool) -> dict[str, Any]:
+    if local and remote:
+        raise ConfigurationError(
+            "local and remote cannot be combined: Mastodon ignores them when it gets both"
+        )
+    return _flags(local=local, remote=remote, only_media=only_media)
+
+
+def _tag(tag: Any) -> str:
+    """The name of a hashtag, with or without its ``#``."""
+    return filled(str(filled(tag)).strip().lstrip("#"))
+
+
 def _tag_options(
     local: bool, remote: bool, only_media: bool, any: Many, all: Many, none: Many
 ) -> dict[str, Any]:
-    options = _flags(local=local, remote=remote, only_media=only_media)
+    options = _timeline_options(local, remote, only_media)
     for name, tags in (("any[]", any), ("all[]", all), ("none[]", none)):
-        names = [str(tag).lstrip("#") for tag in listify(tags)]
+        names = [_tag(tag) for tag in split_list(tags)]
         if names:
             options[name] = names
     return options
-
-
-def _segment(value: Any) -> str:
-    """A value made safe to use as one segment of a URL path."""
-    return quote(str(value), safe="")
 
 
 def _number(request: Request, name: str) -> int:
@@ -322,7 +404,7 @@ def _base_url(instance_url: str) -> str:
     text = str(instance_url or "").strip()
     if text and "://" not in text:
         text = f"https://{text}"
-    parts = urlsplit(text)
+    parts = split_url(text)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ConfigurationError(
             "Mastodon needs the address of an instance, such as https://mastodon.social"
@@ -330,24 +412,20 @@ def _base_url(instance_url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def _status_id(path: str) -> str | None:
-    """The status id in the path of a status page: ``/@user/1`` or ``/users/user/statuses/1``."""
-    segments = [segment for segment in path.split("/") if segment]
-    for position, segment in enumerate(segments[:-1]):
-        if segment.startswith("@") or segment == "statuses":
-            return segments[position + 1]
-    return None
-
-
 class Mastodon(Client):
     """Client for one Mastodon instance.
+
+    On the command line::
+
+        socialreaper mastodon hashtag chess --limit 20
 
     :param instance_url: The instance to ask, such as ``https://mastodon.social``.
     :param access_token: A user's access token for that instance. Optional:
         most public data is readable without one.
     :param options: See :class:`~socialreaper.ClientOptions`. A request asks
         for as many items as its endpoint allows, 40 statuses or 80 accounts,
-        unless ``page_size`` or the limit calls for fewer.
+        unless ``page_size`` or the limit calls for fewer. Searches always
+        ask for 40.
     """
 
     name: ClassVar[str] = "mastodon"
@@ -355,6 +433,7 @@ class Mastodon(Client):
     env: ClassVar[tuple[str, ...]] = ("instance_url", "access_token")
     # An instance allows 300 requests in 5 minutes.
     min_interval: ClassVar[float] = 1.0
+    _page_size_param: ClassVar[str | None] = "limit"
 
     def __init__(
         self,
@@ -424,41 +503,36 @@ class Mastodon(Client):
         if response.status == 429:
             # No Retry-After: the window ends at X-RateLimit-Reset.
             wait = self._reset_after(response)
-            return self._fail(
-                response,
-                RateLimitError,
-                message=message,
-                retry_after=None if wait is None else max(wait, 1.0),
-            )
+            return self._failure(response, RateLimitError, message=message, retry_after=wait)
         if response.status == 422 and "authenticated user" in message.lower():
             # How the API says "sign in first", for example on a public
             # timeline that the instance has closed to visitors.
-            return self._fail(response, AuthenticationError, message=message)
-        return self._fail(response, message=message, code=code)
+            return self._failure(response, AuthenticationError, message=message)
+        return self._failure(response, message=message, code=code)
 
     # -- building blocks -----------------------------------------------------
 
     def _list(
-        self, path: str, limit: int | None, maximum: int, params: dict[str, Any]
+        self, path: str, limit: int | None, maximum: int, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for an endpoint that returns a list."""
         request = Request("GET", path, {"limit": self._page_size(limit, maximum), **params})
-        return Paged(request, self._page, limit)
+        return Limited(Paged(request, self._page), limit)
 
-    def _one(self, path: str, params: dict[str, Any]) -> Node[Item]:
+    def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for an endpoint that returns one object, or 404."""
-        return Paged(Request("GET", path, params), self._page)
+        return Skippable(Paged(Request("GET", path, params), self._page))
 
     def _tagged(self, tag: Any, limit: int | None, options: dict[str, Any]) -> Node[Item]:
-        name = str(tag).lstrip("#")
-        return self._list(f"api/v1/timelines/tag/{_segment(name)}", limit, STATUSES, options)
+        path = f"api/v1/timelines/tag/{segment(_tag(tag))}"
+        return self._list(path, limit, STATUSES, options)
 
     def _thread(
         self,
         status_id: Any,
         part: str,
         limit: int | None,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
         *,
         direct: bool = False,
     ) -> Node[Item]:
@@ -470,34 +544,42 @@ class Mastodon(Client):
                 items = [i for i in items if str(i.get("in_reply_to_id")) == str(status_id)]
             return Page(items)
 
-        request = Request("GET", f"api/v1/statuses/{_segment(status_id)}/context", params)
-        return Paged(request, parse, limit)
+        request = Request("GET", f"api/v1/statuses/{segment(status_id)}/context", params)
+        return Limited(Paged(request, parse), limit)
 
     def _search(
-        self, kind: str, query: str, limit: int | None, params: dict[str, Any]
+        self, kind: str, query: str, limit: int | None, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for one kind of search result: ``accounts``, ``statuses`` or ``hashtags``."""
 
         def parse(response: Response) -> Page[Item]:
             items: list[Item] = list(response.json().get(kind) or [])
             # The API only pages a search for a signed-in user.
-            following = _after(response.request, len(items)) if self._signed_in else None
-            return Page(items, following)
+            if not self._signed_in:
+                return Page(items)
+            request = response.request
+            count = len(items)
+            if kind == "statuses" and items:
+                # Mastodon cuts a page of statuses to the limit before it
+                # leaves out those of blocked and muted accounts, so the next
+                # page starts as far on as this one asked for.
+                count = max(count, min(_number(request, "limit"), SEARCH))
+            return Page(items, _after(request, count))
 
+        # Without a token there is one page, and Mastodon leaves muted accounts out
+        # of a page after cutting it, so a request for fewer would lose results.
         request = Request(
-            "GET",
-            "api/v2/search",
-            {"q": query, "type": kind, "limit": self._page_size(limit, SEARCH), **params},
+            "GET", "api/v2/search", {"q": query, "type": kind, "limit": SEARCH, **params}
         )
-        return Paged(request, parse, limit)
+        return Limited(Paged(request, parse), limit)
 
-    def _resolve(self, url: str, params: dict[str, Any]) -> Node[Item]:
+    def _resolve(self, url: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for the status at an address on another server, fetched if need be."""
 
         def parse(response: Response) -> Page[Item]:
             found: list[Item] = list(response.json().get("statuses") or [])
             if not found:
-                raise self._fail(response, NotFoundError, message="no status at that address")
+                raise self._failure(response, NotFoundError, message="no status at that address")
             return Page(found[:1])
 
         request = Request(
@@ -505,91 +587,108 @@ class Mastodon(Client):
             "api/v2/search",
             {"q": url, "type": "statuses", "resolve": True, "limit": 1, **params},
         )
-        return Paged(request, parse)
+        return Skippable(Paged(request, parse))
+
+    def _account(self, acct: str, params: Mapping[str, Any]) -> Node[Item]:
+        """A node for one account by name."""
+        return self._one("api/v1/accounts/lookup", {"acct": acct, **params})
 
     def _acct(self, account: str) -> str:
         """The ``acct`` to look up for a name, an address or a profile URL."""
-        text = account.strip()
-        if text.startswith(("http://", "https://")):
-            parts = urlsplit(text)
-            segments = [segment for segment in parts.path.split("/") if segment]
-            if segments and segments[0].startswith("@"):
-                name = segments[0][1:]
-            elif len(segments) >= 2 and segments[0] == "users":
-                name = segments[1]
-            else:
-                raise ConfigurationError(f"{account!r} is not the address of a profile")
-            text = name if "@" in name else f"{name}@{parts.netloc}"
-        name, _, host = text.lstrip("@").partition("@")
+        found = address(account, "account", _ADDRESSES, "{host}")
+        name, _, host = handle(found["name"] if found else account).partition("@")
         if not name:
             raise ConfigurationError(f"{account!r} is not an account name")
+        if found:
+            host = host or found["host"]
         # Accounts of this instance are looked up by their bare name.
         return name if not host or host.lower() == self._host else f"{name}@{host}"
 
     # -- starting points -----------------------------------------------------
 
     def account(
-        self, account: str | None = None, *, id: str | None = None, **params: Any
+        self, account: str | None = None, *, id: str | None = None, params: Mapping[str, Any] = {}
     ) -> Accounts:
         """One account, by name or by id.
 
-        A name is ``user`` for an account on this instance and ``user@host``
-        for one on another server, with or without a leading ``@``. The
-        address of a profile page works too. The instance does not go looking
-        for an account on another server that it has never seen:
-        :meth:`search_accounts` with ``resolve=True`` does.
+        The instance does not go looking for an account on another server that
+        it has never seen: :meth:`search_accounts` with ``resolve`` does.
 
-        An ``id`` is the instance's own: the same account has a different id
-        on every instance. With ``id``, edges such as ``.statuses()`` skip
-        the lookup and go straight to their own request.
+        With ``id``, edges such as ``.statuses()`` skip the lookup and go
+        straight to their own request.
 
+        :param account: ``user`` for an account on this instance or
+            ``user@host`` for one on another server, with or without a leading
+            ``@``, or the address of a profile page.
+        :param id: The account's id on this instance, instead of a name. The
+            same account has a different id on every instance.
         :raises NotFoundError: When iterated, if the instance knows no such account.
         """
         if (account is None) == (id is None):
             raise ConfigurationError("give an account name or an id")
         if id is not None:
-            query = Accounts(self, self._one(f"api/v1/accounts/{_segment(id)}", params))
-            query._known = Fixed([{"id": str(id)}])
-            return query
+            node = self._one(f"api/v1/accounts/{segment(id)}", params)
+            return Accounts(self, node, known=Fixed([{"id": str(id)}]))
         acct = self._acct(str(account))
-        return Accounts(self, self._one("api/v1/accounts/lookup", {"acct": acct, **params}))
+        return Accounts(self, self._account(acct, params))
 
-    def status(self, status: str, **params: Any) -> Statuses:
+    def accounts(
+        self, accounts: Many = None, *, ids: Many = None, params: Mapping[str, Any] = {}
+    ) -> Accounts:
+        """Several accounts, by name or by id. Unknown ones are left out.
+
+        Names take a request each. Ids are looked up 40 at a time, come after
+        the names in the instance's own order, and need Mastodon 4.3 or newer.
+
+        :param accounts: Names or addresses, as for :meth:`account`.
+        :param ids: Ids of accounts on this instance.
+        """
+
+        def fetch(part: list[str]) -> Node[Item]:
+            return Paged(Request("GET", "api/v1/accounts", {"id[]": part, **params}), self._page)
+
+        names = map(self._acct, split_list(accounts))
+        nodes = [
+            several(names, lambda name: self._account(name, params)),
+            Lookup(Fixed(unique(map(str, split_list(ids)))), fetch, ACCOUNT_BATCH),
+        ]
+        return Accounts(self, Concat(nodes))
+
+    def status(self, status: str, /, *, params: Mapping[str, Any] = {}) -> Statuses:
         """One status, by id or by the address of its page.
 
-        An id is this instance's own, and an address on this instance has the
-        id in it. An address on another server is resolved through the
-        instance's search, which needs an access token and makes the instance
-        fetch the status if it does not have it.
+        An address on another server is resolved through the instance's search,
+        which needs an access token and makes the instance fetch the status if
+        it does not have it.
 
         Edges such as ``.replies()`` look the status up first, also when it is
         given by id: the id may be that of a boost, and then they follow the
         status it boosts.
 
+        :param status: The status's id on this instance, or the address of its
+            page. An address on this instance has the id in it.
         :raises ConfigurationError: For an address on another server when
             the client has no access token.
         :raises NotFoundError: When iterated, if there is no such status or
             it is not public.
         """
-        text = str(status).strip()
-        status_id: str | None = text
-        if text.startswith(("http://", "https://")):
-            parts = urlsplit(text)
-            if parts.netloc.lower() != self._host:
-                if not self._signed_in:
-                    raise ConfigurationError(
-                        f"{text} is on another server. Looking it up from {self._host} needs "
-                        f"an access_token; a client for {parts.netloc} can read it without one."
-                    )
-                return Statuses(self, self._resolve(text, params))
-            status_id = _status_id(parts.path)
-        if not status_id:
-            raise ConfigurationError(f"{status!r} is not a status id or the address of a status")
-        return Statuses(self, self._one(f"api/v1/statuses/{_segment(status_id)}", params))
+        text = str(filled(status)).strip()
+        found = address(text, "server", _ADDRESSES)
+        if found and found["host"] != self._host:
+            if not self._signed_in:
+                raise _CredentialsError(
+                    f"{text} is on another server. Looking it up from {self._host} needs "
+                    f"an access_token; a client for {found['host']} can read it without one."
+                )
+            url = text if "://" in text else f"https://{text}"
+            return Statuses(self, self._resolve(url, params))
+        status_id = named(text, "status", _ADDRESSES, self._host)
+        return Statuses(self, self._one(f"api/v1/statuses/{segment(status_id)}", params))
 
     def hashtag(
         self,
         tag: str,
+        /,
         *,
         limit: int | None = None,
         local: bool = False,
@@ -598,14 +697,17 @@ class Mastodon(Client):
         any: Many = None,
         all: Many = None,
         none: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Public statuses with a hashtag, newest first.
+
+        Mastodon goes by the first four hashtags in each of ``any``, ``all``
+        and ``none``, and ignores the rest.
 
         :param tag: The hashtag, with or without the ``#``.
         :param limit: Most statuses to return.
         :param local: Only statuses posted on this instance.
-        :param remote: Only statuses from other servers.
+        :param remote: Only statuses from other servers. Not with ``local``.
         :param only_media: Only statuses with media attached.
         :param any: Also statuses with any of these hashtags.
         :param all: Only statuses that have all of these hashtags too.
@@ -621,31 +723,38 @@ class Mastodon(Client):
         local: bool = False,
         remote: bool = False,
         only_media: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """The instance's public timeline, newest first.
 
-        An instance can close this timeline to visitors, or to everyone but
-        its moderators. Then the request fails with
+        An instance can close this timeline to visitors, or to everyone but its
+        moderators. Then the request fails with
         :class:`~socialreaper.AuthenticationError`, or returns nothing even
-        with a token. The setting is under
-        ``configuration.timelines_access`` in ``fetch("api/v2/instance")``.
+        with a token. The setting is under ``configuration.timelines_access``
+        in what ``api/v2/instance`` answers.
 
         :param limit: Most statuses to return.
         :param local: Only statuses posted on this instance.
-        :param remote: Only statuses from other servers.
+        :param remote: Only statuses from other servers. Not with ``local``.
         :param only_media: Only statuses with media attached.
         """
-        options = {**_flags(local=local, remote=remote, only_media=only_media), **params}
+        options = {**_timeline_options(local, remote, only_media), **params}
         return Statuses(self, self._list("api/v1/timelines/public", limit, STATUSES, options))
 
     def search_accounts(
-        self, query: str, *, limit: int | None = None, resolve: bool = False, **params: Any
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        resolve: bool = False,
+        params: Mapping[str, Any] = {},
     ) -> Accounts:
         """Accounts whose name, display name or bio matches ``query``.
 
         Without a token the API gives the first 40 and no more.
 
+        :param query: Text to look for, or the address of an account, such as
+            ``user@host``.
         :param limit: Most accounts to return.
         :param resolve: If ``query`` is the address of an account on another
             server that the instance has not seen, fetch it. Needs a token.
@@ -654,20 +763,27 @@ class Mastodon(Client):
         return Accounts(self, self._search("accounts", query, limit, options))
 
     def search_statuses(
-        self, query: str, *, limit: int | None = None, account_id: str | None = None, **params: Any
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        account_id: str | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Statuses whose text matches ``query``, newest first.
 
         Needs a token, and an instance with full-text search set up. Without
-        either the result is empty. It covers public statuses of accounts
-        that opted in to being searched, plus the token owner's own statuses,
-        mentions, favourites and bookmarks. The query takes operators such as
-        ``from:user``, ``has:media``, ``language:en``, ``before:2026-01-01``
-        and ``after:2025-01-01``.
+        either the result is empty. It covers public statuses of accounts that
+        opted in to being searched, plus the token owner's own statuses,
+        mentions, favourites and bookmarks.
 
+        :param query: Text to look for. It takes operators such as
+            ``from:user``, ``has:media``, ``language:en``,
+            ``before:2026-01-01`` and ``after:2025-01-01``.
         :param limit: Most statuses to return.
         :param account_id: Only statuses by the account with this id.
         """
+        refuse_empty(account_id=account_id)
         options = {"account_id": account_id, **params}
         return Statuses(self, self._search("statuses", query, limit, options))
 
@@ -677,33 +793,36 @@ class Mastodon(Client):
         *,
         limit: int | None = None,
         exclude_unreviewed: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Tags:
         """Hashtags whose name matches ``query``.
 
         Without a token the API gives the first 40 and no more.
 
+        :param query: Text to look for in the names of hashtags.
         :param limit: Most hashtags to return.
         :param exclude_unreviewed: Only hashtags the instance's moderators have approved.
         """
         options = {**_flags(exclude_unreviewed=exclude_unreviewed), **params}
         return Tags(self, self._search("hashtags", query, limit, options))
 
-    def trending_tags(self, *, limit: int | None = None, **params: Any) -> Tags:
+    def trending_tags(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Tags:
         """Hashtags that are being used more than usual, strongest trend first.
 
         :param limit: Most hashtags to return.
         """
         return Tags(self, self._list("api/v1/trends/tags", limit, TRENDS, params))
 
-    def trending_statuses(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def trending_statuses(
+        self, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Statuses:
         """Statuses that are being boosted and favourited more than usual.
 
         :param limit: Most statuses to return.
         """
         return Statuses(self, self._list("api/v1/trends/statuses", limit, STATUSES, params))
 
-    def trending_links(self, *, limit: int | None = None, **params: Any) -> Links:
+    def trending_links(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Links:
         """Links that are being shared more than usual.
 
         :param limit: Most links to return.
@@ -715,15 +834,15 @@ class Mastodon(Client):
         *,
         limit: int | None = None,
         local: bool = False,
-        order: str = "active",
-        **params: Any,
+        sort: Literal["active", "new"] = "active",
+        params: Mapping[str, Any] = {},
     ) -> Accounts:
         """Accounts that chose to be listed in the instance's profile directory.
 
         :param limit: Most accounts to return.
         :param local: Only accounts of this instance.
-        :param order: ``active`` for most recently active first, ``new`` for
+        :param sort: ``active`` for most recently active first, ``new`` for
             newest accounts first.
         """
-        options = {**_flags(local=local), "order": order, **params}
+        options = {**_flags(local=local), "order": sort, **params}
         return Accounts(self, self._list("api/v1/directory", limit, ACCOUNTS, options))

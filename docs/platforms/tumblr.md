@@ -52,7 +52,7 @@ A blog's photo posts from 2025, oldest first, saved to CSV:
 from socialreaper.tools import write_csv
 
 photos = tumblr.blog("staff").posts(
-    type="photo", after="2025-01-01", before="2026-01-01", sort="asc"
+    type="photo", since="2025-01-01", until="2026-01-01", order="asc"
 )
 write_csv(photos, "staff-photos-2025.csv")
 ```
@@ -67,8 +67,11 @@ for note in tumblr.post("staff", 818408523445731328).notes(mode="conversation"):
 Every note on a blog's 20 most recent posts, each with the id of its post:
 
 ```python
-notes = tumblr.blog("engineering").posts(limit=20).notes().with_parent("post_id")
+notes = tumblr.blog("engineering").posts(limit=20).notes().with_parent("parent_post_id")
 ```
+
+A reblog already has a `post_id`, which is the id of the reblog, so the key
+has to be another one.
 
 Posts with a tag, asynchronously:
 
@@ -81,19 +84,25 @@ async for post in tumblr.tagged("landscape photography", limit=200):
 
 | Starting point | Returns |
 | --- | --- |
-| `blog(name, fields=None)` | blogs |
+| `blog(name, fields=None)`, `blogs(names, fields=None)` | blogs |
 | `post(blog, id)` | posts |
-| `tagged(tag, before=None)` | posts |
+| `tagged(tag, until=None)` | posts |
 
 | From | Edges |
 | --- | --- |
-| blogs | `posts(type=, tag=, before=, after=, sort=)`, `likes(before=, after=)` |
+| blogs | `posts(type=, tag=, since=, until=, order=)`, `likes(since=, until=)` |
 | posts | `notes(mode="all")` |
 
 A blog can be given as its name (`staff`), its hostname (`staff.tumblr.com`
-or a custom domain), its `t:...` UUID from a `uuid` field, or its URL.
+or a custom domain), its `t:...` UUID from a `uuid` field, or its URL. `post()`
+takes the blog and then the id of the post, which can be given as the post's URL:
+`tumblr.post("staff", "https://www.tumblr.com/staff/<id>")`. The URL of a post or
+of a page such as `/archive` is refused for a blog.
+
 `blog(...)` and `post(...)` skip their own request when only their edges are
 used: `tumblr.blog("staff").posts()` asks for the posts and nothing else.
+`blogs(...)` asks for each blog first, one request each, and leaves out those that
+do not exist.
 
 `posts()`, `post()`, `likes()` and `tagged()` return posts in the Neue Post
 Format unless `npf=False` is passed. In that format every post has `type:
@@ -106,8 +115,9 @@ format as well as it can and labels nearly all of them `text`.
 
 `posts(type=...)` filters by the kind of post: `text`, `photo`, `quote`,
 `link`, `chat`, `audio`, `video` or `answer`. `tag` takes one tag, or up to
-four that a post must all have. `before` and `after` take a `datetime`, a
-`date`, a date or time as text, or Unix seconds.
+four that a post must all have. `since` and `until` take a `datetime`, a
+`date`, a date or time as text, or Unix seconds. Neither is inclusive: posts
+come from after `since` and before `until`.
 
 `limit` is the most items to return. A request asks for as many posts as
 `limit` needs, up to Tumblr's cap of 20. The client's `page_size` option sets
@@ -171,8 +181,9 @@ that Tumblr features. 2.0 uses `featured_timestamp` where a post has one.
   same second as the last post of a page can be skipped.
 - `tagged()` returns only part of what Tumblr's own tag pages show, not always
   in order. A post that comes too early is sent again on a later page, and the
-  client leaves the repeat out. A tag that Tumblr features, such as `gif`,
-  returns the featured posts, which can be years old.
+  client leaves the repeat out, also in `paginate("tagged", ...)`. A tag that
+  Tumblr features, such as `gif`, returns the featured posts, which can be
+  years old.
 - `likes()` works for blogs that share their likes (`share_likes` in the
   blog's information) and raises `ForbiddenError` for the rest.
 - A blog or post that does not exist raises `NotFoundError`. An endpoint that

@@ -54,10 +54,99 @@ youtube.channel("@BBCNews").videos().limit(50).comments(limit=100)
 ```
 
 A limit stops the requests as well as the results: no page is fetched that
-the limit does not need.
+the limit does not need. A negative limit raises `ConfigurationError`.
 
 Without a limit a step yields everything the API has, which can be a great
 many requests. Platforms that charge per item make `limit` mandatory.
+
+## Several values
+
+An argument that takes several values takes a list. Ids, account names,
+language codes and tags can also be one string with commas in it:
+
+```python
+twitch.streams(language=["en", "de"])
+twitch.streams(language="en,de")
+```
+
+The names of games and categories cannot, since some have a comma of their own,
+such as "Warhammer 40,000".
+
+## Several accounts
+
+Next to the starting point for one account, every platform but Pinterest has one
+for several: `channels()` on YouTube and Kick, `users()` on GitHub, Hacker News,
+Stack Exchange, Twitch and X, `profiles()` on Bluesky and Threads, `accounts()` on
+Mastodon, `blogs()` on Tumblr and `pages()` on Facebook. GitHub also has `orgs()`
+and `repos()`. They return the same kind of query, so the same steps follow. This
+puts the latest 50 videos of three channels in one CSV file:
+
+```python
+from socialreaper.tools import write_csv
+
+videos = youtube.channels(["@BBCNews", "@NASA", "@veritasium"]).videos(limit=50)
+columns = ["snippet.channelTitle", "snippet.title", "statistics.viewCount"]
+write_csv(videos, "videos.csv", fields=columns)
+```
+
+The limit of a step counts for each account, and a name that is given twice counts
+once. Where items do not say whose they are, `with_parent()` adds it (see
+[](#keeping-track-of-parents)).
+
+An account that does not exist is left out. Other errors stop the query as they do
+for one account, also in the middle of the list, and
+[resuming](resuming.md) continues at that account.
+
+Some platforms look up many accounts in one request. The others, which are
+Facebook, GitHub, Hacker News, Threads, Tumblr and in part Mastodon and YouTube,
+take a request for each account before those of the steps that follow. There a
+warning in the log says which account was left out, and
+{meth}`~socialreaper.Query.raise_errors` makes it an error.
+
+## Date ranges
+
+Steps that can be narrowed to a stretch of time take `since`, `until` or
+both, on every platform:
+
+```python
+stackexchange.questions(tagged="pandas", since="2026-11-01", until="2026-12-01")
+github.repo("cli/cli").commits(since=datetime(2026, 11, 1, tzinfo=UTC))
+```
+
+They take a `datetime`, a `date`, a string such as `"2026-11-01"` or
+`"20261101"`, or seconds since 1970 as `time.time()` gives them, also as a
+string. A `datetime` without a time zone is taken as UTC, and a `date` as its
+midnight in UTC. An `int` or `float` is always seconds, however many digits it
+has.
+
+Fractions of a second in a `datetime` or a number are dropped, at both ends, so
+two ranges still meet where one's `until` is the other's `since`.
+
+A string that is none of these goes to the API as it is, except on Hacker News,
+where it raises `ConfigurationError`. Facebook and Threads read words such as
+`"yesterday"` themselves, and dates such as `"2026-11-01"` too. An empty string,
+eight digits that are no date, a year alone such as `"2026"` and a time in
+milliseconds raise `ConfigurationError` everywhere.
+
+The APIs differ on whether something from exactly that time is included, and
+socialreaper does not shift the times to make them agree. Most include
+`since` and leave out `until`. GitHub includes both, and Tumblr leaves out both.
+Each argument's description says which it is, except on `insights()` of Facebook
+and Threads, where it is not known.
+
+## Sorting
+
+Where the API gives a choice, `sort` is what a step sorts by and `order` is the
+direction, `"asc"` or `"desc"`:
+
+```python
+stackexchange.questions(tagged="pandas", sort="votes", order="desc")
+youtube.search("solar eclipse", sort="viewCount")
+tumblr.blog("staff").posts(order="asc")  # oldest first
+```
+
+Many steps have only one of the two. The values of `sort` are the API's own, and
+each step's description lists them.
 
 ## Getting the results
 
@@ -71,7 +160,16 @@ items = query.collect()
 
 # The first item, or None
 item = query.first()
+
+# The only item
+user = x.user("NASA").one()
 ```
+
+{meth}`~socialreaper.Query.one` is for a query that has one item, such as a
+single user or post. It raises {class}`~socialreaper.NotFoundError` where
+`first()` returns `None`, so its result can be used without a check:
+`x.user("NASA").one()["id"]`. If the query has more than one item it raises
+{class}`~socialreaper.ConfigurationError`.
 
 A query can be iterated more than once. Each time starts from the beginning
 and makes its requests again.
@@ -86,6 +184,7 @@ async for item in query:
 
 items = await query.acollect()
 item = await query.afirst()
+user = await x.user("NASA").aone()
 ```
 
 Clients are the same class either way. Use `async with` (or call
@@ -112,24 +211,26 @@ lost. Pass `return_exceptions=True` to get every result, errors included.
 
 ## Extra API parameters
 
-Friendly keyword arguments cover the common options. Any other keyword is
-passed to the API as it is, so nothing the API accepts is out of reach:
+The arguments of a step cover the common options. Any other parameter of the
+API goes in the dictionary `params`:
 
 ```python
-twitch.streams(language="en", first=50)  # `first` is Twitch's own page-size parameter
+twitch.streams(language="en", params={"first": 50})  # `first` is Twitch's own page size
 ```
 
-- If a keyword is the API's own name for something a friendly argument also
-  sets, the keyword wins.
-- `limit` always means the most items to return. Where an API has its own
-  parameter called `limit`, it is the page size, which the client's
+- A parameter is sent under the name you give it, and nothing checks that the
+  API knows that name. An argument that the step does not have, such as
+  `exclude_replys` or another platform's `start_time`, is a `TypeError`.
+- If `params` has the API's own name for something that an argument also sets,
+  the one in `params` wins. Its value is not converted: Stack Exchange's own
+  `{"fromdate": 1767225600}` works, but a `datetime` has to be given as `since`.
+- The argument `limit` is always the most items to return. Where an API has a
+  parameter of its own called `limit`, that is the page size, which the client's
   `page_size` option sets.
 - Paging parameters, such as cursors and offsets, set where the first page
   starts; the query takes care of the pages after it.
-- A keyword that looks like a misspelling of one of the method's arguments,
-  such as `exclude_replys`, is still sent but gives a warning, and so does
-  `limit` on a method that has none. To stop after a number of items there,
-  use `.limit(n)`.
+- Some steps have no `limit`. To stop after a number of items there, use
+  `.limit(n)`.
 
 ## Keeping track of parents
 
@@ -141,6 +242,15 @@ parent's id to each result:
 for comment in youtube.search("eclipse", limit=10).comments(limit=20).with_parent("video_id"):
     print(comment["video_id"], comment["id"])
 ```
+
+It goes after the last step, whose results get the key. A further step after it
+raises {class}`~socialreaper.ConfigurationError`, because the results of that
+step would not have the key. So does `with_parent()` itself on a query whose
+items come from no other items, such as `youtube.search("eclipse")`.
+
+Choose a key that the items do not have yet. An item that already has
+something else under the key, such as its own id under `id`, stops the query
+with a `ConfigurationError` instead of losing it.
 
 ## Choosing values and items
 
@@ -168,8 +278,9 @@ for comment in comments:
 
 A number in a path is a position in a list, counted from 0, so
 `"snippet.tags.0"` is the first tag. A path that an item does not have gives
-`None`, so every result has the same keys. Keep an id among the values: a
-resumed collection can deliver an item twice, and the id is how to tell.
+`None`, so every result has the same keys. Keep an id among the values. A
+resumed collection can give an item again, after a crash or where a list with
+numbered pages has changed, and the id is how to tell. See [](resuming.md).
 
 To read one value in code of your own, {func}`socialreaper.tools.get` takes
 the same paths, and returns `None`, or a default you give, where there is
@@ -203,22 +314,103 @@ for thread in busy.comments(limit=20):
 A step's own `limit` counts the items before `where` tests them, and a
 `.limit()` after `where` counts the items it keeps.
 
+`where` reads the list to its end, because an item to keep can come after any
+number of others. {meth}`~socialreaper.Query.take_while` stops at the first item
+that its function does not accept and requests nothing after it. Use it on a
+list that is sorted newest first and has no date filter, such as an account's
+statuses on Mastodon, a user's submissions on Hacker News or an account's posts
+on Bluesky:
+
+```python
+statuses = mastodon.account("Mastodon").statuses()
+for status in statuses.take_while(lambda status: status["created_at"] >= "2026-11-01"):
+    ...
+```
+
+- An item that is out of order stops it too. On some lists that is a pinned
+  post, which comes first however old it is, and nothing after it is read. Let
+  the function accept pinned posts, or leave them out of the list. On Bluesky
+  they are left out unless you ask for them with `include_pins=True`. The
+  `reason` of one then has a `$type` that ends in `reasonPin`.
+- On the posts of several accounts it stops at the first old post of the first
+  account, and the other accounts are left out. Make a query for each account
+  instead.
+- A `.resumable()` query that it has stopped is finished, and a later run
+  collects nothing, also if the function would accept more by then.
+
 The result of each is still a query, which a generator expression around the
 query is not. It works with `async for`, `.limit()` and `.resumable()`, and
 the writers in `socialreaper.tools` add to their file when it continues an
 earlier run (see [](resuming.md)).
 
-- `where` keeps the query's steps. `map` and `select` return a plain
+- `where` and `take_while` keep the query's steps. `map` and `select` return a plain
   {class}`~socialreaper.Query`, because steps such as `.comments()` read
   items as the API returned them, so those steps go first.
   `with_parent()` goes before them too, since their results need not keep
   the key it adds; after them it raises
   {class}`~socialreaper.ConfigurationError`.
-- The functions given to `map` and `where` run as each item arrives, in
-  `for` and in `async for` alike, so they must be ordinary functions, not
+- The functions given to `map`, `where` and `take_while` run as each item arrives,
+  in `for` and in `async for` alike, so they must be ordinary functions, not
   `async def`. If one raises, the query stops at that item, and resuming
   comes back to the same item. Let the function cope with missing data
   itself, as `select` does.
+
+## The same values on every platform
+
+Every platform has its own names for things: a post's author is
+`author.handle` on Bluesky and `snippet.channelTitle` on a YouTube video.
+{meth}`~socialreaper.Query.common` turns posts, comments and the like into
+dictionaries with the same six keys, so that those of several platforms fit
+into one table:
+
+```python
+import itertools
+
+posts = bluesky.search("solar eclipse", limit=100).common()
+stories = hackernews.search("solar eclipse", limit=100).common()
+write_csv(itertools.chain(posts, stories), "eclipse.csv")
+```
+
+| Key | Value |
+| --- | --- |
+| `platform` | The name of the platform, such as `bluesky`. |
+| `id` | The item's id, as text also where the API has a number. |
+| `url` | The address of its page. |
+| `author` | Who posted it: the name that the platform tells accounts apart by, or the name that is shown where the item has no other. |
+| `created_at` | When it was posted, in UTC and to the second: `2026-01-31T09:30:00Z`. |
+| `text` | What it says. If it has a title, that comes first, then an empty line and the text under it. An item with only a title has that as its text. |
+
+A value that an item does not have is `None`. Nothing more is requested for
+it, so ask for the fields you need in the step before. The text is the API's
+own, and the table says where that is HTML.
+
+| Platform | Items | What to know |
+| --- | --- | --- |
+| Bluesky | posts | A repost in a feed is given as the original post. |
+| Facebook | posts, comments, photos, videos | Only the fields that were asked for are there. `author` needs `from`, `created_at` needs `created_time`, and `url` needs `permalink_url`, or `link` for a photo. |
+| GitHub | issues, pull requests, comments on them, discussions | The text is Markdown. |
+| Hacker News | stories, comments and the rest | `url` is the page on Hacker News. What a story links to is not among the values. The text is HTML. |
+| Mastodon | statuses | A boost is given as the status that was boosted. The text is HTML, without the content warning. |
+| Pinterest | pins | `url` is the pin's own page. `author` is the owner of the board. |
+| Stack Exchange | questions, answers, comments | `author` is the display name, which several users can share. Bodies are HTML, and characters such as `&` are encoded in titles and names too. `url` of a comment needs a [filter](../platforms/stackexchange.md#filters) with `comment.link`. |
+| Threads | posts, replies | `author` is the username. |
+| Tumblr | posts | A reblog is a post of its own, and its text is what the blog added. With `npf=False` the text is HTML. |
+| Twitch | videos, clips | `author` of a clip is the display name of who made it. |
+| X | posts | `author` is the username with `expansions="author_id"`, which can cost more, and otherwise the id. `&`, `<` and `>` are encoded in the text. A repost is a post of its own. |
+| YouTube | videos, search results, uploads, items of playlists, comments, replies | `author` is the name of the channel. An item of a playlist is given as the video. What `replies()` gives does not name the video, so `url` is `None`. |
+
+```python
+fields = ["id", "from", "created_time", "message", "permalink_url"]
+posts = facebook.page("YourPage").posts(limit=100, fields=fields).common()
+```
+
+- Other items, such as users, tags and live streams, raise
+  {class}`~socialreaper.ConfigurationError` before anything is requested. The
+  message names the steps that give items with these values. Kick has none.
+- As with `select`, the result is a plain {class}`~socialreaper.Query`, so
+  other steps go before `common()`, and so does `with_parent()`. Its key is
+  kept next to the six. `common()` itself goes before `map` and `select`.
+- A `.resumable()` query can be continued with `common()` or without it.
 
 ## When one parent fails
 
@@ -231,6 +423,20 @@ instead and logs a warning:
 ```python
 query = facebook.page("YourPage").posts(limit=200).comments().skip_errors()
 ```
+
+It covers the whole chain wherever it stands, so
+`posts().skip_errors().comments()` is the same as
+`posts().comments().skip_errors()`. That includes the account, post or other
+item that the query starts from. If that is missing there is nothing to carry on
+with, and the query ends without items:
+
+```python
+mastodon.account("nobody").statuses().skip_errors().collect()  # [], and a warning
+```
+
+A list or a search that the query starts from is not covered. If one of its
+pages fails, the error stops the query, because everything after that page
+would be missing.
 
 Without arguments it skips {class}`~socialreaper.NotFoundError` and
 {class}`~socialreaper.ForbiddenError`. Pass other error classes to choose, or
@@ -252,10 +458,14 @@ query = facebook.page("YourPage").posts(limit=200).comments().skip_errors(note)
 Errors that affect everything are never skipped: bad credentials, throttling
 and quotas, and network failures.
 
+The query's iterator counts the parents that were skipped, and has the ids and
+errors of the first 100. See [](resuming.md#why-a-run-stopped).
+
 Some edges skip a failure that is normal for them without being asked, such
 as YouTube's `comments()` on a video with comments turned off; their
 documentation says so. {meth}`~socialreaper.Query.raise_errors` turns that
-off, so the first error stops the query.
+off, so the first error stops the query. It counts for the steps before it, so
+call it last.
 
 `with_parent()` works on steps that fetch each parent's items separately.
 Steps that look up many parents in one request raise

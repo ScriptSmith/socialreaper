@@ -14,16 +14,18 @@ Before raising anything, a client:
 - **sits out throttling**: when the platform answers "too many requests", it
   waits as long as the platform says and tries again. When the platform
   names no wait, the client waits 5 seconds, then 10, doubling each time. A
-  wait of under a second is taken once, and the doubling waits apply after
-  that;
+  request that is throttled again after the wait that the platform named waits
+  at least that long too: 10 seconds the second time, then 20;
 - **renews** credentials that expire, where the platform issues short-lived
   tokens. When the service that issues them is down or busy, that request
   is retried like any other.
 
 All of this is logged under the `socialreaper` logger: waits for rate limits
 and throttling at `INFO`, retries after a failure at `WARNING`, and every
-request at `DEBUG`. Python prints warnings to standard error even when
-logging is not set up. To see the rest:
+request at `DEBUG`. A parent that a query skips, a list that ends at a cap of the
+platform and a search that ran out of time are warnings too, and the query's iterator
+says the same afterwards (see [](resuming.md#why-a-run-stopped)). Python prints
+warnings to standard error even when logging is not set up. To see the rest:
 
 ```python
 import logging
@@ -33,9 +35,8 @@ logging.getLogger("socialreaper").setLevel(logging.INFO)
 ```
 
 Setting the level of the `socialreaper` logger alone keeps out the HTTP
-library's own log, which lists every URL. socialreaper's log never contains
-credentials. It also hides keys in the URLs the HTTP library logs, but other
-libraries' logs are out of its reach.
+library's own log, which lists every URL. Neither log shows the credentials that
+you give to a client. The logs of other libraries are out of socialreaper's reach.
 
 For a progress display of your own, `client.stats` counts the requests and
 retries so far and says what the client is waiting for, and until when:
@@ -94,8 +95,10 @@ refill them.
 Any function that takes the error and the number of times this request has
 failed (1 the first time) can be the policy instead. It is asked about
 throttling too, with a {class}`~socialreaper.RateLimitError`, and a `None`
-for that raises the error at once instead of waiting. So hand the errors the
-function does not decide itself to a `Retry`:
+for that raises the error at once instead of waiting. The client's later
+requests still wait for the throttle to pass, or raise at once if it lasts
+longer than `max_wait`. So hand the errors the function does not decide
+itself to a `Retry`:
 
 ```python
 from socialreaper import NetworkError, Retry, ServerError
@@ -112,13 +115,14 @@ def patient(error, attempt):
 youtube = YouTube.from_env(retry=patient)
 ```
 
-Whatever the policy returns for a throttle, the client waits at least as long
-as the API asked.
+Whatever the policy returns, for throttling or any other failure, the client
+waits at least as long as the API asked.
 
 What happens when a retried request still fails is a separate choice, made
 on the query: by default the error stops it with a checkpoint to continue
 from (see [](resuming.md)), and {meth}`~socialreaper.Query.skip_errors` moves
-on to the next parent instead. See [](queries.md).
+on to the next parent instead, or ends the query without items if what it
+starts from is missing. See [](queries.md).
 
 ## Exceptions
 
@@ -130,17 +134,23 @@ Everything socialreaper raises derives from
 | --- | --- | --- |
 | {class}`~socialreaper.NetworkError` | No response: connection failure or timeout, after retries. | Yes |
 | {class}`~socialreaper.ServerError` | The API failed (5xx), after retries, or asked for a wait longer than `max_wait`. | Yes |
-| {class}`~socialreaper.RateLimitError` | Throttled, and the wait is longer than `max_wait`. `retry_after` says how long. | Yes, after `retry_after` |
+| {class}`~socialreaper.RateLimitError` | Throttled, and the client has waited as long as its settings allow: the next wait is longer than `max_wait`, or the request was throttled more often than the retry policy waits out (`throttles` in `Retry`). `retry_after` says how long to wait. | Yes, after `retry_after` |
 | {class}`~socialreaper.QuotaExceededError` | A daily or monthly quota or a spending cap is used up. A kind of `RateLimitError`. | When the quota resets |
 | {class}`~socialreaper.AuthenticationError` | Credentials are missing, wrong or expired. | No |
 | {class}`~socialreaper.ForbiddenError` | Credentials are fine but may not do this. | No |
 | {class}`~socialreaper.NotFoundError` | The thing asked for does not exist or is hidden. | No |
 | {class}`~socialreaper.BadRequestError` | The API rejected a parameter. | No |
+| {class}`~socialreaper.BlockedError` | The service refuses the client as a whole, for example its network address, and would refuse any other request too. | No |
 | {class}`~socialreaper.ResponseError` | The API answered with something unreadable. | Maybe |
+| {class}`~socialreaper.SchemaError` | An answer lacks something the client depends on, such as the cursor of the next page, or a list leads back to pages that it has given. The API has changed, or a GraphQL query does not ask for what is needed. A kind of `ResponseError`. | No, look for a newer version of socialreaper or correct the query |
 
-The last four of the "no" rows share the base class
-{class}`~socialreaper.FatalApiError`. Problems found before any request, such
-as a missing credential, raise {class}`~socialreaper.ConfigurationError`.
+The rows from `AuthenticationError` to `BlockedError` share the base class
+{class}`~socialreaper.FatalApiError`. A mistake in the arguments or the
+settings, such as a missing credential, raises
+{class}`~socialreaper.ConfigurationError`, which is no `ApiError`. Nearly all
+are found before any request. A few show only while a query runs, such as a
+function given to `where` that returns something to await.
+The command line has an exit status for each kind, listed in [](cli.md).
 
 An `ApiError` carries what you need to act on it:
 
@@ -153,14 +163,30 @@ except RateLimitError as error:
     print("try again in", error.retry_after, "seconds")
 except ApiError as error:
     print(error.platform, error.status, error.code, error.message)
-    print(error.request.describe())  # the request, without credentials
+    if error.request is not None:
+        print(error.request.describe())  # the request, without credentials
 ```
 
-Error messages, logs and `error.request` never contain the credentials the
-client adds. A credential you pass as a parameter yourself stays in
-`error.request` as you gave it, but messages and logs hide the values of
-parameters with names such as `access_token`, `key` and `input_token`,
-whether you gave them in `params` or wrote them into the URL.
+`error.request` and `error.response` are `None` where there was none, as in the
+`NotFoundError` of `one()` on a query without items.
+
+Error messages and logs never contain the credentials that you gave to the client,
+and neither does the log of httpx. They have `REDACTED` in their place, also where the
+API repeats a credential in its answer or in its link to the next page.
+`error.response` holds the answer as it came.
+
+The client goes by the values that it holds. A token that you put into `params=`,
+`headers=` or `json=` yourself is like any other value to it, and can show in errors,
+logs and checkpoints. Give it to the client if you can. The plain `Client` takes an
+`auth`, such as {class}`~socialreaper.auth.BearerAuth`, for an API that has no client
+here.
+
+A URL with a user name or a password in it, as in `https://user:password@host`,
+raises `ConfigurationError`, and the message shows no part of it. Give them to the
+client instead: `Client(BasicAuth("user", "password"), base_url="https://host")`. If
+an API gives such a URL as the next page or in a redirect, the query stops with a
+`ResponseError` or a `NetworkError`. The address of a `proxy` can have a password. In
+it, `/` is written `%2F`, `?` is `%3F` and `#` is `%23`.
 
 Credentials lose any whitespace around them, such as the line break at the
 end of a token read from a file. One with a line break or another control

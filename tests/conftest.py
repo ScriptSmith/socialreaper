@@ -4,17 +4,22 @@ Every platform test runs twice, once through the synchronous API and once
 through the asynchronous one, against the same recorded cassette. By default
 nothing touches the network.
 
-Cassettes are not committed: they stay on the machine that recorded them,
-and a recorded test without its cassette is skipped. ``pytest --record``
-calls the real APIs with the credentials in ``.env`` and rewrites the
-cassettes of the tests that run. ``pytest --live`` calls the real
-APIs and leaves the cassettes alone. ``pytest --anonymise`` applies each
-test's anonymiser to cassettes recorded before it had one.
+Recordings are never committed: they stay in ``tests/cassettes`` on the
+machine that made them. A test without one replays the cassette written by
+hand in ``tests/handwritten``, and is skipped if there is none either.
+``pytest --record`` calls the real APIs with the credentials in ``.env`` and
+rewrites the recordings of the tests that run. ``pytest --live`` calls the
+real APIs and leaves the recordings alone. ``pytest --anonymise`` applies each
+test's anonymiser to recordings made before it had one. None of them writes to
+``tests/handwritten``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
+import io
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -24,8 +29,6 @@ import pytest
 
 from socialreaper import Client, ConfigurationError, Query, credentials
 from socialreaper.testing import (
-    Anonymiser,
-    Cassette,
     RecordingTransport,
     ReplayTransport,
     Scrubber,
@@ -33,8 +36,16 @@ from socialreaper.testing import (
 )
 from socialreaper.transport import HttpxTransport
 
+from .anonymiser import Anonymiser, Recording
+
 ROOT = Path(__file__).parent.parent
 CASSETTES = Path(__file__).parent / "cassettes"
+HANDWRITTEN = Path(__file__).parent / "handwritten"
+#: Why a test without a cassette is skipped. The same for each, so that -ra counts them.
+NO_CASSETTE = (
+    "no cassette for a recorded test; recordings are not in git, "
+    'see "Tests" in docs/development/index.md'
+)
 
 C = TypeVar("C", bound=Client)
 T = TypeVar("T")
@@ -65,6 +76,72 @@ def _private_cache(
 ) -> None:
     """Keep downloaded OpenAPI descriptions out of the real cache directory."""
     monkeypatch.setenv("SOCIALREAPER_CACHE_DIR", str(tmp_path_factory.mktemp("cache")))
+
+
+@pytest.fixture
+def temporary(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty temporary directory, for this process and those it starts."""
+    directory = tmp_path_factory.mktemp("temporary")
+    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+    monkeypatch.setenv("TMPDIR", str(directory))
+    return directory
+
+
+@pytest.fixture
+def small_temporary(temporary: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The same, with room for 80 bytes in each file."""
+
+    class Small(io.FileIO):
+        def write(self, data: Any) -> int:
+            room = 80 - self.seek(0, io.SEEK_END)
+            if room <= 0:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return super().write(bytes(data)[:room])
+
+    real = Path.open
+
+    def open_file(self: Path, mode: str = "r", buffering: int = -1, **options: Any) -> Any:
+        if buffering == 0 and self.parent == temporary:
+            return Small(self, mode)
+        return real(self, mode, buffering, **options)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    return temporary
+
+
+class Disk:
+    """What is left on the disk of ``small_disk``."""
+
+    room = 10**6
+
+
+@pytest.fixture
+def small_disk(monkeypatch: pytest.MonkeyPatch) -> Disk:
+    """A disk that is full once ``room`` more bytes have gone to files opened without a buffer."""
+    disk = Disk()
+
+    class Small(io.FileIO):
+        def write(self, data: Any) -> int:
+            data = bytes(data)[: disk.room]
+            if not data:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            disk.room -= len(data)
+            return super().write(data)
+
+        def truncate(self, size: int | None = None) -> int:
+            before = self.seek(0, io.SEEK_END)
+            disk.room += before - super().truncate(size)
+            return self.seek(0, io.SEEK_END)
+
+    real = Path.open
+
+    def open_file(self: Path, mode: str = "r", buffering: int = -1, **options: Any) -> Any:
+        if buffering == 0:
+            return Small(self, mode)
+        return real(self, mode, buffering, **options)
+
+    monkeypatch.setattr(Path, "open", open_file)
+    return disk
 
 
 @pytest.fixture(params=["sync", "async"])
@@ -98,6 +175,18 @@ def first(mode: str) -> Callable[[Query[T]], T | None]:
 
 
 @pytest.fixture
+def one(mode: str) -> Callable[[Query[T]], T]:
+    """Get a query's only item, synchronously or asynchronously."""
+
+    def one(query: Query[T]) -> T:
+        if mode == "sync":
+            return query.one()
+        return asyncio.run(query.aone())
+
+    return one
+
+
+@pytest.fixture
 def fetch(mode: str) -> Callable[..., Any]:
     """Call ``client.fetch`` or ``client.afetch``."""
 
@@ -125,6 +214,9 @@ def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[None]) ->
     report = yield
     if report.when == "call":
         item.stash[PASSED] = report.passed
+    if report.skipped and call.excinfo is not None and str(call.excinfo.value) == NO_CASSETTE:
+        # In one place, or -ra has a line for each test.
+        report.longrepr = (__file__, 1, NO_CASSETTE)
     return report
 
 
@@ -133,20 +225,21 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
     """Build a platform client wired to this test's cassette.
 
     ``make_client(YouTube, api_key="test-key")`` replays
-    ``tests/cassettes/youtube/<test name>.json`` with the placeholder
-    credentials given. Under ``--record`` or ``--live`` the synchronous run
-    uses the real credentials from ``.env`` instead, and is skipped if they
-    are not set. ``fixed`` holds constructor arguments that are not secret
-    and must be the same in both cases, such as an instance URL.
-    ``anonymise`` is the :class:`~socialreaper.testing.Anonymiser` that a
-    new recording goes through before it is saved.
+    ``tests/cassettes/youtube/<test name>.json``, or the file of that name in
+    ``tests/handwritten/youtube`` if there is no recording, with the
+    placeholder credentials given. Under ``--record`` or ``--live`` the
+    synchronous run uses the real credentials from ``.env`` instead, and is
+    skipped if they are not set. ``fixed`` holds constructor arguments that
+    are not secret and must be the same in both cases, such as an instance URL.
+    ``anonymise`` is the ``Anonymiser`` that a new recording goes through
+    before it is saved.
     """
     record = bool(request.config.getoption("--record"))
     live = bool(request.config.getoption("--live"))
     anonymise_old = bool(request.config.getoption("--anonymise"))
     node: Any = request.node
     clients: list[Client] = []
-    cassettes: list[tuple[Cassette, Anonymiser | None]] = []
+    cassettes: list[tuple[Recording, Anonymiser | None]] = []
     transports: list[Any] = []
 
     def make(
@@ -156,7 +249,8 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
         anonymise: Anonymiser | None = None,
         **placeholders: Any,
     ) -> C:
-        path = CASSETTES / cls.name / f"{node.originalname}.json"
+        name = Path(cls.name) / f"{node.originalname}.json"
+        recording = CASSETTES / name
         fixed = fixed or {}
         if (record or live) and mode == "sync":
             # The test credentials are the ones in .env, even if the shell
@@ -172,7 +266,7 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
             transports.append(transport)
             scrubber = Scrubber(secrets)
             if record:
-                cassette = Cassette(path)
+                cassette = Recording(recording)
                 cassettes.append((cassette, anonymise))
                 transport = RecordingTransport(transport, cassette, scrubber)
             client = cls(**real, transport=transport)
@@ -181,12 +275,18 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
         elif live:
             pytest.skip("--live runs each test once, synchronously")
         else:
+            path = recording if recording.is_file() else HANDWRITTEN / name
             if not path.is_file():
-                pytest.skip(f"no cassette at {path}; record one with: pytest --record")
+                pytest.skip(NO_CASSETTE)
             arguments = {**placeholders, **fixed}
             scrubber = Scrubber(_secret_values(placeholders))
-            cassette = Cassette.load(path)
-            if anonymise_old and anonymise is not None and not cassette.anonymised:
+            cassette = Recording.load(path)
+            if (
+                anonymise_old
+                and path == recording
+                and anonymise is not None
+                and not cassette.anonymised
+            ):
                 anonymise.cassette(cassette)
                 cassette.save()
             client = cls(**arguments, transport=ReplayTransport(cassette, scrubber))

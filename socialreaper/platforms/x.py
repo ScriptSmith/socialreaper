@@ -21,10 +21,9 @@ response. Nothing here asks for more than it was told to, which is why
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass, replace
-from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Unpack
-from urllib.parse import quote, urlsplit
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
+from urllib.parse import urlsplit
 
 from ..auth import BearerAuth
 from ..client import Client, ClientOptions
@@ -35,18 +34,42 @@ from ..exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import Concat, Fixed, Flow, Item, Node, Page, Paged, Query, State
+from ..query import (
+    Common,
+    Concat,
+    Fixed,
+    Item,
+    Limited,
+    Lookup,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+    _check_limit,
+)
 from ..ratelimit import RateLimit
-from ..util import chunks, listify, rfc3339, unique
+from ..util import (
+    When,
+    get,
+    handle,
+    listify,
+    named,
+    refuse_empty,
+    rfc3339,
+    segment,
+    split_list,
+    unique,
+)
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
 
 __all__ = ["X"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
 Ids = str | int | Iterable[str | int]
 
@@ -92,6 +115,19 @@ BATCH = 100
 #: The rate-limit bucket of full-archive search.
 ARCHIVE = "tweets/search/all"
 
+#: The hosts of X's website.
+SITES = ("x.com", "twitter.com")
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "user": ("/{username}",),
+    "post": (
+        "/{username}/status/{id:d}/*",
+        "/{username}/statuses/{id:d}/*",
+        "/i/web/status/{id:d}",
+        "/statuses/{id:d}",
+    ),
+}
+
 # Problem types that mean a quota or the money ran out, not a busy moment.
 _QUOTA = frozenset({"credits-depleted", "usage-capped", "spend-cap-reached"})
 # Problem types for something that exists but may not be seen.
@@ -112,15 +148,15 @@ class Users(_Query):
         *,
         limit: int | None,
         exclude: Many = None,
-        start_time: When = None,
-        end_time: When = None,
+        since: When = None,
+        until: When = None,
         since_id: str | int | None = None,
         until_id: str | int | None = None,
         fields: Many = None,
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Each user's posts, newest first, reposts and replies included.
 
@@ -131,16 +167,15 @@ class Users(_Query):
             every post it returns: give a number, or ``None`` for all of them.
             A page holds at least 5 posts, and all of them are billed even
             when ``limit`` is smaller.
-        :param exclude: ``replies``, ``reposts`` or both, to leave them out.
-            Quote posts stay. X removes these after it has chosen a page, so
-            with a small ``limit`` it can return fewer posts than it has and
-            no further page: asked for 5 of @XDevelopers' it gave 4 and
-            stopped, asked for 10 it gave 10 and went on (December 2026). If
-            that happens, pass a larger ``max_results``, up to 100.
-        :param start_time: Only posts made at or after this time.
-        :param end_time: Only posts made before this time.
-        :param since_id: Only posts newer than the post with this id.
-        :param until_id: Only posts older than the post with this id.
+        :param exclude: Leave out ``replies``, ``reposts`` or both. Quote posts
+            stay. X removes these after it has chosen a page, so with a small
+            ``limit`` it can return fewer posts than it has and no further
+            page. If that happens, give the API's ``max_results`` a higher
+            value in ``params``, up to 100.
+        :param since: Only posts made at or after this time.
+        :param until: Only posts made before this time.
+        :param since_id: Only posts newer than this one, by its id or its address.
+        :param until_id: Only posts older than this one, by its id or its address.
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each post, such as
             ``author_id`` or ``referenced_tweets.id``. They arrive under the
@@ -148,64 +183,47 @@ class Users(_Query):
         :param user_fields: Fields of users that an expansion includes.
         :param media_fields: Fields of media that an expansion includes.
         """
-        _check(limit)
         client = self._client
+        refuse_empty(since_id=since_id, until_id=until_id)
         options = _options(
             {
                 # The API has kept the old word for reposts here.
-                "exclude": ["retweets" if kind == "reposts" else kind for kind in listify(exclude)],
-                "start_time": rfc3339(start_time),
-                "end_time": rfc3339(end_time),
-                "since_id": since_id,
-                "until_id": until_id,
+                "exclude": [
+                    "retweets" if kind == "reposts" else kind for kind in split_list(exclude)
+                ],
+                "start_time": rfc3339(since),
+                "end_time": rfc3339(until),
+                "since_id": None if since_id is None else _post_id(since_id),
+                "until_id": None if until_id is None else _post_id(until_id),
                 **_post_options(fields, expansions, user_fields, media_fields),
             },
             params,
         )
-        return self._each(
-            lambda user: client._list(f"users/{self._key(user)}/tweets", limit, 5, BATCH, options),
-            Posts,
-        )
+
+        def child(user: Item) -> Node[Item]:
+            path = f"users/{segment(self._key(user))}/tweets"
+            return client._list(path, limit, 5, BATCH, options)
+
+        return self._each(child, Posts)
 
 
 class Posts(_Query):
     """Posts. The replies to one are a search for ``conversation_id:<id>``."""
 
+    _common = Common(
+        id="id",
+        url=lambda post: f"https://x.com/i/web/status/{segment(post['id'])}",
+        author=[lambda post: _username_of(post), "author_id"],
+        created_at="created_at",
+        # A long post is cut in ``text``.
+        text=["note_tweet.text", "text"],
+    )
 
-@dataclass(frozen=True)
-class _Billed(Paged[Item]):
-    """Pages of a list that X bills by the post, sized to what ``limit`` still needs.
 
-    X often returns fewer posts than a page asked for, so each page after the
-    first asks for what is left, between ``minimum`` and ``maximum``. Without
-    this, a page 2 posts short is followed by a full page to get those 2.
-    """
-
-    minimum: int = 1
-    maximum: int = BATCH
-
-    def flow(self, client: Client, state: State | None) -> Flow[Item]:
-        limit = self.limit
-        if limit is None or not isinstance(client, X):
-            return (yield from super().flow(client, state))
-        size = client._max_results
-        # Items delivered so far, and how many of the next page were delivered
-        # before the run that ``state`` continues.
-        seen = int(state.get("count", 0)) if state else 0
-        skip = int(state.get("index", 0)) if state else 0
-        parse = self.parse
-
-        def sized(response: Response) -> Page[Item]:
-            nonlocal seen, skip
-            page = parse(response)
-            seen += max(0, len(page.items) - skip)
-            skip = 0
-            if page.next is None or seen >= limit:
-                return page
-            left = size(limit - seen, self.minimum, self.maximum)
-            return replace(page, next=page.next.with_params(max_results=left))
-
-        return (yield from Paged.flow(replace(self, parse=sized), client, state))
+def _username_of(post: Item) -> str | None:
+    """The username of a post's author, if the ``author_id`` expansion was asked for."""
+    users = get(post, "includes.users") or ()
+    return next((user["username"] for user in users if user["id"] == post["author_id"]), None)
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -309,26 +327,13 @@ def _user_options(fields: Many, expansions: Many) -> dict[str, Any]:
 
 
 def _options(friendly: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
-    """Query parameters from the friendly keywords and the raw ones, which win.
-
-    A raw name ending in ``_fields`` is sent as ``.fields``, since a Python
-    keyword cannot hold the dot.
-    """
-    raw = {
-        (f"{name[:-7]}.fields" if name.endswith("_fields") else name): value
-        for name, value in params.items()
-    }
-    merged = {**friendly, **raw}
-    if OTHER_POST_FIELDS in raw and POST_FIELDS not in raw:
+    """Query parameters from the named arguments and from ``params``, which wins."""
+    merged = {**friendly, **params}
+    if OTHER_POST_FIELDS in params and POST_FIELDS not in params:
         # Asking in both vocabularies gets an answer in a mix of the two.
         merged.pop(POST_FIELDS, None)
     cleaned = {name: _csv(value) for name, value in merged.items()}
     return {name: value for name, value in cleaned.items() if value is not None}
-
-
-def _check(limit: int | None) -> None:
-    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
-        raise ConfigurationError("limit must be a number, or None for everything")
 
 
 def _next(request: Request, token: Any) -> Request | None:
@@ -343,8 +348,19 @@ def _next(request: Request, token: Any) -> Request | None:
     return request.with_params(**{other: None, name: str(token)})
 
 
-def _name(username: str) -> str:
-    return username.strip().removeprefix("@")
+def _username(value: Any) -> str:
+    """The username in ``name``, ``@name`` or the address of a profile."""
+    if isinstance(value, int):
+        raise ConfigurationError(
+            f"{value} is a number, which could be an id or a username: "
+            "give an id as id= or ids=, and a username as text"
+        )
+    return handle(named(value, "user", _ADDRESSES, *SITES))
+
+
+def _post_id(value: Any) -> Any:
+    """The id of a post, from the id or the address of the post."""
+    return named(value, "post", _ADDRESSES, *SITES)
 
 
 def _left(remaining: Any) -> bool:
@@ -361,15 +377,18 @@ class X(Client):
     Posts and users come back as X sends them. The client asks for a useful
     set of fields by default and for no expansions. On every method,
     ``fields``, ``user_fields``, ``media_fields`` and ``expansions`` take a
-    list or a comma-separated string, and further keyword arguments go to the
-    API as they are, with ``poll_fields`` standing for ``poll.fields`` and so
-    on.
+    list or a comma-separated string, and so do parameters such as
+    ``poll.fields`` in ``params``.
 
     Posts are asked for with ``tweet.fields``, so their keys are the ones in
     X's guides: ``retweet_count``, ``referenced_tweets``,
     ``edit_history_tweet_ids``. :meth:`call` builds requests from X's OpenAPI
     description, which names the parameter ``post.fields`` and whose answers
     say ``repost_count``, ``referenced_posts`` and ``edit_history_post_ids``.
+
+    On the command line::
+
+        socialreaper x user XDevelopers posts --limit 10
 
     :param bearer_token: The app's bearer token, from the Developer Console.
     :param options: See :class:`~socialreaper.ClientOptions`.
@@ -383,7 +402,7 @@ class X(Client):
 
     def __init__(self, bearer_token: str, **options: Unpack[ClientOptions]) -> None:
         if not bearer_token:
-            raise ConfigurationError("X needs a bearer_token")
+            raise _CredentialsError("X needs a bearer_token")
         super().__init__(BearerAuth(bearer_token), **options)
         # Full-archive search also allows one request a second, which no
         # header reports. Each request reserves its slot, so searches running
@@ -409,7 +428,9 @@ class X(Client):
 
     def _bucket(self, request: Request) -> str:
         # X counts each endpoint separately: the path with its ids blanked out.
-        parts = urlsplit(request.url).path.removeprefix("/2/").strip("/").split("/")
+        url, base = request.url, f"{self._base_url}/"
+        path = urlsplit(url[len(base) :] if url.startswith(base) else url).path
+        parts = path.strip("/").removeprefix("2/").split("/")
         return "/".join(
             ":id" if part.isdigit() or (index and parts[index - 1] == "username") else part
             for index, part in enumerate(parts)
@@ -446,18 +467,18 @@ class X(Client):
             kind = _kind(errors[0].get("type"))
             message = str(errors[0].get("detail") or errors[0].get("title") or "")
             cls = ForbiddenError if kind in _HIDDEN else NotFoundError
-            return self._fail(response, cls, message=message, code=kind)
+            return self._failure(response, cls, message=message, code=kind)
 
         kind = _kind(problem.get("type"))
         message = str(problem.get("detail") or problem.get("title") or "")
         reasons = "; ".join(str(e["message"]) for e in errors if e.get("message"))
         if reasons:
             message = f"{message.rstrip('.')}: {reasons}" if message else reasons
-        message = message or response.text.strip()[:200]
+        message = message or response._preview()
         if response.status == 402 or kind in _QUOTA:
-            return self._fail(response, QuotaExceededError, message=message, code=kind)
+            return self._failure(response, QuotaExceededError, message=message, code=kind)
         if response.status == 429:
-            return self._fail(
+            return self._failure(
                 response,
                 RateLimitError,
                 message=message,
@@ -465,7 +486,7 @@ class X(Client):
                 retry_after=self._wait(response, problem),
             )
         code = kind or next((e["code"] for e in errors if e.get("code")), None)
-        return self._fail(response, message=message, code=code)
+        return self._failure(response, message=message, code=code)
 
     def _wait(self, response: Response, problem: Mapping[str, Any]) -> float | None:
         """Seconds until a throttled request may be sent again, if X said.
@@ -486,7 +507,7 @@ class X(Client):
             prefix = "x-app-limit-24hour" if daily else "x-rate-limit"
             if not _left(response.headers.get(f"{prefix}-remaining")):
                 wait = self._until(response.headers.get(f"{prefix}-reset"))
-        return None if wait is None else max(wait, 1.0)
+        return wait
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
@@ -510,9 +531,22 @@ class X(Client):
         every page.
         """
         params = {"max_results": self._max_results(limit, minimum, maximum), **options}
-        if "max_results" in options:
-            return Paged(Request("GET", path, params), self._page, limit)
-        return _Billed(Request("GET", path, params), self._page, limit, minimum, maximum)
+        request = Request("GET", path, params)
+        if limit is None or "max_results" in options:
+            return Limited(Paged(request, self._page), limit)
+
+        # X bills by the post and often returns fewer than a page asked for, so
+        # each later page asks for what is left. Without this, a page 2 posts
+        # short is followed by a full page to get those 2.
+        def parse(response: Response, seen: int) -> Page[Item]:
+            page = self._page(response)
+            seen += len(page.items)
+            if page.next is None or seen >= limit:
+                return replace(page, carry=seen)
+            left = self._max_results(limit - seen, minimum, maximum)
+            return replace(page, next=page.next.with_params(max_results=left), carry=seen)
+
+        return Limited(Paged(request, parse, carry=0), limit)
 
     def _max_results(self, limit: int | None, minimum: int, maximum: int) -> int:
         """The page size that reaches ``limit`` with the fewest unwanted items.
@@ -530,14 +564,14 @@ class X(Client):
         self, path: str, field: str, values: list[str], options: Mapping[str, Any]
     ) -> Node[Item]:
         """A node that looks objects up by id or name, 100 per request."""
-        if not values:
-            return Fixed([])
-        return Concat(
-            [
-                Paged(Request("GET", path, {field: ",".join(part), **options}), self._page)
-                for part in chunks(values, BATCH)
-            ]
-        )
+
+        def fetch(part: list[str]) -> Node[Item]:
+            return Paged(Request("GET", path, {field: ",".join(part), **options}), self._page)
+
+        lookup = Lookup(Fixed(values), fetch, BATCH)
+        if field == "usernames":
+            return replace(lookup, has=lambda item: item.get("username"), same=str.casefold)
+        return lookup
 
     def _one(self, path: str, what: str, options: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist."""
@@ -545,10 +579,10 @@ class X(Client):
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, options), parse)
+        return Skippable(Paged(Request("GET", path, options), parse))
 
     # -- starting points -----------------------------------------------------
 
@@ -559,14 +593,15 @@ class X(Client):
         id: str | int | None = None,
         fields: Many = None,
         expansions: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """One user, by username or by id.
 
         With ``id``, ``.posts()`` goes straight to its own request and the
         user is never looked up, which saves the price of a user.
 
-        :param username: The handle, with or without the ``@``.
+        :param username: The handle, with or without the ``@``, or the address
+            of the profile.
         :param id: The numeric user id.
         :param fields: User fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with the user, such as
@@ -577,14 +612,12 @@ class X(Client):
         if (username is None) == (id is None):
             raise ConfigurationError("give a username or an id")
         if username is not None:
-            path = f"users/by/username/{quote(_name(username), safe='')}"
+            path = f"users/by/username/{segment(_username(username))}"
         else:
-            path = f"users/{quote(str(id), safe='')}"
+            path = f"users/{segment(id)}"
         options = _options(_user_options(fields, expansions), params)
-        query = Users(self, self._one(path, "user", options))
-        if id is not None:
-            query._known = Fixed([{"id": str(id)}])
-        return query
+        known = None if id is None else Fixed([{"id": str(id)}])
+        return Users(self, self._one(path, "user", options), known=known)
 
     def users(
         self,
@@ -593,21 +626,22 @@ class X(Client):
         ids: Ids | None = None,
         fields: Many = None,
         expansions: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """Several users, by username or by id. Unknown ones are left out.
 
         X bills each user it returns.
 
-        :param usernames: Handles, with or without the ``@``.
+        :param usernames: Handles, with or without the ``@``, or the addresses
+            of profiles.
         :param ids: Numeric user ids.
         :param fields: User fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each user. They
             arrive under the user's ``includes`` key, and X bills each one.
         """
         options = _options(_user_options(fields, expansions), params)
-        names = unique(_name(name) for name in listify(usernames))
-        numbers = unique(str(number) for number in listify(ids))
+        names = unique(_username(name) for name in split_list(usernames))
+        numbers = unique(str(number) for number in split_list(ids))
         return Users(
             self,
             Concat(
@@ -621,15 +655,18 @@ class X(Client):
     def post(
         self,
         id: str | int,
+        /,
         *,
         fields: Many = None,
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
-        """One post by id.
+        """One post, by id or by its address.
 
+        :param id: The numeric post id, or the post's address
+            (``https://x.com/XDevelopers/status/<id>``).
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with the post, such as
             ``author_id`` or ``attachments.media_keys``. They arrive under the
@@ -639,25 +676,33 @@ class X(Client):
         :raises NotFoundError: When iterated, if there is no such post.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        return Posts(self, self._one(f"tweets/{quote(str(id), safe='')}", "post", options))
+        return Posts(self, self._one(f"tweets/{segment(_post_id(id))}", "post", options))
 
     def posts(
         self,
         ids: Ids,
+        /,
         *,
         fields: Many = None,
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
-        """Several posts by id. Unknown and deleted ones are left out.
+        """Several posts, by id or by their addresses. Unknown and deleted ones are left out.
 
-        X bills each post it returns. Takes the same field and expansion
-        parameters as :meth:`post`.
+        X bills each post it returns.
+
+        :param ids: Numeric post ids, or the addresses of posts.
+        :param fields: Post fields to ask for, instead of the default set.
+        :param expansions: Related objects to fetch with each post, such as
+            ``author_id`` or ``attachments.media_keys``. They arrive under the
+            post's ``includes`` key, and X bills each one.
+        :param user_fields: Fields of users that an expansion includes.
+        :param media_fields: Fields of media that an expansion includes.
         """
         options = _options(_post_options(fields, expansions, user_fields, media_fields), params)
-        numbers = unique(str(number) for number in listify(ids))
+        numbers = unique(str(_post_id(post)) for post in split_list(ids))
         return Posts(self, self._lookup("tweets", "ids", numbers, options))
 
     def search(
@@ -666,16 +711,16 @@ class X(Client):
         *,
         limit: int | None,
         archive: bool = False,
-        start_time: When = None,
-        end_time: When = None,
+        since: When = None,
+        until: When = None,
         since_id: str | int | None = None,
         until_id: str | int | None = None,
-        sort_order: str | None = None,
+        sort: Literal["recency", "relevancy"] | None = None,
         fields: Many = None,
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Posts that match a search query, newest first.
 
@@ -692,13 +737,13 @@ class X(Client):
             match. A page holds at least 10 posts, and all of them are billed
             even when ``limit`` is smaller.
         :param archive: Search every post since 2006 instead of the last 7
-            days. Without ``start_time`` X then looks at the last 30 days.
+            days. Without ``since`` X then looks at the last 30 days.
             The client sends at most one such request a second.
-        :param start_time: Only posts made at or after this time.
-        :param end_time: Only posts made before this time.
-        :param since_id: Only posts newer than the post with this id.
-        :param until_id: Only posts older than the post with this id.
-        :param sort_order: ``recency`` (the default) or ``relevancy``, which
+        :param since: Only posts made at or after this time.
+        :param until: Only posts made before this time.
+        :param since_id: Only posts newer than this one, by its id or its address.
+        :param until_id: Only posts older than this one, by its id or its address.
+        :param sort: ``recency`` (the default) or ``relevancy``, which
             does not return every match.
         :param fields: Post fields to ask for, instead of the default set.
         :param expansions: Related objects to fetch with each post, such as
@@ -707,15 +752,16 @@ class X(Client):
         :param user_fields: Fields of users that an expansion includes.
         :param media_fields: Fields of media that an expansion includes.
         """
-        _check(limit)
+        _check_limit(limit)
+        refuse_empty(since_id=since_id, until_id=until_id)
         options = _options(
             {
                 "query": query,
-                "start_time": rfc3339(start_time),
-                "end_time": rfc3339(end_time),
-                "since_id": since_id,
-                "until_id": until_id,
-                "sort_order": sort_order,
+                "start_time": rfc3339(since),
+                "end_time": rfc3339(until),
+                "since_id": None if since_id is None else _post_id(since_id),
+                "until_id": None if until_id is None else _post_id(until_id),
+                "sort_order": sort,
                 **_post_options(fields, expansions, user_fields, media_fields),
             },
             params,

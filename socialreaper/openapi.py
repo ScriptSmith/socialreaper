@@ -27,10 +27,10 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
 
 from .exceptions import ConfigurationError
 from .http import Request
+from .util import segment, segments
 
 __all__ = ["OpenAPI", "Operation", "Parameter", "cache_dir"]
 
@@ -117,7 +117,8 @@ class Operation:
         path or header they are joined with commas.
 
         :raises ConfigurationError: For an argument the operation does not
-            have, or a required parameter that is missing.
+            have, a required parameter that is missing, or an empty string,
+            ``.`` or ``..`` where a part of the path goes.
         """
         path = self.path
         params: dict[str, Any] = {}
@@ -139,8 +140,11 @@ class Operation:
             many = isinstance(value, (list, tuple, set, frozenset))
             items = value if many else (value,)
             if parameter.location == "path":
-                safe = "/" if parameter.multi_segment else ""
-                text = ",".join(quote(str(item), safe=safe) for item in items)
+                quoted = segments if parameter.multi_segment else segment
+                try:
+                    text = ",".join(quoted(item) for item in items or ("",))
+                except ConfigurationError as exc:
+                    raise ConfigurationError(f"{parameter.name} of {self.id}: {exc}") from None
                 path = path.replace("{" + parameter.name + "}", text)
             elif parameter.location == "header":
                 headers[parameter.name] = ",".join(str(item) for item in items)
@@ -182,6 +186,11 @@ def _resolve(document: Mapping[str, Any], node: Any) -> Any:
         node = target
         seen += 1
     return node
+
+
+def _list(value: Any) -> list[Any]:
+    """``value`` if it is a list, and an empty list otherwise."""
+    return value if isinstance(value, list) else []
 
 
 def _parameter(document: Mapping[str, Any], raw: Any) -> Parameter | None:
@@ -265,18 +274,24 @@ class OpenAPI:
         """Read an OpenAPI 3.x or Swagger 2.0 document, or an index from :meth:`to_index`."""
         if "socialreaper_index" in document:
             return cls._from_index(document)
+        if not {"openapi", "swagger", "paths"} & document.keys():
+            raise ConfigurationError(
+                "this is not an OpenAPI description: it has no openapi, swagger or paths field"
+            )
         operations: list[Operation] = []
         paths = document.get("paths") or {}
+        if not isinstance(paths, Mapping):
+            raise ConfigurationError("the paths of the OpenAPI description are not an object")
         for path, item in paths.items():
             item = _resolve(document, item)
             if not isinstance(item, Mapping):
                 continue
-            shared = [_parameter(document, raw) for raw in item.get("parameters", [])]
+            shared = [_parameter(document, raw) for raw in _list(item.get("parameters"))]
             for method in _METHODS:
                 raw = item.get(method)
                 if not isinstance(raw, Mapping):
                     continue
-                own = [_parameter(document, entry) for entry in raw.get("parameters", [])]
+                own = [_parameter(document, entry) for entry in _list(raw.get("parameters"))]
                 merged: dict[tuple[str, str], Parameter] = {}
                 for parameter in [*shared, *own]:
                     if parameter is not None:
@@ -291,10 +306,12 @@ class OpenAPI:
                         )[:200],
                         parameters=tuple(merged.values()),
                         deprecated=bool(raw.get("deprecated", False)),
-                        tags=tuple(str(tag) for tag in raw.get("tags", ())),
+                        tags=tuple(str(tag) for tag in _list(raw.get("tags"))),
                     )
                 )
-        info = document.get("info") or {}
+        info = document.get("info")
+        if not isinstance(info, Mapping):
+            info = {}
         return cls(
             operations,
             server=_server(document),
@@ -336,7 +353,13 @@ class OpenAPI:
                     "this OpenAPI description is not JSON; reading YAML needs PyYAML "
                     "(pip install 'socialreaper[yaml]')"
                 ) from exc
-            document = yaml.safe_load(text)
+            try:
+                document = yaml.safe_load(text)
+            except yaml.YAMLError as exc:
+                problem = " ".join(str(exc).split())
+                raise ConfigurationError(
+                    f"the OpenAPI description is neither JSON nor valid YAML: {problem}"
+                ) from exc
         if not isinstance(document, Mapping):
             raise ConfigurationError("the OpenAPI description is not an object")
         return cls.from_document(document)
@@ -348,7 +371,13 @@ class OpenAPI:
             return source
         if isinstance(source, Mapping):
             return cls.from_document(source)
-        return cls.parse(Path(source).read_bytes())
+        try:
+            content = Path(source).read_bytes()
+        except OSError as exc:
+            raise ConfigurationError(
+                f"cannot read the OpenAPI description {source}: {exc.strerror or exc}"
+            ) from exc
+        return cls.parse(content)
 
     def to_index(self) -> dict[str, Any]:
         """A compact JSON-serialisable form holding only what calls need."""

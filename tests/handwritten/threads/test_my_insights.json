@@ -1,0 +1,105 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "metric": "views,likes,replies,reposts,quotes,clicks,followers_count"
+        },
+        "url": "https://graph.threads.com/v1.0/me/threads_insights"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "description": "The number of times your profile was viewed.",
+              "id": "17890000000000000/insights/views/day",
+              "name": "views",
+              "period": "day",
+              "title": "views",
+              "values": [
+                {
+                  "end_time": "2026-12-15T08:00:00+0000",
+                  "value": 10
+                },
+                {
+                  "end_time": "2026-12-16T08:00:00+0000",
+                  "value": 20
+                }
+              ]
+            },
+            {
+              "description": "The number of likes on your posts.",
+              "id": "17890000000000000/insights/likes/day",
+              "name": "likes",
+              "period": "day",
+              "title": "likes",
+              "total_value": {
+                "value": 42
+              }
+            },
+            {
+              "description": "The number of replies on your posts.",
+              "id": "17890000000000000/insights/replies/day",
+              "name": "replies",
+              "period": "day",
+              "title": "replies",
+              "total_value": {
+                "value": 7
+              }
+            },
+            {
+              "description": "The number of reposts on your posts.",
+              "id": "17890000000000000/insights/reposts/day",
+              "name": "reposts",
+              "period": "day",
+              "title": "reposts",
+              "total_value": {
+                "value": 3
+              }
+            },
+            {
+              "description": "The number of quotes on your posts.",
+              "id": "17890000000000000/insights/quotes/day",
+              "name": "quotes",
+              "period": "day",
+              "title": "quotes",
+              "total_value": {
+                "value": 1
+              }
+            },
+            {
+              "description": "The number of times users clicked on a link.",
+              "id": "17890000000000000/insights/clicks/day",
+              "link_total_values": [
+                {
+                  "link_url": "https://example.com/a-link",
+                  "value": 11
+                }
+              ],
+              "name": "clicks",
+              "period": "day",
+              "title": "clicks"
+            },
+            {
+              "description": "The number of followers count on your posts.",
+              "id": "17890000000000000/insights/followers_count/day",
+              "name": "followers_count",
+              "period": "day",
+              "title": "followers_count",
+              "total_value": {
+                "value": 150
+              }
+            }
+          ]
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-16 from Meta's Threads API documentation, since no working token was at hand. The accounts, their posts and every id are made up.",
+  "version": 1
+}

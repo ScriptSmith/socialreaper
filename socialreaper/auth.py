@@ -25,14 +25,16 @@ from .exceptions import (
     ConfigurationError,
     RateLimitError,
     ServerError,
+    _CredentialsError,
 )
-from .http import Effect, Request, Response, Send
+from .http import Effect, Request, Response, Send, url_problem
 
 if TYPE_CHECKING:
     from .client import Client
 
 __all__ = [
     "Auth",
+    "BasicAuth",
     "BearerAuth",
     "ClientCredentialsAuth",
     "CookieAuth",
@@ -56,11 +58,11 @@ def clean_credential(value: str, what: str, *, header: bool = False) -> str:
         return value
     value = value.strip()
     if any(unicodedata.category(character) == "Cc" for character in value):
-        raise ConfigurationError(
+        raise _CredentialsError(
             f"the {what} has a line break or another control character inside it"
         )
     if header and not value.isascii():
-        raise ConfigurationError(
+        raise _CredentialsError(
             f"the {what} has a character outside ASCII inside it, which a header cannot carry"
         )
     return value
@@ -124,7 +126,12 @@ class Auth:
         """
 
     def invalidate(self) -> None:
-        """Forget fetched credentials, after the API rejected them."""
+        """Forget fetched credentials, after the API rejected them.
+
+        Called for an authentication error in answer to a request that
+        carried them, and not for one sent without them, or with ones that
+        have been replaced since.
+        """
 
     def secrets(self) -> tuple[str, ...]:
         """Secret values this object holds or has held, to hide in logs, errors and recordings.
@@ -134,13 +141,26 @@ class Auth:
         """
         return ()
 
+    def credential_params(self) -> tuple[str, ...]:
+        """Names of the query parameters that :meth:`apply` puts credentials in.
+
+        The client leaves them out of checkpoints, also where the API repeats
+        them with a value that :meth:`secrets` does not have, such as an old one in
+        the link to the next page.
+        """
+        return ()
+
 
 class NoAuth(Auth):
     """Sends requests as they are."""
 
 
 class QueryAuth(Auth):
-    """Adds a fixed query parameter, such as an API key."""
+    """Adds a fixed query parameter, such as an API key.
+
+    Its value is hidden in logs and errors and is not in checkpoints, whatever
+    the parameter is called.
+    """
 
     def __init__(self, name: str, value: str) -> None:
         self.name = name
@@ -151,6 +171,9 @@ class QueryAuth(Auth):
 
     def secrets(self) -> tuple[str, ...]:
         return (self.value,)
+
+    def credential_params(self) -> tuple[str, ...]:
+        return (self.name,)
 
 
 class HeaderAuth(Auth):
@@ -173,6 +196,25 @@ class BearerAuth(HeaderAuth):
 
     def __init__(self, token: str) -> None:
         super().__init__("Authorization", token, prefix="Bearer ")
+
+
+class BasicAuth(HeaderAuth):
+    """Adds ``Authorization: Basic ...``, for a server that asks for a user name and a password.
+
+    :raises ConfigurationError: If the user name has a colon in it, which ends it there.
+    """
+
+    def __init__(self, user: str, password: str = "") -> None:
+        user = clean_credential(user, "user name")
+        password = clean_credential(password, "password")
+        if ":" in user:
+            raise _CredentialsError("the user name has a colon in it")
+        given = base64.b64encode(f"{user}:{password}".encode()).decode()
+        super().__init__("Authorization", given, prefix="Basic ")
+        self._secret = password or user
+
+    def secrets(self) -> tuple[str, ...]:
+        return (self.value, self._secret)
 
 
 class CookieAuth(Auth):
@@ -440,6 +482,8 @@ class ClientCredentialsAuth(Auth):
         headers: Mapping[str, str] | None = None,
         leeway: float = 60.0,
     ) -> None:
+        if problem := url_problem(token_url):
+            raise ConfigurationError(f"token_url {problem}")
         self.token_url = token_url
         self.client_id = clean_credential(client_id, "client id")
         self.client_secret = clean_credential(client_secret, "client secret")
@@ -498,7 +542,7 @@ class ClientCredentialsAuth(Auth):
                 cls = RateLimitError
             elif response.status == 408 or response.status >= 500:
                 cls = ServerError
-            raise client._fail(
+            raise client._failure(
                 bare, cls, message=f"could not get an access token{': ' + detail if detail else ''}"
             )
         token = str(token)

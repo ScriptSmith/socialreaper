@@ -6,16 +6,24 @@ import asyncio
 import io
 import json
 import logging
+import re
 import sys
+import types
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Unpack
 
 import pytest
 
 from socialreaper import (
+    ApiError,
     BlockedError,
     Client,
+    ClientOptions,
     ConfigurationError,
     Query,
+    RateLimit,
+    RateLimitError,
     Request,
     ResponseError,
     SchemaError,
@@ -25,12 +33,25 @@ from socialreaper.auth import CookieAuth
 from socialreaper.cli import main
 from socialreaper.http import Call, Headers, Response
 from socialreaper.platforms import BUILT_IN, all_platforms
-from socialreaper.query import DONE, Custom, Emit, Fixed, Flow, Item, Node, Paged, State
+from socialreaper.query import (
+    DONE,
+    Custom,
+    Emit,
+    Fixed,
+    Flow,
+    Item,
+    Limited,
+    Nested,
+    Node,
+    Page,
+    Paged,
+    State,
+)
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import TransportError
 
 from .session_toy import Session, SessionServer, SessionToy, StaleOperation, Users
-from .toy import Toy, ToyServer
+from .toy import Toy, ToyServer, toy
 
 
 def session_toy(server: SessionServer | None = None, **options) -> tuple[SessionToy, SessionServer]:
@@ -178,6 +199,44 @@ def test_a_rejected_session_is_started_again_when_the_refusal_sets_a_cookie(coll
     posts = collect(client.users("u2").posts(limit=2))
     assert len(posts) == 2
     assert client._auth.starts == 2
+
+
+def test_a_late_refusal_does_not_end_the_session_that_was_started_since():
+    class Slow(MockTransport):
+        async def asend(self, request):
+            old = "sid=old" in request.headers.get("Cookie", "")
+            for _ in range(50 if old and request.url.endswith("slow") else 1):
+                await asyncio.sleep(0)
+            return self._answer(request)
+
+    def answer(request):
+        if request.url.endswith("/start"):
+            return json_response({}, headers=[("Set-Cookie", "sid=new-session")])
+        if request.headers.get("Cookie") == "sid=new-session":
+            return json_response({"ok": True})
+        return json_response({}, 401, headers=[("Set-Cookie", "sid=; Max-Age=0")])
+
+    class Session(CookieAuth):
+        refreshable = True
+
+        def ready(self, now):
+            return "sid" in self
+
+        def acquire(self, client):
+            yield from client._follow(Request.get("https://app.test/start"), ensure=False)
+
+        def invalidate(self):
+            self.clear()
+
+    client = Client(
+        Session({"sid": "old-session"}), base_url="https://app.test", transport=Slow(answer)
+    )
+    instant(client)
+
+    async def together():
+        return await asyncio.gather(client.afetch("fast"), client.afetch("slow"))
+
+    assert asyncio.run(together()) == [{"ok": True}, {"ok": True}]
 
 
 def test_concurrent_queries_refused_the_same_session_start_it_again_once():
@@ -401,17 +460,10 @@ def test_need_reads_a_path_and_names_what_is_missing():
 # -- checkpoints ---------------------------------------------------------------
 
 
-def test_checkpoints_keep_no_credentials_from_headers():
+def test_checkpoints_keep_no_credentials_of_the_client_from_headers():
     client = Toy(transport=MockTransport(ToyServer(posts=6, page_size=2)))
-    secret = {
-        "Authorization": "Bearer good-token",
-        "Cookie": "sid=abcd",
-        "X-Auth-Token": "auth-token-1",
-        "X-Goog-Api-Key": "api-key-1",
-        "X-CSRFToken": "csrf-token-1",
-        "Private-Token": "private-token-1",
-    }
-    request = Request("GET", "posts", headers={**secret, "Accept": "x", "X-Page-Token": "p2"})
+    held = {"Authorization": "Bearer good-token", "X-Copy": "good-token"}
+    request = Request("GET", "posts", headers={**held, "Accept": "x", "X-Page-Token": "p2"})
     query = Query(client, Paged(request, client._page))
     iterator = iter(query)
     next(iterator)
@@ -419,14 +471,13 @@ def test_checkpoints_keep_no_credentials_from_headers():
     next(iterator)
     saved = json.dumps(iterator.checkpoint)
     iterator.close()
-    for value in secret.values():
-        assert value not in saved
+    assert "good-token" not in saved
     assert '"Accept": "x"' in saved
     assert '"X-Page-Token": "p2"' in saved
     rest = query.resume(json.loads(saved))
     assert len(rest.collect()) == 3
     resumed = client._transport.requests[-1]
-    for name, value in secret.items():
+    for name, value in held.items():
         assert resumed.headers[name] == value
 
 
@@ -481,7 +532,14 @@ def test_the_built_in_transports_get_the_clients_settings():
 # -- what a platform may override and be called ------------------------------
 
 
-SEALED = ["_follow", "_credentials_for", "_without_secrets", "_ensure_credentials", "_outgoing"]
+SEALED = [
+    "_follow",
+    "_credentials_for",
+    "_without_secrets",
+    "_ensure_credentials",
+    "_outgoing",
+    "_redactor",
+]
 
 
 @pytest.mark.parametrize("method", SEALED)
@@ -510,6 +568,23 @@ def test_a_platform_cannot_take_the_name_of_a_built_in_one():
 def test_a_platform_cannot_take_a_built_in_name_written_another_way(name):
     with pytest.raises(TypeError, match="name of a platform socialreaper includes"):
         type("Mine", (Client,), {"name": name, "__module__": "elsewhere"})
+
+
+@pytest.mark.parametrize("name", ["dev-to", "dev.to", "dev to", "d\u00e9v"])
+def test_a_platform_cannot_have_a_name_that_no_shell_can_export(name):
+    with pytest.raises(TypeError, match=r"Mine is called .* use only the letters a to z"):
+        type("Mine", (Client,), {"name": name, "__module__": "elsewhere"})
+
+
+@pytest.mark.parametrize("name", ["", "devto", "dev_to", "DevTo", "4chan"])
+def test_a_platform_can_have_a_name_that_a_shell_can_export(name):
+    assert type("Mine", (Client,), {"name": name, "__module__": "elsewhere"}).name == name
+
+
+def test_the_variables_of_a_platform_cannot_be_one_string():
+    # The comma is missing, so this is no tuple.
+    with pytest.raises(TypeError, match=r"Mine\.env is a string.* such as \('api_key',\)"):
+        type("Mine", (Client,), {"name": "mine", "env": ("api_key"), "__module__": "elsewhere"})
 
 
 def test_a_subclass_of_a_built_in_platform_keeps_its_name():
@@ -550,7 +625,7 @@ def test_the_command_line_runs_a_platform_from_outside_the_package(tmp_path):
 
 _FORUM = """
 from socialreaper import Client, Item, Query, Request
-from socialreaper.query import Page, Paged
+from socialreaper.query import Limited, Page, Paged
 from socialreaper.testing import MockTransport, json_response
 
 
@@ -569,7 +644,7 @@ class Forum(Client):
 
     def posts(self, *, limit: int | None = None) -> Query[Item]:
         \"\"\"The newest posts.\"\"\"
-        return Query(self, Paged(Request.get("posts"), self._page, limit))
+        return Query(self, Limited(Paged(Request.get("posts"), self._page), limit))
 
 
 class Wiki(Forum):
@@ -622,6 +697,13 @@ def test_the_command_line_loads_one_class_or_reads_the_environment(tmp_path, mon
     assert {"forum", "wiki"} <= set(out.split())
 
 
+def test_the_environment_must_name_modules(monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_PLATFORMS", ".forum")
+    status, _, err = _run("platforms")
+    assert status == 2
+    assert "SOCIALREAPER_PLATFORMS .forum: '.forum' is not a module name" in err
+
+
 @pytest.mark.usefixtures("mysite")
 def test_the_command_line_does_not_import_modules_the_environment_names_from_here(monkeypatch):
     monkeypatch.setenv("SOCIALREAPER_PLATFORMS", "mysite.forum")
@@ -668,6 +750,11 @@ def test_the_command_line_does_not_read_platforms_to_load_from_dotenv(tmp_path):
         ("json", "json has no client class with a name"),
         ("mysite.forum:Page", "has no client class 'Page'"),
         ("socialreaper.platforms.youtube", "the built-in platforms need no --load"),
+        ("", "--load : '' is not a module name; give one such as mytool.forum"),
+        (":Forum", "--load :Forum: '' is not a module name"),
+        (".forum", "--load .forum: '.forum' is not a module name"),
+        ("./forum.py", "'./forum.py' is not a module name"),
+        ("mysite/forum.py", "'mysite/forum.py' is not a module name"),
     ],
 )
 def test_the_command_line_says_what_it_could_not_load(spec, message):
@@ -677,10 +764,124 @@ def test_the_command_line_says_what_it_could_not_load(spec, message):
 
 
 @pytest.mark.usefixtures("mysite")
+def test_a_loaded_platform_is_found_in_any_case(tmp_path):
+    code = _FORUM.replace('name = "forum"', 'name = "DevTo"')
+    (tmp_path / "mysite" / "dev.py").write_text(code)
+    for name in ("DevTo", "devto"):
+        status, out, err = _run("--load", "mysite.dev", name, "posts", "--limit", "1")
+        assert (status, json.loads(out)) == (0, {"id": "p1"}), err
+
+
+@pytest.mark.usefixtures("mysite")
+def test_two_loaded_platforms_cannot_have_names_that_differ_only_in_case(tmp_path):
+    (tmp_path / "mysite" / "loud.py").write_text(_FORUM.replace('name = "forum"', 'name = "Forum"'))
+    status, out, err = _run("--load", "mysite.forum:Forum", "--load=mysite.loud:Forum", "platforms")
+    assert (status, out) == (2, "")
+    assert err == (
+        "socialreaper: --load: mysite.forum.Forum and mysite.loud.Forum are called 'forum' and "
+        "'Forum', which differ only in case and so are the same platform to the command\n"
+    )
+    status, _, err = _run("--load", "mysite.forum:Forum", "--load=mysite.loud:Wiki", "platforms")
+    assert status == 0, err
+    _, _, err = _run("--load", "mysite.forum:Wiki", "--load=mysite.loud:Wiki", "platforms")
+    assert "mysite.forum.Wiki and mysite.loud.Wiki are both called 'wiki'" in err
+
+
+@pytest.mark.usefixtures("mysite")
+def test_a_loaded_platform_takes_the_place_of_one_whose_name_differs_only_in_case():
+    out = io.StringIO()
+    given: dict[str, type[Client]] = {"FORUM": SessionToy, "other": SessionToy}
+    assert main(["--load", "mysite.forum:Forum", "platforms"], platforms=given, stdout=out) == 0
+    assert [line.split()[0] for line in out.getvalue().splitlines()] == ["other", "forum"]
+
+
+@pytest.mark.usefixtures("mysite")
 def test_loading_leaves_the_import_path_as_it_was():
     before = list(sys.path)
     _run("--load", "mysite.forum", "platforms")
     assert sys.path == before
+
+
+_UNANNOTATED = """
+from socialreaper import Client, Item, Query, Request
+from socialreaper.query import Fixed
+
+
+class Posts(Query[Item]):
+    def comments(self):
+        return self._each(lambda post: Fixed([{"id": 2}]), Query)
+
+    def ids(self):
+        return [post["id"] for post in self]
+
+
+class Quiet(Client):
+    name = "quiet"
+    base_url = "https://quiet.test"
+
+    def posts(self) -> Posts:
+        return Posts(self, Fixed([{"id": 1}]))
+
+    def top_posts(self):
+        return Posts(self, Fixed([{"id": 1}]))
+
+    def newest(self):
+        return self.paginate("newest")
+
+    def whoami(self):
+        return self.fetch("me")
+
+    def close_all(self) -> None:
+        self.paginate("open")
+
+    async def later(self):
+        return Posts(self, Fixed([]))
+"""
+
+
+@pytest.fixture
+def quiet(mysite, tmp_path):
+    (tmp_path / "mysite" / "quiet.py").write_text(_UNANNOTATED)
+
+
+@pytest.mark.usefixtures("quiet")
+@pytest.mark.parametrize("line", [(), ("--help",), ("posts", "--help")])
+def test_help_names_the_methods_that_look_like_steps_and_are_not_annotated(line):
+    status, out, err = _run("--load", "mysite.quiet", "quiet", *line)
+    assert (status, "top-posts" in out) == (0, False)
+    assert err == (
+        "socialreaper: Quiet.newest(), Quiet.top_posts(), Posts.comments() have no return "
+        "annotation, so they are not offered as steps. If they return queries, say so, as in "
+        "-> Query[Item]\n"
+    )
+
+
+@pytest.mark.usefixtures("quiet")
+@pytest.mark.parametrize(
+    ("line", "method"),
+    [
+        (("top-posts",), "Quiet.top_posts()"),
+        (("top_posts",), "Quiet.top_posts()"),
+        (("posts", "comments"), "Posts.comments()"),
+        # Named on the line, so it does not matter that it looks like a helper.
+        (("whoami",), "Quiet.whoami()"),
+        (("nothing",), None),
+    ],
+)
+def test_a_refused_step_that_has_no_annotation_is_explained(line, method):
+    status, _, err = _run("--load", "mysite.quiet", "quiet", *line)
+    assert status == 2
+    explained = f"socialreaper: {method} has no return annotation, so it is not offered as a step."
+    assert (explained in err) == (method is not None)
+    assert err.count("annotation") == (method is not None)
+
+
+@pytest.mark.usefixtures("quiet")
+def test_a_run_says_nothing_about_methods_without_an_annotation():
+    status, out, err = _run("--load", "mysite.quiet", "quiet", "posts")
+    assert (status, json.loads(out), err) == (0, {"id": 1}, "")
+    status, _, err = _run("--load", "mysite.quiet", "github", "--help")
+    assert (status, err) == (0, "")
 
 
 def test_from_env_reads_a_platforms_own_variables():
@@ -852,27 +1053,21 @@ def test_a_custom_flow_can_run_blocking_work(collect):
 class _Thread(Node[Item]):
     """A step of its own: pages that each link to more, read breadth first."""
 
-    limit: int | None = None
-
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         if state is not None and state.get("done"):
             return None
         pages = list(state["pages"]) if state else ["https://toy.test/api/thread"]
         given = state["given"] if state else 0
-        count = 0
         while pages:
             response = yield from client._exchange(Request.get(pages[0]))
             comments = response.need("comments")
             later = pages[1:] + response.need("more")
             for index in range(given, len(comments)):
-                count += 1
                 if index + 1 < len(comments):
                     after: State = {"pages": pages, "given": index + 1}
                 else:
                     after = {"pages": later, "given": 0} if later else DONE
                 yield Emit(comments[index], after)
-                if self.limit is not None and count >= self.limit:
-                    return None if after is DONE else after
             pages, given = later, 0
         return None
 
@@ -908,9 +1103,398 @@ def test_a_step_of_its_own_resumes_from_any_item_without_repeats(collect):
 
 def test_a_step_of_its_own_continues_past_its_limit(collect):
     client = _thread_client()
-    iterator = iter(Query(client, _Thread(limit=3)))
+    iterator = iter(Query(client, Limited(_Thread(), 3)))
     assert list(iterator) == [1, 2, 3]
-    assert collect(Query(client, _Thread()).resume(iterator.checkpoint)) == [4, 5, 6]
+    query = Query(client, Limited(_Thread(), 5))
+    assert collect(query.resume(iterator.checkpoint)) == [4, 5]
+
+
+def test_a_step_of_its_own_counts_its_limit_over_every_run(tmp_path, collect):
+    client = _thread_client()
+
+    def threads() -> Query[Item]:
+        node = Nested(Fixed(["x", "y"]), lambda _: Limited(_Thread(), 4))
+        return Query(client, node)
+
+    assert collect(threads()) == [1, 2, 3, 4] * 2
+    for stop in range(1, 8):
+        iterator = iter(threads())
+        head = [next(iterator) for _ in range(stop)]
+        checkpoint = json.loads(json.dumps(iterator.checkpoint))
+        iterator.close()
+        assert head + collect(threads().resume(checkpoint)) == [1, 2, 3, 4] * 2
+    path = tmp_path / "thread.checkpoint"
+    assert collect(threads().resumable(path)) == [1, 2, 3, 4] * 2
+    assert collect(threads().resumable(path)) == []
+
+
+class _Wrapped(Query[Item]):
+    """Posts whose id is inside another object."""
+
+    def comments(self) -> Query[Item]:
+        client = self._client
+        return self._each(
+            lambda post: Paged(Request.get("comments", post_id=self._key(post)), client._page),
+            Query,
+        )
+
+    def linked(self) -> Query[Item]:
+        client = self._client
+        return self._each(lambda post: Paged(Request.get(post["link"]), client._page), Query)
+
+
+def test_a_step_that_needs_an_id_the_items_lack_fails_before_its_request(collect):
+    def site(request: Request) -> Response:
+        if request.url.endswith("/posts"):
+            items = [{"post": {"id": 1}, "link": "a"}, {"post": {"id": 2}, "link": "b"}]
+        else:
+            items = [{"of": request.url.rsplit("/", 1)[-1], **request.params}]
+        return json_response({"items": items})
+
+    client = Toy(transport=MockTransport(site))
+    instant(client)
+    node = Paged(Request.get("posts"), client._page)
+    with pytest.raises(SchemaError, match="toy: an item of _Wrapped has no id"):
+        collect(_Wrapped(client, node).comments())
+    assert len(client._transport.requests) == 1
+
+    # A step that finds its way without the id works, and resumes.
+    query = _Wrapped(client, node).linked()
+    assert collect(query) == [{"of": "a"}, {"of": "b"}]
+    iterator = iter(query)
+    next(iterator)
+    assert collect(query.resume(iterator.checkpoint)) == [{"of": "b"}]
+
+    class Keyed(_Wrapped):
+        def _key(self, item: Item) -> object:
+            return item["post"]["id"]
+
+    comments = collect(Keyed(client, node).comments())
+    assert comments == [{"of": "comments", "post_id": "1"}, {"of": "comments", "post_id": "2"}]
+
+
+class _Commented:
+    """A step that two query classes share."""
+
+    def comments(self, *, sort: str = "new", **params: object) -> Query[Item]:
+        client = self._client
+        return self._each(
+            lambda post: Paged(
+                Request.get(f"posts/{post['id']}/comments", sort=sort, **params), client._page
+            ),
+            Query,
+        )
+
+
+class _MixedPosts(_Commented, Query[Item]):
+    pass
+
+
+def test_a_step_from_a_mixin_tells_queries_apart(tmp_path):
+    client, _, _ = toy(ToyServer(posts=2, comments=3))
+    posts = _MixedPosts(client, client.posts()._node)
+    posts._steps = client.posts()._steps
+    path = tmp_path / "comments.checkpoint"
+    iterator = iter(posts.comments(sort="new").resumable(path))
+    for _ in range(3):
+        next(iterator)
+    iterator.save_checkpoint()
+    with pytest.raises(ConfigurationError, match="a different query"):
+        posts.comments(sort="top").resumable(path).collect()
+    assert len(posts.comments(sort="new").resumable(path).collect()) == 3
+    with pytest.raises(ConfigurationError, match="a different query"):
+        posts.comments(sort="new", page_size=2).resumable(path).collect()
+
+
+_OWN_CLASS = """
+from socialreaper import Client, Item, Query
+from socialreaper.query import Fixed
+
+
+class Replies(Query[Item]):
+    def replies(self, *, limit: int | None = None) -> Replies:
+        return self._each(lambda item: Fixed([{"id": f"{item['id']}.1"}]), Replies)
+
+    def authors(self, *, since: str | None = None, **params: object) -> Authors:
+        return self._each(lambda item: Fixed([{"id": f"by {item['id']}"}]), Authors)
+
+
+class Authors(Query[Item]):
+    pass
+
+
+class Threads(Client):
+    name = "own"
+    base_url = "https://own.test"
+
+    def thread(self, id: str, /) -> Replies:
+        return Replies(self, Fixed([{"id": id}]))
+
+    def same(self) -> Threads:
+        return self
+"""
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="such a class cannot be made before 3.14")
+def test_a_step_can_return_its_own_class_without_quotes(collect, monkeypatch):
+    module = types.ModuleType("own")
+    monkeypatch.setitem(sys.modules, "own", module)
+    # Without this file's __future__ import, which would make every annotation a string.
+    exec(compile(_OWN_CLASS, "own.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+    client = module.Threads()
+    query = client.same().thread("a").replies().replies(limit=1).authors(lang="x")
+    assert collect(query) == [{"id": "by a.1.1"}]
+    assert query._steps == (
+        ("thread", {}, ["a"]),
+        ("replies", {}),
+        ("replies", {"limit": True}),
+        ("authors", {"lang": "x"}),
+    )
+    out = io.StringIO()
+    status = main(["own", "thread", "a", "replies"], platforms={"own": module.Threads}, stdout=out)
+    assert status == 0
+    assert json.loads(out.getvalue()) == {"id": "a.1"}
+
+
+_UNRESOLVED = """
+from typing import TYPE_CHECKING
+
+from socialreaper import Client, Query
+from socialreaper.query import Fixed, Limited
+
+if TYPE_CHECKING:
+    from nowhere import Region
+
+
+class Unresolved(Client):
+    name = "unresolved"
+    base_url = "https://unresolved.test"
+
+    def posts(self, *, region: Region = None, limit: int | None = None) -> Query:
+        return Query(self, Limited(Fixed([{"id": 1}, {"id": 2}]), limit))
+"""
+
+
+@pytest.mark.skipif(sys.version_info < (3, 14), reason="such a class cannot be made before 3.14")
+def test_a_step_can_name_a_type_that_only_a_type_checker_imports(collect, monkeypatch):
+    module = types.ModuleType("unresolved")
+    monkeypatch.setitem(sys.modules, "unresolved", module)
+    exec(compile(_UNRESOLVED, "unresolved.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+    client = module.Unresolved()
+    assert collect(client.posts(limit=1)) == [{"id": 1}]
+    with pytest.raises(ConfigurationError, match="limit must be a whole number"):
+        client.posts(limit="1")
+
+
+_HALF_KNOWN = """
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Literal
+
+from socialreaper import Client, Item, Query
+from socialreaper.query import Fixed, Limited
+
+if TYPE_CHECKING:
+    from nowhere import Rate, Region
+
+
+class Posts(Query[Item]):
+    def tagged(
+        self, *tags: Region, near: Region | None = None, loud: bool | None = None
+    ) -> Posts:
+        return self._each(lambda post: Fixed([{**post, "tags": tags, "near": near, "loud": loud}]), Posts)
+
+
+class HalfKnown(Client):
+    name = "halfknown"
+    base_url = "https://halfknown.test"
+    env = ("key", "rate")
+
+    def __init__(self, key: str, rate: Rate | None = None, *, sandbox: bool = False) -> None:
+        super().__init__()
+        self.got = {"key": key, "rate": rate, "sandbox": sandbox}
+
+    def posts(
+        self,
+        ids: str | Iterable[str],
+        *,
+        region: Region | None = None,
+        sort: Literal["new", "top"] = "new",
+        exact: bool = False,
+        limit: int | None = None,
+    ) -> Posts:
+        \"\"\"Posts by id.\"\"\"
+        item = {**self.got, "ids": ids, "region": region, "sort": sort, "exact": exact, "limit": limit}
+        return Posts(self, Limited(Fixed([item]), limit))
+"""
+
+
+@pytest.fixture(
+    params=[
+        "from __future__ import annotations",
+        pytest.param(
+            "",
+            marks=pytest.mark.skipif(
+                sys.version_info < (3, 14), reason="such a class cannot be made before 3.14"
+            ),
+        ),
+    ]
+)
+def half_known(request, monkeypatch):
+    """A client with annotations that name what only a type checker imports."""
+    module = types.ModuleType("halfknown")
+    monkeypatch.setitem(sys.modules, "halfknown", module)
+    code = compile(request.param + _HALF_KNOWN, "halfknown.py", "exec", dont_inherit=True)
+    exec(code, vars(module))  # noqa: S102
+    return module.HalfKnown
+
+
+def test_from_env_reads_a_client_whose_types_only_a_type_checker_knows(half_known):
+    client = half_known.from_env(
+        environ={"SOCIALREAPER_HALFKNOWN_KEY": "k", "SOCIALREAPER_HALFKNOWN_RATE": "2"}
+    )
+    assert client.got == {"key": "k", "rate": "2", "sandbox": False}
+    # Only the argument without a default is required.
+    with pytest.raises(ConfigurationError, match="needs SOCIALREAPER_HALFKNOWN_KEY to be set"):
+        half_known.from_env(environ={})
+
+
+def test_the_command_reads_a_client_whose_types_only_a_type_checker_knows(half_known, monkeypatch):
+    monkeypatch.setenv("SOCIALREAPER_HALFKNOWN_KEY", "k")
+
+    def command(line: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        words = ["halfknown", *line.split()]
+        status = main(words, platforms={"halfknown": half_known}, stdout=out, stderr=err)
+        return status, out.getvalue(), err.getvalue()
+
+    status, out, err = command(
+        "--rate 2 --sandbox posts 1 2 --region eu --sort top --exact --limit 5 tagged a b --no-loud"
+    )
+    assert status == 0, err
+    assert json.loads(out) == {
+        "key": "k",
+        "rate": "2",
+        "sandbox": True,
+        "ids": ["1", "2"],
+        "region": "eu",
+        "sort": "top",
+        "exact": True,
+        "limit": 5,
+        "tags": ["a", "b"],
+        "near": None,
+        "loud": False,
+    }
+    for line, message in (
+        ("posts 1 --sort old", "--sort is one of new, top, not 'old'"),
+        ("posts 1 --limit x", "--limit needs a whole number, not 'x'"),
+        ("posts 1 --limit 1 --limit 2", "--limit takes one value"),
+        ("--near x posts 1 tagged", "it is an option of tagged"),
+    ):
+        status, _, err = command(line)
+        assert status == 2
+        assert message in err
+    assert "--rate RATE" in command("--help")[1]
+    _, out, _ = command("posts --help")
+    assert "usage: ... posts IDS ... [options]" in out
+    assert "One of new, top." in out
+    assert re.search(r"^  --exact$", out, re.MULTILINE)
+    assert "--loud, --no-loud" in command("posts 1 tagged --help")[1]
+
+
+_TYPED = """
+from typing import Annotated, Optional, Union
+
+from socialreaper import Client, Item, Query
+from socialreaper.query import Fixed
+from socialreaper.util import When
+
+Switch = bool
+Size = Union[int, None]
+
+
+class Typed(Client):
+    name = "typed"
+    base_url = "https://typed.test"
+
+    def __init__(self, *, sandbox: Optional[bool] = None) -> None:
+        super().__init__()
+        self.sandbox = sandbox
+
+    def posts(
+        self,
+        *,
+        loud: bool,
+        quiet: Annotated[Switch, "a note"],
+        n: Optional[int] = 3,
+        size: Size = 3,
+        since: When = None,
+    ) -> Query[Item]:
+        given = {"loud": loud, "quiet": quiet, "n": n, "size": size, "since": since}
+        return Query(self, Fixed([{"sandbox": self.sandbox, **given}]))
+"""
+
+
+@pytest.mark.parametrize("start", ["from __future__ import annotations", ""])
+def test_the_command_reads_types_with_and_without_the_future_import(start, monkeypatch):
+    module = types.ModuleType("typed")
+    monkeypatch.setitem(sys.modules, "typed", module)
+    exec(compile(start + _TYPED, "typed.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+
+    def command(line: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        status = main(line.split(), platforms={"typed": module.Typed}, stdout=out, stderr=err)
+        return status, out.getvalue(), err.getvalue()
+
+    status, out, err = command(
+        "typed --sandbox posts --loud --no-quiet --n none --size None --since 20260101"
+    )
+    assert status == 0, err
+    assert json.loads(out) == {
+        "sandbox": True,
+        "loud": True,
+        "quiet": False,
+        "n": None,
+        "size": None,
+        "since": "20260101",
+    }
+    for line, message in (
+        ("posts --quiet", "posts needs a value for --loud"),
+        ("posts --quiet --loud=maybe", "--loud is true or false, not 'maybe'"),
+        ("posts --quiet --loud --n x", "--n needs a whole number, not 'x'"),
+        ("posts --quiet --loud --n 1 --n 2", "--n takes one value"),
+        ("--sandbox=maybe posts", "--sandbox is true or false, not 'maybe'"),
+    ):
+        status, _, err = command(f"typed {line}")
+        assert status == 2
+        assert message in err
+    assert re.search(r"^  --sandbox$", command("typed --help")[1], re.MULTILINE)
+    out = command("typed posts --help")[1]
+    assert re.search(r"^  --loud +Required.$", out, re.MULTILINE)
+    assert re.search(r"^  --n N +Default: 3.$", out, re.MULTILINE)
+
+
+@pytest.mark.parametrize("start", ["from __future__ import annotations", ""])
+@pytest.mark.parametrize("returned", ["Threads", "toy.Posts"])
+def test_a_step_can_return_a_query_class_that_has_another_name_in_its_module(
+    start, returned, monkeypatch
+):
+    text = f"""{start}
+import {Toy.__module__} as toy
+from {Toy.__module__} import Posts as Threads
+
+
+class Forum(toy.Toy):
+    def threads(self) -> {returned}:
+        return self.posts()
+"""
+    module = types.ModuleType("forum")
+    monkeypatch.setitem(sys.modules, "forum", module)
+    exec(compile(text, "forum.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+    out, err = io.StringIO(), io.StringIO()
+    words = ["toy", "threads", "comments", "--help"]
+    status = main(words, platforms={"toy": module.Forum}, stdout=out, stderr=err)
+    assert status == 0, err.getvalue()
+    assert out.getvalue().startswith("usage: ... comments ")
 
 
 def test_flow_and_state_are_public_and_work_at_run_time():
@@ -918,3 +1502,129 @@ def test_flow_and_state_are_public_and_work_at_run_time():
 
     assert {"Flow", "State"} <= set(query.__all__)
     assert Flow[Item].__args__[2] == State | None
+
+
+# -- what the guide says of platforms of one's own -------------------------------
+
+
+GUIDE = Path(__file__).parents[1] / "docs" / "guide" / "own-platforms.md"
+
+
+def test_the_guide_promises_only_names_that_exist():
+    import socialreaper
+    import socialreaper.http as http
+    import socialreaper.query as query
+
+    text = GUIDE.read_text(encoding="utf-8")
+    section = text.partition("## What you can override and call\n")[2].partition("\n### ")[0]
+    client, _, rest = section.partition("Call on a query:")
+    hooks = set(re.findall(r"`(_\w+)\(", client))
+    assert {"_page", "_error", "_source", "_exchange", "_failure", "_until"} <= hooks
+    assert [name for name in hooks - {"_key"} if not hasattr(Client, name)] == []
+    assert {"_key", "_each", "_look_up"} <= set(dir(Query))
+    attributes = client.partition("Set on the class:")[2].partition("Override on the client:")[0]
+    named = re.findall(r"`([a-z_]+)`", attributes)
+    assert len(named) == 8
+    assert [name for name in named if name not in vars(Client)] == []
+
+    _, own, effects, *_ = re.split(r"^- ", rest.partition("- everything in")[2], flags=re.MULTILINE)
+    classes = re.findall(r"`([A-Z]\w+)`", own)
+    assert len(classes) == 17
+    assert [name for name in classes if name not in query.__all__] == []
+    assert re.findall(r"`([A-Z]\w+)`", effects) == ["Call", "Effect"]
+    assert {"Call", "Effect"} <= set(http.__all__)
+    assert {"RateLimit", "Request", "Response"} <= set(socialreaper.__all__)
+
+
+class Board(Client):
+    """The client that the guide builds up, for software that many sites run."""
+
+    name = "board"
+
+    def __init__(self, host: str, board: str = "news", **options: Unpack[ClientOptions]) -> None:
+        options.setdefault("base_url", f"https://{host}/api")
+        self.board = board
+        super().__init__(**options)
+
+    def _prepare(self, request: Request) -> Request:
+        request = super()._prepare(request)
+        return request.replace(params={"board": self.board, **request.params})
+
+    def _source(self) -> str:
+        return f"{super()._source()}?board={self.board}"
+
+    def _page(self, response: Response) -> Page[Item]:
+        body = response.json()
+        cursor = body.get("next")
+        following = response.request.with_params(cursor=cursor) if cursor else None
+        return Page(body["items"], following)
+
+    def _error(self, response: Response) -> ApiError | None:
+        body = response.json_or_none()
+        if isinstance(body, dict) and body.get("code") == "slow_down":
+            return self._failure(response, RateLimitError, retry_after=body["seconds"])
+        return super()._error(response)
+
+    def _rate_limit(self, response: Response) -> RateLimit | None:
+        left = response.headers.get("x-ratelimit-remaining")
+        if left is None:
+            return None
+        reset = self._until(response.headers.get("x-ratelimit-reset"))
+        return RateLimit(remaining=int(left), reset_after=reset)
+
+    def posts(self) -> Query[Item]:
+        return Query(self, Paged(Request.get("posts"), self._page))
+
+
+def board(name: str = "news", **options: Any) -> tuple[Board, MockTransport]:
+    def site(request: Request) -> Response:
+        number = int(request.params.get("cursor", 1))
+        post = {"id": f"{request.params['board']}{number}"}
+        return json_response({"items": [post], "next": number + 1 if number < 3 else None})
+
+    transport = MockTransport(site)
+    client = Board("forum.example", name, transport=transport, **options)
+    instant(client)
+    return client, transport
+
+
+def test_a_default_of_the_client_gives_way_to_the_caller_and_stays_out_of_checkpoints(collect):
+    client, transport = board()
+    assert client.fetch("posts", params={"board": "chess"})["items"] == [{"id": "chess1"}]
+    assert transport.requests[0].url == "https://forum.example/api/posts"
+    iterator = iter(client.posts())
+    assert next(iterator) == {"id": "news1"}
+    assert iterator.checkpoint is not None
+    assert iterator.checkpoint["request"]["params"] == {"cursor": "2"}
+    # A default that has changed by the next run is used from there on.
+    later = board("chess")[0].posts().resume(iterator.checkpoint)
+    assert collect(later) == [{"id": "chess2"}, {"id": "chess3"}]
+
+
+def test_source_keeps_the_checkpoint_of_one_setting_from_another(tmp_path):
+    progress = tmp_path / "progress.json"
+    assert len(board()[0].posts().resumable(progress).collect()) == 3
+    with pytest.raises(ConfigurationError, match="checkpoint of a different query"):
+        board("chess")[0].posts().resumable(progress).collect()
+    assert board()[0].posts().resumable(progress).collect() == []
+
+
+def test_the_address_can_be_an_argument_and_still_an_option():
+    assert Board("a.example")._base_url == "https://a.example/api"
+    assert Board("a.example", base_url="https://b.example")._base_url == "https://b.example"
+
+
+def test_a_wait_from_the_body_and_a_limit_from_the_headers():
+    answers = [
+        json_response({"code": "slow_down", "seconds": 40}, 400),
+        json_response({"items": []}, headers={"X-RateLimit-Remaining": "7"}),
+    ]
+    client = Board("forum.example", transport=MockTransport(answers), max_wait=30)
+    instant(client)
+    with pytest.raises(RateLimitError) as caught:
+        client.posts().collect()
+    assert caught.value.retry_after == 40
+    client = Board("forum.example", transport=MockTransport(answers), max_wait=60)
+    instant(client)
+    assert client.posts().collect() == []
+    assert client.stats.remaining == 7

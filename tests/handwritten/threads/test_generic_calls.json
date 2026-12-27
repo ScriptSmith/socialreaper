@@ -1,0 +1,90 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,username"
+        },
+        "url": "https://graph.threads.com/v1.0/me"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "id": "17890000000000000",
+          "username": "example_author"
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id",
+          "limit": "2"
+        },
+        "url": "https://graph.threads.com/v1.0/me/threads"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "id": "17890000000000005"
+            },
+            {
+              "id": "17890000000000004"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "QVFIUexample2",
+              "before": "QVFIUexample0"
+            }
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "after": "QVFIUexample2",
+          "fields": "id",
+          "limit": "2"
+        },
+        "url": "https://graph.threads.com/v1.0/me/threads"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json; charset=utf-8"
+        },
+        "json": {
+          "data": [
+            {
+              "id": "17890000000000003"
+            },
+            {
+              "id": "17890000000000002"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "QVFIUexample4",
+              "before": "QVFIUexample2"
+            }
+          }
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-16 from Meta's Threads API documentation, since no working token was at hand. The accounts, their posts and every id are made up.",
+  "version": 1
+}

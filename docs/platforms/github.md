@@ -21,8 +21,7 @@ A personal access token is free and needs no review: see GitHub's
 [Managing your personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 The module only reads public data, so the token needs no permissions or
 scopes beyond the read access to public repositories that every token has.
-Either kind works; the module was checked with a classic token. GitHub
-deletes tokens that have not been used for a year.
+Either kind works. GitHub deletes tokens that have not been used for a year.
 
 | Constructor argument | Environment variable |
 | --- | --- |
@@ -38,7 +37,9 @@ github = GitHub()  # no token
 
 Two more keywords: `api_version` picks the REST API version (the default is
 `2026-03-10`; `None` sends none), and `base_url="https://HOSTNAME/api/v3"`
-points the client at a GitHub Enterprise Server.
+points the client at a GitHub Enterprise Server. With the address of a proxy as
+`base_url`, GitHub's links to `https://api.github.com`, such as those to the
+next page, are followed through the proxy.
 
 ## Examples
 
@@ -114,9 +115,9 @@ comments = github.call("pulls/list-review-comments-for-repo", owner="cli", repo=
 
 | Starting point | Returns |
 | --- | --- |
-| `user(login)`, `search_users(query, sort=, order=)` | users |
-| `org(login)` | organisations |
-| `repo("owner/name")`, `search_repos(query, sort=, order=)` | repositories |
+| `user(login)`, `users(logins)`, `search_users(query, sort=, order=)` | users |
+| `org(login)`, `orgs(logins)` | organisations |
+| `repo("owner/name")`, `repos(names)`, `search_repos(query, sort=, order=)` | repositories |
 | `search_issues(query, sort=, order=)` | issues and pull requests |
 | `search_commits(query, sort=, order=)` | commits |
 | `search_code(query)` (token) | files |
@@ -130,8 +131,21 @@ comments = github.call("pulls/list-review-comments-for-repo", owner="cli", repo=
 | repositories | `issues()`, `pulls()`, `issue_comments()`, `commits()`, `releases()`, `star_history()`, `stargazers()` (token, your own repositories), `forks()`, `contributors()`, `discussions()` (token) |
 | issues and pull requests | `comments()` |
 
+An account can also be given with an `@` in front or as the address of its
+page, and a repository as its address:
+`github.repo("https://github.com/cli/cli")`. The address of a tab such as `/issues`,
+of one issue or of a file is refused. A client for a GitHub Enterprise Server, or
+for a company's `NAME.ghe.com`, takes the addresses of that site and refuses those
+of github.com.
+
 `user()`, `org()` and `repo()` do not look their item up when only an edge is
-used: `github.repo("cli/cli").releases()` is one request.
+used: `github.repo("cli/cli").releases()` is one request. `users()`, `orgs()` and
+`repos()` do, one request for each, and leave out those that do not exist:
+`github.repos(["cli/cli", "pallets/flask"]).releases()` is four requests.
+
+`repos()`, `starred()`, `issues()`, `pulls()` and `issue_comments()` take
+`sort` and `order`, as the searches do. For these lists the API's own name for
+the second is `direction`.
 
 Search queries use GitHub's own syntax, the same as the search box on
 github.com: `"repo:cli/cli is:issue label:bug state:closed"`.
@@ -160,10 +174,18 @@ such as the one for your Enterprise Server version.
   sends one request at a time and waits as long as GitHub asks when it meets
   one. Running several clients on one token at once makes them more likely.
   Any 403 or 429 with a `Retry-After` header counts as one, and so does a
-  message about "abuse detection", the name these limits had until 2021.
-- A search returns 1,000 results at most, and the query ends there without an
-  error. To collect more, split the search, for example into ranges of
-  `created:` dates.
+  message about "abuse detection", the name these limits had until 2021. When
+  GitHub does not say how long to wait, the client waits a minute.
+- A search returns 1,000 results at most. If more match, the query ends there with a
+  warning in the log that says how many, and its iterator has `ended` at a
+  `"cap"` (see [](../guide/resuming.md#why-a-run-stopped)). To collect more, split
+  the search, for example into ranges of `created:` dates.
+- GitHub stops a search that takes too long, and gives the results that it had found by
+  then, with `incomplete_results` set to `true`. They may be all there are or only a
+  part. The query reads every page of them, logs one warning, and its iterator has
+  `ended` at a `"cap"` too. A narrower search is less likely to run out of time.
+- Most lists have numbered pages, so a query that is resumed after something
+  was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to
   a few hours.
 - Since July 2026 GitHub lists a repository's stargazers only to its admins
@@ -179,7 +201,8 @@ such as the one for your Enterprise Server version.
 - A repository that is private looks the same as one that does not exist: both
   raise `NotFoundError`. A renamed repository is followed to its new name.
 - A repository with no commits yet has none to list. GitHub answers HTTP 409
-  for its commits, which `commits()` reads as an empty list.
+  for its commits, which `commits()`, `paginate()` and `call()` read as an empty
+  list.
 - A GraphQL page that comes back with errors and without the connection the
   query follows raises `ResponseError` with a checkpoint, instead of passing
   for the end of the list.
@@ -189,20 +212,6 @@ such as the one for your Enterprise Server version.
   names an unknown field, raises `BadRequestError` at once.
 - The default API version, `2026-03-10`, no longer returns some old fields,
   among them `merge_commit_sha` on pull requests and the singular `assignee`.
-
-## Checked against the live API
-
-On 16 and 17 December 2026 every method in the tables above was run against
-api.github.com, along with `call` and `paginate`: without a token, and with a
-classic personal access token for those that need one. So were the answers
-to bad credentials, a missing repository, a bad search, an unsupported API
-version, GraphQL without a token, and GraphQL queries on a missing repository
-or with an unknown field. `stargazers()` was run only on a repository the
-token cannot administer, where it gets a 404.
-
-Not checked live: fine-grained tokens, an exhausted rate limit or a
-secondary limit (the client follows GitHub's documentation for these), and
-GraphQL's rate-limit error.
 
 ## Reference
 
@@ -224,6 +233,14 @@ GraphQL's rate-limit error.
    :member-order: bysource
 
 .. autoclass:: socialreaper.platforms.github.Issues
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.github.Comments
+   :members:
+   :member-order: bysource
+
+.. autoclass:: socialreaper.platforms.github.Discussions
    :members:
    :member-order: bysource
 ```

@@ -21,7 +21,8 @@ class RateLimit:
     :ivar remaining: Requests left in the current window.
     :ivar reset_after: Seconds from now until the window resets.
     :ivar bucket: Which limit this is, for APIs that keep several. The default
-        ``""`` is the limit shared by every request.
+        ``None`` is the one that the request counts against, as the client's
+        ``_bucket`` names it. ``""`` is the limit shared by every request.
     :ivar pause: Seconds to hold back the bucket's next request, whatever
         ``remaining`` says, for an API that asks for a pause without saying
         how many requests are left.
@@ -29,7 +30,7 @@ class RateLimit:
 
     remaining: int | None = None
     reset_after: float | None = None
-    bucket: str = ""
+    bucket: str | None = None
     pause: float | None = None
 
 
@@ -82,16 +83,18 @@ class RateLimiter:
                 self._next_in[bucket] = start + interval
             return max(0.0, start - now)
 
-    def update(self, limit: RateLimit | None, now: float) -> None:
-        """Take note of the limits a response reported."""
+    def update(self, limit: RateLimit | None, now: float, bucket: str = "") -> None:
+        """Take note of the limits reported in the response to a request in ``bucket``."""
         if limit is None:
             return
+        if limit.bucket is not None:
+            bucket = limit.bucket
         if limit.pause is not None and limit.pause > 0:
-            self.block(limit.pause, now, limit.bucket)
+            self.block(limit.pause, now, bucket)
         if limit.remaining is None or limit.reset_after is None:
             return
         if limit.remaining <= 0 and limit.reset_after > 0:
-            self.block(limit.reset_after, now, limit.bucket)
+            self.block(limit.reset_after, now, bucket)
 
     def block(self, seconds: float, now: float, bucket: str = "") -> None:
         """Hold back requests in ``bucket`` for ``seconds``."""

@@ -65,6 +65,16 @@ for hit in stories:
     print(hit["objectID"], hit["points"], hit["title"])
 ```
 
+What a user has posted since a day, up to the first older item:
+
+```python
+from datetime import UTC, datetime
+
+start = datetime(2026, 11, 1, tzinfo=UTC).timestamp()
+for item in hn.user("jl").submissions().take_while(lambda item: item["time"] >= start):
+    print(item["type"], item["id"])
+```
+
 A user's ten latest posts, and the comments on each, asynchronously:
 
 ```python
@@ -79,18 +89,22 @@ async for comment in hn.user("jl").submissions(limit=10).comments(limit=20):
 | `top()`, `new()`, `best()`, `ask()`, `show()`, `jobs()` | items |
 | `item(id)`, `items(ids)` | items |
 | `search(query, sort=, tags=, author=, story=, since=, until=, min_points=, min_comments=, numeric_filters=)` | items (search results) |
-| `user(name)` | users |
+| `user(name)`, `users(names)` | users |
 
 | From | Edges |
 | --- | --- |
-| items | `comments(direct=)`, `thread()`, `authors()` |
+| items | `comments(direct=)`, `conversation()`, `authors()` |
 | users | `submissions()` |
 
 The lists, `search()` and the edges other than `authors()` take `limit`. The
 lists, `items()`, `submissions()` and `comments()` cost one request per item,
-and stop making requests when the limit is reached. `items()` and the lists leave out ids
-that have no item. `item(id)` and `user(name)` raise `NotFoundError` for one
+and stop making requests when the limit is reached. `users()` costs one for each
+user. `items()` and the lists leave out ids that have no item, and `users()` names
+that have no user. `item(id)` and `user(name)` raise `NotFoundError` for one
 that does not exist; usernames are case-sensitive.
+
+An item and a user can also be given as an address on news.ycombinator.com, such
+as `hn.item("https://news.ycombinator.com/item?id=8863")`.
 
 Items from the official API have the fields its documentation lists: `id`,
 `type`, `by`, `time` (seconds since 1970), `text` and `title` (HTML), `url`,
@@ -123,7 +137,7 @@ of a thousand comments takes a thousand requests, which the official API
 allows, but it takes a while. A checkpoint holds the ids still to visit, so a
 collection that stops can resume without repeating any request.
 
-`thread()` gets the whole thread from the search API in one request. It
+`conversation()` gets the whole thread from the search API in one request. It
 leaves out dead and deleted comments, orders replies oldest first rather than
 as the site ranks them, and has the search API's fields: `author`, `text`,
 `created_at_i`, `parent_id` and `story_id`. Each comment's `children` are the
@@ -131,7 +145,7 @@ ids of its replies, which follow as comments of their own. An item the search
 API does not have, such as a dead story, has no comments here.
 
 Use `comments()` when the order or the removed comments matter, and
-`thread()` for speed on long threads.
+`conversation()` for speed on long threads.
 
 ## Search
 
@@ -153,16 +167,20 @@ best matches first, then the items with most points and comments;
   client's `page_size` option lowers that.
 
 Other parameters of the [Algolia search API](https://www.algolia.com/doc/api-reference/search-api-parameters/)
-pass through unchanged, such as `restrictSearchableAttributes="url"`. A
-`numericFilters` given that way replaces the conditions the keywords make.
+go in `params` unchanged, such as
+`params={"restrictSearchableAttributes": "url"}`. A `numericFilters` given that
+way replaces the conditions that the arguments make.
 
 One search returns 1,000 hits at most, whatever the page size. A search
 sorted by date carries on past that by itself: when it reaches the 1,000th
 hit it starts a new search for what is older, and so on, so it can collect
 everything in a period of any length. The next search starts at the second
 of the last hit, and the hits from that second that were already given are
-left out, so each hit comes once. A search by relevance stops at 1,000 hits;
-to get more, run it over one period after another with `since` and `until`.
+left out, so each hit comes once. `paginate("search_by_date", ...)` does the
+same. A search by relevance stops at 1,000 hits. If more match, a warning in the
+log says how many, and the query's iterator has `ended` at a `"cap"` (see
+[](../guide/resuming.md#why-a-run-stopped)). To get more, sort by date, or run the
+search over one period after another with `since` and `until`.
 
 ## Limits
 
@@ -174,6 +192,9 @@ to get more, run it over one period after another with `since` and `until`.
   Several clients on one address share the limit, and when the API throttles
   (HTTP 429) the client waits a minute before it tries again.
 - The search API stops each search at 1,000 hits, as described above.
+- Searches have numbered pages. With a `page_size` below 1,000, a query that
+  is resumed after a hit was deleted can miss another one. See
+  [](../guide/resuming.md).
 - The official API answers `null` with HTTP 200 for an item or user that does
   not exist, and `401 Permission denied` for a path outside the ones it
   publishes. The client raises `NotFoundError` for both.

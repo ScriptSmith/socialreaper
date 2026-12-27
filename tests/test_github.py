@@ -24,8 +24,10 @@ from socialreaper import (
     ResponseError,
     ServerError,
 )
-from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users, _Commits
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 DESCRIPTION = "github/rest-api-description"
 
@@ -192,7 +194,9 @@ def test_anonymous_user(anonymous, first):
 
 
 def test_anonymous_user_repos_follow_pages(anonymous, collect):
-    repos = collect(anonymous.user("octocat").repos(sort="created", limit=3, per_page=2))
+    repos = collect(
+        anonymous.user("octocat").repos(sort="created", limit=3, params={"per_page": 2})
+    )
     assert len(repos) == 3
     assert len({repo["id"] for repo in repos}) == 3
     assert all(repo["owner"]["login"] == "octocat" for repo in repos)
@@ -246,7 +250,12 @@ def test_anonymous_repo(anonymous, first):
 def test_anonymous_repo_issues_without_pull_requests(anonymous, collect):
     # The six oldest items in cli/cli are four pull requests and two issues.
     query = anonymous.repo("cli/cli").issues(
-        state="all", sort="created", direction="asc", limit=2, pull_requests=False, per_page=6
+        state="all",
+        sort="created",
+        order="asc",
+        limit=2,
+        pull_requests=False,
+        params={"per_page": 6},
     )
     issues = collect(query)
     assert [issue["number"] for issue in issues] == [2, 4]
@@ -257,7 +266,7 @@ def test_anonymous_repo_issues_without_pull_requests(anonymous, collect):
 
 def test_anonymous_issues_chain_to_their_comments(anonymous, collect):
     query = anonymous.repo("github/roadmap").issues(
-        state="all", sort="comments", direction="desc", limit=2
+        state="all", sort="comments", order="desc", limit=2
     )
     comments = collect(query.comments(limit=2).with_parent("issue"))
     assert 0 < len(comments) <= 4
@@ -271,12 +280,12 @@ def test_anonymous_issues_chain_to_their_comments(anonymous, collect):
 
 def test_anonymous_repo_pulls_and_issue_comments(anonymous, collect):
     repo = anonymous.repo("cli/cli")
-    pulls = collect(repo.pulls(state="closed", sort="created", direction="asc", limit=1))
+    pulls = collect(repo.pulls(state="closed", sort="created", order="asc", limit=1))
     assert len(pulls) == 1
     assert all(
         {"number", "head", "base", "merged_at", "comments_url"} <= pull.keys() for pull in pulls
     )
-    comments = collect(repo.issue_comments(direction="asc", limit=2))
+    comments = collect(repo.issue_comments(order="asc", limit=2))
     assert len(comments) == 2
     assert all("/repos/cli/cli/issues/" in comment["issue_url"] for comment in comments)
 
@@ -324,7 +333,9 @@ def test_anonymous_search(anonymous, collect):
 
 
 def test_anonymous_star_history(anonymous, collect):
-    weeks = collect(anonymous.repo("octocat/Hello-World").star_history(limit=3, per_page=2))
+    weeks = collect(
+        anonymous.repo("octocat/Hello-World").star_history(limit=3, params={"per_page": 2})
+    )
     assert len(weeks) == 3
     assert all({"week", "total", "days"} == week.keys() for week in weeks)
     assert all(len(week["days"]) == 7 and sum(week["days"]) == week["total"] for week in weeks)
@@ -352,7 +363,7 @@ def test_anonymous_missing_repo(anonymous, first):
 
 
 def test_anonymous_resume_part_way_through(anonymous):
-    query = anonymous.user("octocat").repos(sort="created", limit=3, per_page=2)
+    query = anonymous.user("octocat").repos(sort="created", limit=3, params={"per_page": 2})
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(2)]
     rest = [repo["id"] for repo in query.resume(iterator.checkpoint)]
@@ -627,8 +638,15 @@ def test_a_used_up_window_waits_until_it_resets():
         ]
     )
     assert client.events().collect() == [{"id": "1"}]
-    # One second past the reset time, as GitHub's own clients do.
-    assert sleeps(client) == [31.0]
+    assert sleeps(client) == [30.0]
+
+
+def test_a_window_that_the_local_clock_puts_in_the_past_backs_off():
+    client, transport = offline()
+    spent = json_response(RATE_LIMIT_EXCEEDED, 403, limit_headers(client, 0, -30))
+    transport._queue.extend([spent, spent, json_response([{"id": "1"}])])
+    assert client.events().collect() == [{"id": "1"}]
+    assert sleeps(client) == [1.0, 10.0]
 
 
 def test_a_window_that_resets_too_far_off_raises_instead():
@@ -636,7 +654,7 @@ def test_a_window_that_resets_too_far_off_raises_instead():
     transport._queue.append(json_response(RATE_LIMIT_EXCEEDED, 429, limit_headers(client, 0, 3000)))
     with pytest.raises(RateLimitError, match="API rate limit exceeded") as caught:
         client.events().collect()
-    assert caught.value.retry_after == 3001.0
+    assert caught.value.retry_after == 3000.0
     assert sleeps(client) == []
     assert len(transport.requests) == 1
 
@@ -656,6 +674,22 @@ def test_a_secondary_limit_without_retry_after_waits_a_minute():
     )
     assert client.events().collect() == []
     assert sleeps(client) == [60.0]
+
+
+def test_a_limit_that_does_not_say_for_how_long_is_waited_out_for_a_minute():
+    # GitHub's rule where there is neither a Retry-After nor a used-up window with a reset.
+    refused = {"message": "Too many requests"}
+    client, transport = offline()
+    transport._queue.extend(
+        [
+            json_response(refused, 429, limit_headers(client, 4000, 3000)),
+            json_response(refused, 429),
+            json_response(refused, 403, {"x-ratelimit-remaining": "0"}),
+            json_response([]),
+        ]
+    )
+    assert client.events().collect() == []
+    assert sleeps(client) == [60.0, 60.0, 60.0]
 
 
 def test_the_older_wording_of_a_secondary_limit_is_waited_out():
@@ -696,6 +730,22 @@ def test_forbidden_is_not_mistaken_for_a_rate_limit():
         client.repo("octocat/private").collect()
     assert sleeps(client) == []
     assert len(transport.requests) == 1
+
+
+def test_a_request_that_went_without_the_token_says_so():
+    refusals = [
+        json_response(REQUIRES_AUTHENTICATION, 401),
+        json_response(
+            RATE_LIMIT_EXCEEDED, 403, {"x-ratelimit-limit": "0", "x-ratelimit-remaining": "0"}
+        ),
+    ]
+    client, transport = offline(*refusals, base_url="https://proxy.example.com")
+    for _ in refusals:
+        with pytest.raises(
+            AuthenticationError, match=r"the token goes only to https://proxy\.example\.com"
+        ):
+            client.fetch(f"{API}/repos/octocat/Hello-World/stargazers")
+        assert "Authorization" not in transport.requests[-1].headers
 
 
 def test_a_limit_of_zero_means_a_token_is_needed():
@@ -762,18 +812,101 @@ def test_pages_follow_the_link_header_as_given():
     assert transport.requests[0].params == {"per_page": "100"}
 
 
-def test_search_stops_quietly_at_the_first_thousand_results():
+PROXY = "https://proxy.example.com/github"
+
+
+def test_links_to_githubs_own_address_go_through_a_proxy():
+    # A proxy passes GitHub's answers on, and those name api.github.com.
+    issue = {"id": 1, "comments": 2, "comments_url": f"{API}/repos/o/r/issues/1/comments"}
+    link = f'<{API}/repositories/7/issues?per_page=100&page=2>; rel="next"'
+    client, transport = offline(
+        json_response([issue], headers={"link": link}),
+        json_response([{"id": 10}]),
+        json_response([]),
+        base_url=PROXY,
+    )
+    assert client.repo("o/r").issues().comments().collect() == [{"id": 10}]
+    assert [request.url for request in transport.requests] == [
+        f"{PROXY}/repos/o/r/issues",
+        f"{PROXY}/repos/o/r/issues/1/comments",
+        f"{PROXY}/repositories/7/issues",
+    ]
+    assert {r.headers["Authorization"] for r in transport.requests} == {"Bearer the-token"}
+    assert transport.requests[2].params == {"per_page": "100", "page": "2"}
+
+
+def test_the_search_cap_holds_through_a_proxy():
+    link = f'<{API}/search/repositories?q=a&per_page=100&page=11>; rel="next"'
+    page = {"total_count": 5892, "items": [{"id": 1}]}
+    client, transport = offline(json_response(page, headers={"link": link}), base_url=PROXY)
+    assert client.search_repos("a", params={"page": 10}).collect() == [{"id": 1}]
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("base", "start"),
+    [
+        ("https://github.example.com/api/v3", "https://github.example.com/api/v3/orgs/x/repos"),
+        # Asked for by its full address, GitHub itself is followed there.
+        (PROXY, f"{API}/orgs/x/repos"),
+    ],
+)
+def test_links_that_stay_on_the_server_that_gave_them_are_followed_as_given(base, start):
+    following = start.replace("orgs/x", "organizations/1")
+    link = {"link": f'<{following}?page=2>; rel="next"'}
+    client, transport = offline(
+        json_response([{"id": 1}], headers=link), json_response([{"id": 2}]), base_url=base
+    )
+    own = {"Authorization": "Bearer my-own"}
+    assert len(client.paginate(start, headers=own).collect()) == 2
+    assert transport.requests[1].url == following
+    assert "Authorization" in transport.requests[1].headers
+
+
+def test_a_link_to_another_host_does_not_get_the_callers_credentials():
+    link = {"link": '<https://other.example.com/repos?page=2>; rel="next"'}
+    client, transport = offline(
+        json_response([{"id": 1}], headers=link), json_response([]), token=None
+    )
+    headers = {"Authorization": "Bearer my-own", "X-Api-Key": "k", "Accept": "a/b"}
+    client.paginate("orgs/x/repos", headers=headers).collect()
+    first, second = transport.requests
+    assert first.headers["Authorization"] == "Bearer my-own"
+    assert second.url == "https://other.example.com/repos"
+    assert not {"Authorization", "X-Api-Key"} & second.headers.keys()
+    assert second.headers["Accept"] == "a/b"
+
+
+def test_a_malformed_link_is_an_error_after_the_items_of_its_page():
+    client, _ = offline(json_response([{"id": 1}], headers={"link": '<https://[bad>; rel="next"'}))
+    items = iter(client.paginate("orgs/x/repos"))
+    assert next(items) == {"id": 1}
+    with pytest.raises(ResponseError, match="the URL of the next page is malformed"):
+        next(items)
+
+
+def test_a_search_ends_with_a_warning_at_the_first_thousand_results(caplog):
     link = f'<{API}/search/repositories?q=stars%3A%3E1&per_page=100&page=11>; rel="next"'
-    page = {"total_count": 5892, "incomplete_results": False, "items": [{"id": 1}] * 100}
+    page = {"total_count": 5892, "incomplete_results": False}
     client, transport = offline(
         *[
-            json_response(page, headers={"link": link.replace("page=11", f"page={n}")})
+            json_response(
+                {**page, "items": [{"id": 100 * n + place} for place in range(100)]},
+                headers={"link": link.replace("page=11", f"page={n}")},
+            )
             for n in range(2, 12)
         ]
     )
-    assert len(client.search_repos("stars:>1").collect()) == 1000
+    iterator = iter(client.search_repos("stars:>1"))
+    assert len(list(iterator)) == 1000
     # An eleventh request would have been a 422.
     assert len(transport.requests) == 10
+    assert iterator.ended == "cap"
+    assert caplog.messages == [
+        "github: a search ends at its first 1,000 results, and 5,892 match; split it, for example "
+        f"by date, to get the rest [GET {API}/search/repositories?q=stars%3A%3E1&per_page=100"
+        "&page=10]"
+    ]
     # Other lists have no such cap, even in a repository that is called "search".
     link = f'<{API}/repos/octocat/search/issues?per_page=100&page=11>; rel="next"'
     client, transport = offline(
@@ -781,6 +914,84 @@ def test_search_stops_quietly_at_the_first_thousand_results():
     )
     client.paginate("repos/octocat/search/issues", params={"per_page": 100, "page": 10}).collect()
     assert transport.requests[1].params["page"] == "11"
+
+
+@pytest.mark.parametrize(
+    ("path", "params", "found", "ended"),
+    [
+        ("search/issues", {"per_page": 100, "page": 10}, 1001, "cap"),
+        ("search/code", {"per_page": 100, "page": 10}, 1001, "cap"),
+        # The last page of 30 starts at the 991st.
+        ("search/users", {"page": 34}, 1001, "cap"),
+        ("search/users", {"per_page": 30, "page": 34}, 1000, "complete"),
+        # GitHub's count can be more than it lists before the cap, which says nothing certain.
+        ("search/users", {"page": 33}, 1001, "complete"),
+        # A page is never longer than 100, whatever is asked for.
+        ("search/users", {"per_page": 1000}, 1001, "complete"),
+        ("repos/o/r/actions/runs", {"per_page": 100, "page": 10}, 5000, "complete"),
+    ],
+)
+def test_only_a_search_that_reaches_the_cap_has_a_warning(caplog, path, params, found, ended):
+    # GitHub gives no link after the last page that it has.
+    client, _ = offline(json_response({"total_count": found, "items": [{"id": 1}]}))
+    iterator = iter(client.paginate(path, params=params))
+    assert list(iterator) == [{"id": 1}]
+    assert iterator.ended == ended
+    assert len(caplog.messages) == (ended == "cap")
+
+
+TIMED_OUT = (
+    "github: a search ran out of time, so some of what matches may be missing; split it, for "
+    "example by date, to get the rest [GET {}]"
+)
+
+
+@pytest.mark.parametrize(
+    ("search", "address"),
+    [
+        (lambda client: client.search_issues("a"), "search/issues?per_page=100&q=a"),
+        (lambda client: client.search_code("a"), "search/code?per_page=100&q=a"),
+        (lambda client: client.paginate("search/users?q=a"), "search/users?q=a"),
+        (lambda client: client.call("search/topics", q="a"), f"{API}/search/topics?q=a"),
+    ],
+)
+def test_a_search_that_ran_out_of_time_goes_on_with_one_warning(caplog, search, address):
+    page = {"total_count": 5, "incomplete_results": True}
+    link = f'<{API}/search/any?q=a&page={{}}>; rel="next"'
+    operation = {
+        "operationId": "search/topics",
+        "parameters": [{"name": "q", "in": "query", "schema": {"type": "string"}}],
+    }
+    client, transport = offline(
+        json_response({**page, "items": [{"id": 1}]}, headers={"link": link.format(2)}),
+        json_response({**page, "items": [{"id": 2}]}, headers={"link": link.format(3)}),
+        json_response({**page, "incomplete_results": False, "items": [{"id": 3}]}),
+        spec={"openapi": "3.0.3", "paths": {"/search/topics": {"get": operation}}},
+    )
+    iterator = iter(search(client))
+    assert [item["id"] for item in iterator] == [1, 2, 3]
+    assert len(transport.requests) == 3
+    assert iterator.ended == "cap"
+    assert caplog.messages == [TIMED_OUT.format(address)]
+
+
+def test_a_search_that_ran_out_of_time_and_has_too_many_results_says_both(caplog):
+    page = {"total_count": 5892, "incomplete_results": True, "items": [{"id": 1}]}
+    client, _ = offline(json_response(page))
+    iterator = iter(client.search_repos("a", params={"page": 10}))
+    assert (len(list(iterator)), iterator.ended) == (1, "cap")
+    timed_out, capped = caplog.messages
+    assert timed_out == TIMED_OUT.format("search/repositories?per_page=100&q=a&page=10")
+    assert "5,892 match" in capped
+
+
+def test_a_search_that_asks_for_too_long_a_page_goes_on():
+    link = f'<{API}/search/users?q=a&per_page=1000&page=2>; rel="next"'
+    client, _ = offline(
+        json_response({"total_count": 101, "items": [{"id": 1}]}, headers={"link": link}),
+        json_response({"total_count": 101, "items": [{"id": 2}]}),
+    )
+    assert len(client.search_users("a", params={"per_page": 1000}).collect()) == 2
 
 
 def test_any_list_shape_can_be_paginated():
@@ -847,7 +1058,9 @@ def test_friendly_parameters_and_overrides():
         "direction": "desc",
     }
     # Extra parameters go through as they are and win over the friendly ones.
-    client.repo("o/r").issues(limit=5, per_page=50, sort="updated", assignee="none").collect()
+    client.repo("o/r").issues(
+        limit=5, sort="updated", params={"per_page": 50, "assignee": "none"}
+    ).collect()
     assert transport.requests[1].params == {
         "per_page": "50",
         "state": "open",
@@ -857,6 +1070,46 @@ def test_friendly_parameters_and_overrides():
     }
 
 
+def test_events_of_a_user_and_releases_of_a_repository():
+    event = {"id": "1", "type": "WatchEvent", "repo": {"name": "someone/something"}}
+    release = {"id": 2, "tag_name": "v1.0.0", "assets": []}
+    client, transport = offline(json_response([event]), json_response([release]))
+    assert client.user("someone").events(limit=5).collect() == [event]
+    assert client.repo("someone/something").releases(limit=1).collect() == [release]
+    events, releases = transport.requests
+    assert events.url == f"{API}/users/someone/events/public"
+    assert events.params == {"per_page": "5"}
+    assert releases.url == f"{API}/repos/someone/something/releases"
+    assert releases.params == {"per_page": "1"}
+
+
+def test_commits_are_searched_with_their_own_sorts():
+    commit = {"sha": "abc123", "commit": {"message": "Fix a made-up bug"}}
+    found = {"total_count": 1, "incomplete_results": False, "items": [commit]}
+    client, transport = offline(json_response(found))
+    query = client.search_commits("fix author:someone", limit=5, sort="author-date", order="asc")
+    assert query.collect() == [commit]
+    (request,) = transport.requests
+    assert request.url == f"{API}/search/commits"
+    assert request.params == {
+        "q": "fix author:someone",
+        "sort": "author-date",
+        "order": "asc",
+        "per_page": "5",
+    }
+
+
+def test_order_is_called_direction_by_the_api_except_in_searches():
+    client, transport = offline(*[json_response([]) for _ in range(12)])
+    user, repo = client.user("octocat"), client.repo("o/r")
+    lists = (user.repos, user.starred, client.org("github").repos)
+    for step in (*lists, repo.issues, repo.pulls, repo.issue_comments):
+        step(order="asc").collect()
+        step(params={"direction": "asc"}).collect()
+    assert {request.params["direction"] for request in transport.requests} == {"asc"}
+    assert all("order" not in request.params for request in transport.requests)
+
+
 def test_account_names_are_escaped_and_accounts_without_one_are_skipped():
     client, transport = offline(json_response([]))
     client.user("dependabot[bot]").repos().collect()
@@ -864,8 +1117,26 @@ def test_account_names_are_escaped_and_accounts_without_one_are_skipped():
     # Contributors listed with anon=1 include people who have no account.
     anonymous = {"type": "Anonymous", "name": "Someone", "contributions": 2}
     client, transport = offline(json_response([anonymous]))
-    assert client.repo("o/r").contributors(anon=1).followers().collect() == []
+    assert client.repo("o/r").contributors(params={"anon": 1}).followers().collect() == []
     assert len(transport.requests) == 1
+
+
+def test_names_stay_one_segment_of_the_path_on_their_edges_too():
+    client, transport = offline(*[json_response({"login": "x"}) for _ in range(5)])
+    typed = "../orgs/acme"
+    client.user(typed).collect()
+    client.user(typed).repos().collect()
+    client.org(typed).collect()
+    client.org(typed).members().collect()
+    client.repo("o/r#x").forks().collect()
+    paths = [request.url.removeprefix(f"{API}/") for request in transport.requests]
+    assert paths == [
+        "users/..%2Forgs%2Facme",
+        "users/..%2Forgs%2Facme/repos",
+        "orgs/..%2Forgs%2Facme",
+        "orgs/..%2Forgs%2Facme/public_members",
+        "repos/o/r%23x/forks",
+    ]
 
 
 def test_edges_of_timestamped_stars_use_the_item_inside():
@@ -897,6 +1168,34 @@ def test_an_empty_repository_has_no_commits():
     assert transport.requests[2].url == f"{API}/repos/acme/empty/commits"
     client, transport = offline(json_response(empty, 409))
     assert client.repo("acme/empty").commits().raise_errors().collect() == []
+    for path in (
+        "repos/acme/empty/commits",
+        "/repositories/123/commits/",
+        f"{API}/repos/acme/empty/commits?per_page=10",
+    ):
+        client, _ = offline(json_response(empty, 409))
+        assert client.paginate(path).collect() == []
+    spec = {
+        "openapi": "3.0.3",
+        "paths": {
+            "/repos/{owner}/{repo}/commits": {
+                "get": {
+                    "operationId": "repos/list-commits",
+                    "parameters": [
+                        {"name": name, "in": "path", "required": True} for name in ("owner", "repo")
+                    ],
+                }
+            }
+        },
+    }
+    client, transport = offline(json_response(empty, 409), spec=spec)
+    assert client.call("repos/list-commits", owner="acme", repo="empty").collect() == []
+    assert transport.requests[0].url == f"{API}/repos/acme/empty/commits"
+    # HTTP 409 means something else anywhere else.
+    for path in ("repos/acme/empty/pulls/1/commits", "repos/acme/commits", "repos/acme/empty/git"):
+        client, _ = offline(json_response(empty, 409))
+        with pytest.raises(BadRequestError, match="Git Repository is empty"):
+            client.paginate(path).collect()
     # Other refusals still count.
     client, _ = offline(json_response(NOT_FOUND, 404))
     with pytest.raises(NotFoundError):
@@ -919,7 +1218,7 @@ def test_commits_stopped_by_their_limit_continue_when_the_limit_is_raised(tmp_pa
     progress = tmp_path / "commits.json"
 
     def run(limit: int) -> list[str]:
-        node = _Commits(client._list("repos/o/r/commits", limit, {"per_page": 2}))
+        node = client._list("repos/o/r/commits", limit, {"per_page": 2})
         return [commit["sha"] for commit in Query(client, node).resumable(progress)]
 
     assert run(2) == ["0", "1"]
@@ -969,7 +1268,54 @@ def test_a_graphql_rate_limit_arrives_as_200_and_is_waited_out():
     assert client.graphql("query { viewer { login } }").collect() == [
         {"viewer": {"login": "octocat"}}
     ]
-    assert sleeps(client) == [41.0]
+    assert sleeps(client) == [40.0]
+
+
+def test_the_other_shape_of_a_graphql_rate_limit_is_waited_out():
+    # The shape other clients have met: a type of RATE_LIMIT and a code.
+    client, transport = offline()
+    limited = {
+        "errors": [
+            {
+                "type": "RATE_LIMIT",
+                "code": "graphql_rate_limit",
+                "message": "API rate limit already exceeded for installation ID 1.",
+            }
+        ]
+    }
+    transport._queue.extend(
+        [
+            json_response(limited, headers=limit_headers(client, 0, 40, "graphql")),
+            json_response({"data": {"viewer": {"login": "octocat"}}}),
+        ]
+    )
+    assert client.graphql("query { viewer { login } }").collect() == [
+        {"viewer": {"login": "octocat"}}
+    ]
+    assert sleeps(client) == [40.0]
+
+
+def test_a_graphql_rate_limit_with_points_left_waits_a_minute():
+    client, transport = offline()
+    limited = {
+        "errors": [
+            {
+                "type": "RATE_LIMITED",
+                "message": "You have exceeded a secondary rate limit. Please wait a few minutes "
+                "before you try again.",
+            }
+        ]
+    }
+    transport._queue.extend(
+        [
+            json_response(limited, headers=limit_headers(client, 4000, 3000, "graphql")),
+            json_response({"data": {"viewer": {"login": "octocat"}}}),
+        ]
+    )
+    assert client.graphql("query { viewer { login } }").collect() == [
+        {"viewer": {"login": "octocat"}}
+    ]
+    assert sleeps(client) == [60.0]
 
 
 def test_graphql_errors_are_classified_by_type():
@@ -1080,12 +1426,28 @@ def test_a_connection_that_failed_part_way_is_an_error_not_the_end():
     assert caught.value.status == 200
     # The checkpoint points at the page that failed, not at the end.
     assert caught.value.checkpoint == iterator.checkpoint
-    assert iterator.checkpoint["child"]["request"]["json"]["variables"]["cursor"] == "c1"
+    assert iterator.checkpoint["child"]["inner"]["request"]["json"]["variables"]["cursor"] == "c1"
     assert len(transport.requests) == 2
     # A connection that is simply not there, with no error, is an empty one.
     absent = {"data": {"repository": {"discussions": None}}}
     client, _ = offline(json_response(absent))
     assert client.repo("cli/cli").discussions().collect() == []
+
+
+def test_graphql_starts_from_a_cursor_given_in_the_variables():
+    def page(numbers, cursor):
+        connection = {
+            "nodes": [{"number": n} for n in numbers],
+            "pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor},
+        }
+        return json_response({"data": {"repository": {"discussions": connection}}})
+
+    client, transport = offline(page([3, 4], "c2"), page([5], None))
+    variables = {"owner": "cli", "name": "cli", "cursor": "abc"}
+    query = client.graphql("query($cursor: String) ...", variables, path="repository.discussions")
+    assert [discussion["number"] for discussion in query.collect()] == [3, 4, 5]
+    cursors = [request.json["variables"]["cursor"] for request in transport.requests]
+    assert cursors == ["abc", "c2"]
 
 
 def test_a_missing_repository_has_no_discussions_to_page_through():

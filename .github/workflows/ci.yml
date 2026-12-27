@@ -27,12 +27,18 @@ jobs:
       - run: uv run ty check
 
   test:
-    name: Tests on Python ${{ matrix.python }}
-    runs-on: ubuntu-latest
+    name: Tests on Python ${{ matrix.python }}, ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - os: windows-latest
+            python: "3.14"
+          - os: macos-latest
+            python: "3.14"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -40,8 +46,9 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      # The suite replays recorded API responses, so it needs no credentials
-      # and no network.
+      # The suite answers requests itself, so it needs no credentials and no
+      # network. Recorded API responses are not in git, and the tests that
+      # replay them are skipped here.
       - run: uv run pytest
 
   docs:

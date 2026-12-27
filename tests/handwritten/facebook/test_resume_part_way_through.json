@@ -1,0 +1,240 @@
+{
+  "interactions": [
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "fields": "id,name,category,category_list,tasks",
+          "limit": "1"
+        },
+        "url": "https://graph.facebook.com/v27.0/me/accounts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "category": "Internet Company",
+              "category_list": [
+                {
+                  "id": "1001",
+                  "name": "Internet Company"
+                }
+              ],
+              "id": "108412345678901",
+              "name": "Socialreaper Test Page",
+              "tasks": [
+                "ANALYZE",
+                "ADVERTISE",
+                "MODERATE",
+                "CREATE_CONTENT",
+                "MANAGE"
+              ]
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAw",
+              "before": "aXRlbS0wMDAw"
+            },
+            "next": "https://graph.facebook.com/v27.0/me/accounts?access_token=REDACTED&pretty=0&limit=1&fields=id%2Cname%2Ccategory%2Ccategory_list%2Ctasks&after=aXRlbS0wMDAw"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "limit": "2"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/posts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "created_time": "2026-12-10T16:00:00+0000",
+              "id": "108412345678901_122101000000005",
+              "message": "Made-up post 5"
+            },
+            {
+              "created_time": "2026-12-03T21:00:00+0000",
+              "id": "108412345678901_122101000000004",
+              "message": "Made-up post 4"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAx",
+              "before": "aXRlbS0wMDAw"
+            },
+            "next": "https://graph.facebook.com/v27.0/108412345678901/posts?access_token=REDACTED&pretty=0&limit=2&after=aXRlbS0wMDAx"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "after": "aXRlbS0wMDAx",
+          "limit": "2"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/posts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "created_time": "2026-11-27T20:00:00+0000",
+              "id": "108412345678901_122101000000003",
+              "message": "Made-up post 3"
+            },
+            {
+              "created_time": "2026-11-20T18:00:00+0000",
+              "id": "108412345678901_122101000000002",
+              "message": "Made-up post 2"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAz",
+              "before": "aXRlbS0wMDAy"
+            },
+            "next": "https://graph.facebook.com/v27.0/108412345678901/posts?access_token=REDACTED&pretty=0&limit=2&after=aXRlbS0wMDAz"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "limit": "2"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/posts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "created_time": "2026-12-10T16:00:00+0000",
+              "id": "108412345678901_122101000000005",
+              "message": "Made-up post 5"
+            },
+            {
+              "created_time": "2026-12-03T21:00:00+0000",
+              "id": "108412345678901_122101000000004",
+              "message": "Made-up post 4"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAx",
+              "before": "aXRlbS0wMDAw"
+            },
+            "next": "https://graph.facebook.com/v27.0/108412345678901/posts?access_token=REDACTED&pretty=0&limit=2&after=aXRlbS0wMDAx"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "after": "aXRlbS0wMDAx",
+          "limit": "2"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/posts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "created_time": "2026-11-27T20:00:00+0000",
+              "id": "108412345678901_122101000000003",
+              "message": "Made-up post 3"
+            },
+            {
+              "created_time": "2026-11-20T18:00:00+0000",
+              "id": "108412345678901_122101000000002",
+              "message": "Made-up post 2"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAz",
+              "before": "aXRlbS0wMDAy"
+            },
+            "next": "https://graph.facebook.com/v27.0/108412345678901/posts?access_token=REDACTED&pretty=0&limit=2&after=aXRlbS0wMDAz"
+          }
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
+          "after": "aXRlbS0wMDAx",
+          "limit": "2"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901/posts"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "data": [
+            {
+              "created_time": "2026-11-27T20:00:00+0000",
+              "id": "108412345678901_122101000000003",
+              "message": "Made-up post 3"
+            },
+            {
+              "created_time": "2026-11-20T18:00:00+0000",
+              "id": "108412345678901_122101000000002",
+              "message": "Made-up post 2"
+            }
+          ],
+          "paging": {
+            "cursors": {
+              "after": "aXRlbS0wMDAz",
+              "before": "aXRlbS0wMDAy"
+            },
+            "next": "https://graph.facebook.com/v27.0/108412345678901/posts?access_token=REDACTED&pretty=0&limit=2&after=aXRlbS0wMDAz"
+          }
+        },
+        "status": 200
+      }
+    }
+  ],
+  "note": "Written by hand on 2026-12-17 from Meta's Graph API documentation, since no token at hand could read a Page. The Page, its content and every id are made up. What a token needs for a recording is in the docstring of tests/test_facebook.py.",
+  "version": 1
+}

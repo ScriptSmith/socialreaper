@@ -26,11 +26,10 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone, tzinfo
-from typing import Any, ClassVar, Unpack
-from urllib.parse import parse_qs, urlsplit
+from datetime import datetime, timedelta, timezone, tzinfo
+from typing import Any, ClassVar, Literal, Unpack
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..auth import HeaderAuth
@@ -43,15 +42,50 @@ from ..exceptions import (
     NotFoundError,
     QuotaExceededError,
     RateLimitError,
+    _CredentialsError,
 )
 from ..http import Request, Response
-from ..query import DONE, Concat, Emit, Fixed, Flow, Item, Nested, Node, Page, Paged, Query, State
-from ..util import chunks, compact, listify, rfc3339, unique
+from ..query import (
+    DONE,
+    Common,
+    Concat,
+    Emit,
+    Fixed,
+    Flow,
+    Item,
+    Limited,
+    Lookup,
+    Nested,
+    Node,
+    Page,
+    Paged,
+    Query,
+    Skippable,
+    State,
+    _ungiven,
+)
+from ..util import (
+    When,
+    address,
+    compact,
+    filled,
+    handle,
+    listify,
+    named,
+    refuse_empty,
+    rfc3339,
+    segment,
+    split_list,
+    unique,
+)
+from ._several import several
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
-When = datetime | date | str | None
 Many = str | Iterable[str] | None
+SearchSort = Literal["relevance", "date", "rating", "title", "viewCount", "videoCount"]
+CommentSort = Literal["time", "relevance"]
+TextFormat = Literal["html", "plainText"]
 
 #: Most ids the API accepts in one lookup, and most items in one page of most lists.
 BATCH = 50
@@ -69,6 +103,32 @@ except ZoneInfoNotFoundError:  # pragma: no cover - no time zone database, as on
     _PACIFIC = timezone(timedelta(hours=-8))
 
 _CHANNEL_ID = re.compile(r"UC[\w-]{22}")
+#: YouTube's own sites: the main one, those for embedded videos, for children and for schools,
+#: and the one for short links.
+SITES = (
+    "youtube.com",
+    "music.youtube.com",
+    "studio.youtube.com",
+    "youtube-nocookie.com",
+    "youtubekids.com",
+    "youtubeeducation.com",
+    "youtu.be",
+)
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "channel": ("/@{handle}/*", "/channel/{id}/*", "/user/{forUsername}/*"),
+    "video": (
+        "/watch?v={id}",
+        "/shorts/{id}",
+        "/live/{id}",
+        "/embed/{id}",
+        "/v/{id}",
+        "youtu.be/{id}",
+    ),
+    "playlist": ("/playlist?list={id}", "/*?list={id}"),
+    # That of a reply does not fit, as its id is the one of its thread, a dot and more.
+    "comment thread": ("/watch?v={video}&lc={id}",),
+}
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -115,12 +175,9 @@ class _Replies(Paged[Item]):
 
     A thread with up to five replies holds them all, and gaining or losing
     one between runs moves the thread from one source to the other, so each
-    continues from the other's checkpoints. A place among the held replies
-    is an index alone; a place in the API's pages names its request too, as
-    in :class:`Paged`. Held replies continue from the request a checkpoint
-    names. The API's pages start again from the first when a checkpoint
-    counted held replies, because the API does not say that the two lists
-    come in the same order.
+    continues from the other's checkpoints. Both name the replies given. A
+    place in the API's pages names its request too, as in :class:`Paged`,
+    and held replies continue from that request.
     """
 
     #: The replies the thread holds, or ``None`` to ask the API for them.
@@ -129,30 +186,15 @@ class _Replies(Paged[Item]):
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         held = self.held
         if held is not None and not held:
-            return
-        index = _held_index(state)
-        if held is None or (state is not None and index is None):
-            return (yield from super().flow(client, None if index is not None else state))
-        for position in range(index or 0, len(held)):
-            if self.limit is not None and position >= self.limit:
-                return {"index": position}
-            after = DONE if position + 1 >= len(held) else {"index": position + 1}
-            yield Emit(held[position], after)
-            if after is DONE:
-                return None
-            if self.limit is not None and position + 1 >= self.limit:
-                return after
-        return None
-
-
-def _held_index(state: State | None) -> int | None:
-    """Where a checkpoint stands among a thread's held replies, if that is what it records."""
-    if isinstance(state, dict) and state.keys() == {"index"}:
-        try:
-            return int(state["index"])
-        except (TypeError, ValueError):
             return None
-    return None
+        if held is None or (state is not None and state.keys() != {"given"}):
+            return (yield from super().flow(client, state))
+        given = list(state["given"]) if state else []
+        items, _ = _ungiven(held, given, self.key)
+        for position, (item, name) in enumerate(items, 1):
+            given = [*given, name]
+            yield Emit(item, DONE if position == len(items) else {"given": given})
+        return None
 
 
 class _Query(Query[Item]):
@@ -162,7 +204,9 @@ class _Query(Query[Item]):
 class Channels(_Query):
     """YouTube channels."""
 
-    def videos(self, *, limit: int | None = None, parts: Many = None, **params: Any) -> Videos:
+    def videos(
+        self, *, limit: int | None = None, parts: Many = None, params: Mapping[str, Any] = {}
+    ) -> Videos:
         """Each channel's uploaded videos as full video resources, in the order of :meth:`uploads`.
 
         The videos are listed from the channel's uploads playlist and then
@@ -175,16 +219,9 @@ class Channels(_Query):
         """
         client = self._client
         listing: Query[Item] = self.uploads(limit=limit)
-        return Videos(
-            client,
-            Nested(
-                listing._node,
-                lambda items: client._videos([_video_of(item) for item in items], parts, params),
-                batch=BATCH,
-            ),
-        )
+        return listing._look_up(client._videos(parts, params), Videos, size=BATCH, wants=_video_of)
 
-    def uploads(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def uploads(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> PlaylistItems:
         """The items of each channel's uploads playlist.
 
         The playlist is newest first, except that a broadcast that is live
@@ -213,15 +250,15 @@ class Channels(_Query):
             return Nested(lookup, items)
 
         # The uploads playlist of a channel that has never uploaded may not exist.
-        return self._each(child, Query, skip=(ResourceNotFoundError,))
+        return self._each(child, PlaylistItems, skip=(ResourceNotFoundError,))
 
     def comments(
         self,
         *,
         limit: int | None = None,
         search_terms: str | None = None,
-        text_format: str | None = None,
-        **params: Any,
+        text_format: TextFormat | None = None,
+        params: Mapping[str, Any] = {},
     ) -> CommentThreads:
         """The comment threads on all of each channel's videos, newest first.
 
@@ -246,11 +283,11 @@ class Channels(_Query):
         query: str | None = None,
         *,
         limit: int | None = None,
-        order: str = "date",
+        sort: SearchSort = "date",
         type: str = "video",
-        published_after: When = None,
-        published_before: When = None,
-        **params: Any,
+        since: When = None,
+        until: When = None,
+        params: Mapping[str, Any] = {},
     ) -> SearchResults:
         """Search within each channel. This is how socialreaper 1.x listed a channel's videos.
 
@@ -260,18 +297,19 @@ class Channels(_Query):
 
         :param query: Text to search for. Without it, everything on the channel matches.
         :param limit: Most results per channel.
-        :param order: ``date``, ``rating``, ``relevance``, ``title`` or ``viewCount``.
-        :param type: ``video``, ``playlist`` or ``channel``.
-        :param published_after: Only results published at or after this time.
-        :param published_before: Only results published before this time.
+        :param sort: ``date``, ``rating``, ``relevance``, ``title``, ``viewCount``
+            or, for channels, ``videoCount``.
+        :param type: ``video``, ``playlist`` or ``channel``, or several separated by commas.
+        :param since: Only results published at or after this time.
+        :param until: Only results published before this time.
         """
         client = self._client
         options = _search_options(
             q=query,
             type=type,
-            order=order,
-            publishedAfter=rfc3339(published_after),
-            publishedBefore=rfc3339(published_before),
+            order=sort,
+            publishedAfter=rfc3339(since),
+            publishedBefore=rfc3339(until),
         )
         return self._each(
             lambda channel: client._search(
@@ -281,7 +319,7 @@ class Channels(_Query):
         )
 
     def playlists(
-        self, *, limit: int | None = None, parts: Many = None, **params: Any
+        self, *, limit: int | None = None, parts: Many = None, params: Mapping[str, Any] = {}
     ) -> Playlists:
         """Each channel's public playlists.
 
@@ -304,14 +342,23 @@ class Channels(_Query):
 class Videos(_Query):
     """YouTube videos."""
 
+    _common = Common(
+        id="id",
+        url=lambda video: _watch_url(video["id"]),
+        author="snippet.channelTitle",
+        created_at="snippet.publishedAt",
+        title="snippet.title",
+        text="snippet.description",
+    )
+
     def comments(
         self,
         *,
         limit: int | None = None,
-        order: str = "time",
+        sort: CommentSort = "time",
         search_terms: str | None = None,
-        text_format: str | None = None,
-        **params: Any,
+        text_format: TextFormat | None = None,
+        params: Mapping[str, Any] = {},
     ) -> CommentThreads:
         """The comment threads on each video.
 
@@ -321,54 +368,75 @@ class Videos(_Query):
         with a warning.
 
         :param limit: Most threads per video.
-        :param order: ``time`` (newest first) or ``relevance``.
-        :param search_terms: Only threads that contain this text. Not with ``order="relevance"``.
+        :param sort: ``time`` (newest first) or ``relevance``.
+        :param search_terms: Only threads that contain this text. Not when
+            sorting by relevance.
         :param text_format: ``html`` (the API's default) or ``plainText``, for
             each comment's ``textDisplay``.
         """
-        return _threads(self, "videoId", limit, order, search_terms, text_format, params)
+        return _threads(self, "videoId", limit, sort, search_terms, text_format, params)
 
 
 class SearchResults(_Query):
     """Search results: references to videos, channels or playlists with a snippet of each."""
+
+    _common = Common(
+        id=["id.videoId", "id.channelId", "id.playlistId"],
+        url=lambda result: _result_url(result["id"]),
+        author="snippet.channelTitle",
+        created_at="snippet.publishedAt",
+        title="snippet.title",
+        text="snippet.description",
+    )
 
     def _key(self, item: Item) -> Any:
         # A result's id is an object: {"kind": "youtube#video", "videoId": ...}.
         found = item.get("id")
         return found.get("videoId") if isinstance(found, dict) else found
 
-    def videos(self, *, parts: Many = None, **params: Any) -> Videos:
+    def videos(self, *, parts: Many = None, params: Mapping[str, Any] = {}) -> Videos:
         """The full video resource of each result that is a video, 50 per request.
 
         Search results carry no statistics or duration; this adds them.
 
         :param parts: The parts of each video to ask for. See :meth:`YouTube.video`.
         """
-        client = self._client
-        return self._each(
-            lambda results: client._videos([self._key(r) for r in results], parts, params),
-            Videos,
-            batch=BATCH,
-        )
+        return self._look_up(self._client._videos(parts, params), Videos, size=BATCH)
 
     def comments(
         self,
         *,
         limit: int | None = None,
-        order: str = "time",
+        sort: CommentSort = "time",
         search_terms: str | None = None,
-        text_format: str | None = None,
-        **params: Any,
+        text_format: TextFormat | None = None,
+        params: Mapping[str, Any] = {},
     ) -> CommentThreads:
         """The comment threads on each result that is a video.
 
-        Takes the same parameters as :meth:`Videos.comments`.
+        :param limit: Most threads per video.
+        :param sort: ``time`` (newest first) or ``relevance``.
+        :param search_terms: Only threads that contain this text. Not when
+            sorting by relevance.
+        :param text_format: ``html`` (the API's default) or ``plainText``, for
+            each comment's ``textDisplay``.
         """
-        return _threads(self, "videoId", limit, order, search_terms, text_format, params)
+        return _threads(self, "videoId", limit, sort, search_terms, text_format, params)
 
 
 class CommentThreads(_Query):
     """Comment threads: a top-level comment and the first few replies to it."""
+
+    _common = Common(
+        id="id",
+        url=lambda thread: _comment_url(thread["snippet"], thread["id"]),
+        author="snippet.topLevelComment.snippet.authorDisplayName",
+        created_at="snippet.topLevelComment.snippet.publishedAt",
+        text=[
+            "snippet.topLevelComment.snippet.textOriginal",
+            "snippet.topLevelComment.snippet.textDisplay",
+        ],
+    )
 
     # The textFormat the threads were asked for, so that replies match them.
     _text_format: str | None = None
@@ -379,14 +447,18 @@ class CommentThreads(_Query):
         return query
 
     def replies(
-        self, *, limit: int | None = None, text_format: str | None = None, **params: Any
-    ) -> Query[Item]:
+        self,
+        *,
+        limit: int | None = None,
+        text_format: TextFormat | None = None,
+        params: Mapping[str, Any] = {},
+    ) -> Comments:
         """All the replies to each thread's top-level comment.
 
         A thread already holds up to five replies. When those are all there
-        are, they are used as they are and no request is made. Replies that
-        had to be fetched do not carry ``snippet.videoId``;
-        ``with_parent()`` adds the thread's id to each.
+        are, they are used as they are and no request is made. Replies that had
+        to be fetched do not carry ``snippet.videoId``;
+        :meth:`~socialreaper.Query.with_parent` adds the thread's id to each.
 
         :param limit: Most replies per thread.
         :param text_format: ``html`` or ``plainText``. The default is what the
@@ -394,8 +466,9 @@ class CommentThreads(_Query):
         """
         client = self._client
         wanted = text_format or self._text_format
-        # Replies that came inside a thread are formatted as the thread was.
-        reusable = not params and wanted == self._text_format
+        # Replies that came inside a thread are formatted as the thread was,
+        # which is html unless it asked for something else.
+        reusable = not params and (wanted or "html") == (self._text_format or "html")
 
         def child(thread: Item) -> Node[Item]:
             total = (thread.get("snippet") or {}).get("totalReplyCount")
@@ -412,15 +485,42 @@ class CommentThreads(_Query):
                 **params,
             }
             options.setdefault("maxResults", client._page_size(limit, COMMENT_PAGE))
-            return _Replies(Request("GET", "comments", options), client._page, limit, held)
+            replies = _Replies(Request("GET", "comments", options), client._page, held=held)
+            return Limited(replies, limit)
 
-        return self._each(child, Query, skip=(ResourceNotFoundError,))
+        return self._each(child, Comments, skip=(ResourceNotFoundError,))
+
+
+class Comments(_Query):
+    """Replies to comments."""
+
+    _common = Common(
+        id="id",
+        url=lambda comment: _comment_url(comment["snippet"], comment["id"]),
+        author="snippet.authorDisplayName",
+        created_at="snippet.publishedAt",
+        text=["snippet.textOriginal", "snippet.textDisplay"],
+    )
+
+
+class PlaylistItems(_Query):
+    """The entries of playlists, each of which names a video."""
+
+    # Of the video. The entry has an id, a time and a channel of its own, those of the playlist.
+    _common = Common(
+        id=lambda item: _video_of(item),
+        url=lambda item: _watch_url(_video_of(item)),
+        author="snippet.videoOwnerChannelTitle",
+        created_at="contentDetails.videoPublishedAt",
+        title="snippet.title",
+        text="snippet.description",
+    )
 
 
 class Playlists(_Query):
     """YouTube playlists."""
 
-    def items(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def items(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> PlaylistItems:
         """The items of each playlist, in playlist order.
 
         A playlist item names its video in ``contentDetails.videoId``. Videos
@@ -431,10 +531,13 @@ class Playlists(_Query):
         """
         client = self._client
         return self._each(
-            lambda playlist: client._playlist_items(self._key(playlist), limit, params), Query
+            lambda playlist: client._playlist_items(self._key(playlist), limit, params),
+            PlaylistItems,
         )
 
-    def videos(self, *, limit: int | None = None, parts: Many = None, **params: Any) -> Videos:
+    def videos(
+        self, *, limit: int | None = None, parts: Many = None, params: Mapping[str, Any] = {}
+    ) -> Videos:
         """The videos in each playlist, as full video resources.
 
         Deleted and private videos are left out.
@@ -444,30 +547,26 @@ class Playlists(_Query):
         """
         client = self._client
         listing: Query[Item] = self.items(limit=limit)
-        return Videos(
-            client,
-            Nested(
-                listing._node,
-                lambda items: client._videos([_video_of(item) for item in items], parts, params),
-                batch=BATCH,
-            ),
-        )
+        return listing._look_up(client._videos(parts, params), Videos, size=BATCH, wants=_video_of)
 
 
 def _threads(
     query: _Query,
     field: str,
     limit: int | None,
-    order: str | None,
+    sort: str | None,
     search_terms: str | None,
     text_format: str | None,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> CommentThreads:
     """The ``commentThreads.list`` edge shared by channels, videos and search results."""
-    if order == "relevance" and search_terms:
-        raise ConfigurationError("search_terms cannot be combined with order='relevance'")
+    options = {
+        **compact({"order": sort, "searchTerms": search_terms, "textFormat": text_format}),
+        **params,
+    }
+    if options.get("order") == "relevance" and options.get("searchTerms"):
+        raise ConfigurationError("search_terms cannot be combined with sorting by relevance")
     client = query._client
-    options = compact({"order": order, "searchTerms": search_terms, "textFormat": text_format})
 
     def child(parent: Item) -> Node[Item]:
         key = query._key(parent)
@@ -478,11 +577,11 @@ def _threads(
             "commentThreads",
             limit,
             COMMENT_PAGE,
-            {"part": THREAD_PARTS, field: key, **options, **params},
+            {"part": THREAD_PARTS, field: key, **options},
         )
 
     threads = query._each(child, CommentThreads, skip=UNAVAILABLE)
-    threads._text_format = params.get("textFormat", text_format)
+    threads._text_format = options.get("textFormat")
     return threads
 
 
@@ -534,6 +633,26 @@ def _kind(reason: Any) -> type[ApiError] | None:
     return kind
 
 
+def _watch_url(video: Any) -> str | None:
+    """The address of a video."""
+    return f"https://www.youtube.com/watch?v={segment(video)}" if video else None
+
+
+def _comment_url(snippet: Mapping[str, Any], id: str) -> str | None:
+    """The address that opens a video at one comment. Some comments do not name their video."""
+    watch = _watch_url(snippet.get("videoId"))
+    return f"{watch}&lc={segment(id)}" if watch else None
+
+
+def _result_url(id: Mapping[str, Any]) -> str | None:
+    """The address of what a search result is about."""
+    if id.get("channelId"):
+        return f"https://www.youtube.com/channel/{segment(id['channelId'])}"
+    if id.get("playlistId"):
+        return f"https://www.youtube.com/playlist?list={segment(id['playlistId'])}"
+    return _watch_url(id.get("videoId"))
+
+
 def _until_reset(now: float) -> float:
     """Seconds from ``now`` to the next midnight Pacific Time, when daily quotas reset."""
     local = datetime.fromtimestamp(now, _PACIFIC)
@@ -541,62 +660,26 @@ def _until_reset(now: float) -> float:
     return max(0.0, midnight.timestamp() - now)
 
 
-def _url(text: str) -> tuple[str, list[str], dict[str, list[str]]]:
-    """The host, path segments and query of something that may be a URL without its scheme."""
-    parts = urlsplit(text if "://" in text else f"https://{text}")
-    segments = [segment for segment in parts.path.split("/") if segment]
-    return parts.netloc.lower(), segments, parse_qs(parts.query)
-
-
 def _channel_selector(channel: str) -> dict[str, str]:
-    """The ``channels.list`` filter for a channel given as an id, a handle or a URL."""
-    text = channel.strip()
-    if "/" in text:
-        _, segments, _ = _url(text)
-        if len(segments) >= 2 and segments[0] == "channel":
-            return {"id": segments[1]}
-        if len(segments) >= 2 and segments[0] == "user":
-            return {"forUsername": segments[1]}
-        if segments and segments[0].startswith("@"):
-            return {"forHandle": segments[0]}
-        # Custom URLs (youtube.com/c/name) have no lookup in the API.
-        raise ConfigurationError(
-            f"cannot tell which channel {channel!r} is: give its id, its @handle, "
-            "or a /channel/, /@handle or /user/ URL"
-        )
-    if _CHANNEL_ID.fullmatch(text):
-        return {"id": text}
-    return {"forHandle": text if text.startswith("@") else f"@{text}"}
+    """The ``channels.list`` filter for a channel given as an id, a handle or an address."""
+    found = address(channel, "channel", _ADDRESSES, *SITES)
+    if found is None:
+        text = str(channel).strip()
+        found = {"id": text} if _CHANNEL_ID.fullmatch(text) else {"handle": handle(text)}
+    return {"forHandle": f"@{found['handle']}"} if "handle" in found else found
 
 
-def _video_id(video: str) -> str:
-    """A video id, from the id itself or from a watch, short, live, embed or youtu.be URL."""
-    text = video.strip()
-    if "/" not in text:
-        return text
-    host, segments, query = _url(text)
-    if query.get("v"):
-        return query["v"][0]
-    if host.endswith("youtu.be") and segments:
-        return segments[0]
-    if len(segments) >= 2 and segments[0] in ("shorts", "live", "embed", "v"):
-        return segments[1]
-    raise ConfigurationError(f"cannot find a video id in {video!r}")
-
-
-def _playlist_id(playlist: str) -> str:
-    """A playlist id, from the id itself or from a URL with ``list=``."""
-    text = playlist.strip()
-    if "/" not in text:
-        return text
-    _, _, query = _url(text)
-    if query.get("list"):
-        return query["list"][0]
-    raise ConfigurationError(f"cannot find a playlist id in {playlist!r}")
+def _typed_id(value: str, kind: str) -> str:
+    """The id of a video, a playlist or a comment thread, from the id or the address."""
+    return str(named(value, kind, _ADDRESSES, *SITES)).strip()
 
 
 class YouTube(Client):
     """Client for the YouTube Data API v3.
+
+    On the command line::
+
+        socialreaper youtube channel @BBCNews videos --limit 10
 
     :param api_key: An API key from a Google Cloud project with the YouTube
         Data API v3 enabled. It is sent in the ``X-Goog-Api-Key`` header.
@@ -607,10 +690,11 @@ class YouTube(Client):
     title: ClassVar[str] = "YouTube"
     base_url: ClassVar[str] = "https://www.googleapis.com/youtube/v3"
     env: ClassVar[tuple[str, ...]] = ("api_key",)
+    _page_size_param: ClassVar[str | None] = "maxResults"
 
     def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
         if not api_key:
-            raise ConfigurationError("YouTube needs an api_key")
+            raise _CredentialsError("YouTube needs an api_key")
         super().__init__(HeaderAuth("X-Goog-Api-Key", api_key), **options)
 
     # -- hooks ---------------------------------------------------------------
@@ -635,7 +719,7 @@ class YouTube(Client):
             # The response says nothing about when; the documented reset is
             # midnight Pacific Time.
             wait = _until_reset(self._time())
-        return self._fail(response, kind, message=message, code=reason, retry_after=wait)
+        return self._failure(response, kind, message=message, code=reason, retry_after=wait)
 
     def _bucket(self, request: Request) -> str:
         endpoint = request.url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
@@ -644,25 +728,11 @@ class YouTube(Client):
     # -- building blocks -----------------------------------------------------
 
     def _list(
-        self, path: str, limit: int | None, maximum: int, params: dict[str, Any]
+        self, path: str, limit: int | None, maximum: int, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for a list endpoint, with the page size set from ``limit``."""
-        params.setdefault("maxResults", self._page_size(limit, maximum))
-        return Paged(Request("GET", path, params), self._page, limit)
-
-    def _lookup(self, path: str, ids: Iterable[str | None], params: dict[str, Any]) -> Node[Item]:
-        """A node that looks resources up by id, 50 per request, in the order asked for."""
-        wanted = unique(str(found) for found in ids if found)
-        nodes: list[Node[Item]] = [
-            Paged(
-                Request("GET", path, {**params, "id": ",".join(part)}),
-                self._in_order(list(part)),
-            )
-            for part in chunks(wanted, BATCH)
-        ]
-        if not nodes:
-            return Fixed([])
-        return nodes[0] if len(nodes) == 1 else Concat(nodes)
+        options = {"maxResults": self._page_size(limit, maximum), **params}
+        return Limited(Paged(Request("GET", path, options), self._page), limit)
 
     def _in_order(self, ids: list[str]) -> Callable[[Response], Page[Item]]:
         """A page parser that puts looked-up resources in the order of ``ids``.
@@ -679,22 +749,32 @@ class YouTube(Client):
 
         return parse
 
-    def _one(self, path: str, what: str, params: dict[str, Any]) -> Node[Item]:
+    def _one(self, path: str, what: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one resource that must exist. The API answers 200 and no items if not."""
 
         def parse(response: Response) -> Page[Item]:
             page = self._page(response)
             if not page.items:
-                raise self._fail(response, NotFoundError, message=f"no such {what}")
+                raise self._failure(response, NotFoundError, message=f"no such {what}")
             return Page(page.items[:1])
 
-        return Paged(Request("GET", path, params), parse)
+        return Skippable(Paged(Request("GET", path, params), parse))
 
-    def _videos(self, ids: Iterable[str | None], parts: Many, params: dict[str, Any]) -> Node[Item]:
-        return self._lookup("videos", ids, {"part": _parts(parts, VIDEO_PARTS), **params})
+    def _videos(self, parts: Many, params: Mapping[str, Any]) -> Callable[[list[str]], Node[Item]]:
+        """What makes the node for up to 50 videos by id, in one request, in the order asked for."""
+        return self._by_id("videos", {"part": _parts(parts, VIDEO_PARTS), **params})
+
+    def _by_id(self, path: str, options: dict[str, Any]) -> Callable[[list[str]], Node[Item]]:
+        """What makes the node for some resources by id, in one request, in the order asked for."""
+
+        def fetch(ids: list[str]) -> Node[Item]:
+            request = Request("GET", path, {**options, "id": ",".join(ids)})
+            return Paged(request, self._in_order(ids))
+
+        return fetch
 
     def _playlist_items(
-        self, playlist: str, limit: int | None, params: dict[str, Any]
+        self, playlist: str, limit: int | None, params: Mapping[str, Any]
     ) -> Node[Item]:
         return self._list(
             "playlistItems",
@@ -703,7 +783,7 @@ class YouTube(Client):
             {"part": "snippet,contentDetails,status", "playlistId": playlist, **params},
         )
 
-    def _search(self, limit: int | None, params: dict[str, Any]) -> Node[Item]:
+    def _search(self, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         return self._list("search", limit, BATCH, params)
 
     # -- starting points -----------------------------------------------------
@@ -714,7 +794,7 @@ class YouTube(Client):
         *,
         username: str | None = None,
         parts: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Channels:
         """One channel, by id, by handle or by legacy username.
 
@@ -734,18 +814,50 @@ class YouTube(Client):
         if (channel is None) == (username is None):
             raise ConfigurationError("give a channel or a username")
         if username is not None:
-            selector = {"forUsername": username}
+            selector = {"forUsername": filled(username)}
         else:
             selector = _channel_selector(channel or "")
         part = _parts(parts, CHANNEL_PARTS)
-        query = Channels(
-            self, self._one("channels", "channel", {"part": part, **selector, **params})
-        )
-        if "id" in selector:
-            query._known = Fixed([{"id": selector["id"]}])
-        return query
+        node = self._one("channels", "channel", {"part": part, **selector, **params})
+        known = Fixed([{"id": selector["id"]}]) if "id" in selector else None
+        return Channels(self, node, known=known)
 
-    def video(self, video: str, *, parts: Many = None, **params: Any) -> Videos:
+    def channels(
+        self,
+        channels: Many = None,
+        *,
+        usernames: Many = None,
+        parts: Many = None,
+        params: Mapping[str, Any] = {},
+    ) -> Channels:
+        """Several channels, by id, by handle or by legacy username. Unknown ones are left out.
+
+        Ids are looked up 50 per request and come first. Handles take a request
+        each, and so do usernames, which come last.
+
+        :param channels: Ids, handles or URLs of channels, as for :meth:`channel`.
+        :param usernames: Legacy usernames.
+        :param parts: The parts of each channel to ask for. See :meth:`channel`.
+        """
+        options = {"part": _parts(parts, CHANNEL_PARTS), **params}
+        named: dict[str, list[str]] = {"id": [], "forHandle": [], "forUsername": []}
+        for channel in split_list(channels):
+            for selector, name in _channel_selector(channel).items():
+                named[selector].append(name)
+        named["forUsername"] += split_list(usernames)
+
+        def by_name(selector: str) -> Node[Item]:
+            return several(
+                named[selector],
+                lambda name: self._one("channels", "channel", {**options, selector: name}),
+            )
+
+        # Without maxResults the API documents five results a page.
+        ids = self._by_id("channels", {"maxResults": BATCH, **options})
+        lookup = Lookup(Fixed(unique(named["id"])), ids, BATCH)
+        return Channels(self, Concat([lookup, by_name("forHandle"), by_name("forUsername")]))
+
+    def video(self, video: str, /, *, parts: Many = None, params: Mapping[str, Any] = {}) -> Videos:
         """One video, by id or by URL.
 
         ``.comments()`` skips the lookup and goes straight to its own request.
@@ -758,22 +870,22 @@ class YouTube(Client):
             ``recordingDetails``.
         :raises NotFoundError: When iterated, if there is no such video.
         """
-        found = _video_id(video)
+        found = _typed_id(video, "video")
         part = _parts(parts, VIDEO_PARTS)
-        query = Videos(self, self._one("videos", "video", {"part": part, "id": found, **params}))
-        query._known = Fixed([{"id": found}])
-        return query
+        node = self._one("videos", "video", {"part": part, "id": found, **params})
+        return Videos(self, node, known=Fixed([{"id": found}]))
 
-    def videos(self, videos: Many, *, parts: Many = None, **params: Any) -> Videos:
+    def videos(
+        self, videos: Many, /, *, parts: Many = None, params: Mapping[str, Any] = {}
+    ) -> Videos:
         """Several videos, by id or by URL, 50 per request. Unknown ones are left out.
 
         :param videos: Video ids or URLs.
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
-        ids = unique(_video_id(video) for video in listify(videos))
-        query = Videos(self, self._videos(ids, parts, params))
-        query._known = Fixed([{"id": found} for found in ids])
-        return query
+        ids = unique(_typed_id(video, "video") for video in split_list(videos))
+        node = Lookup(Fixed(ids), self._videos(parts, params), BATCH)
+        return Videos(self, node, known=Fixed([{"id": found} for found in ids]))
 
     def popular(
         self,
@@ -782,7 +894,7 @@ class YouTube(Client):
         region_code: str = "US",
         category_id: str | None = None,
         parts: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Videos:
         """The most popular videos in a country: YouTube's ``mostPopular`` chart.
 
@@ -790,9 +902,11 @@ class YouTube(Client):
 
         :param limit: Most videos to return.
         :param region_code: The country, as an ISO 3166-1 alpha-2 code.
-        :param category_id: Only this video category. ``fetch("videoCategories", ...)`` lists them.
+        :param category_id: Only this video category. The ``videoCategories``
+            endpoint lists them.
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
+        refuse_empty(region_code=region_code, category_id=category_id)
         options = compact(
             {
                 "part": _parts(parts, VIDEO_PARTS),
@@ -803,7 +917,9 @@ class YouTube(Client):
         )
         return Videos(self, self._list("videos", limit, BATCH, {**options, **params}))
 
-    def playlist(self, playlist: str, *, parts: Many = None, **params: Any) -> Playlists:
+    def playlist(
+        self, playlist: str, /, *, parts: Many = None, params: Mapping[str, Any] = {}
+    ) -> Playlists:
         """One playlist, by id or by URL.
 
         ``.items()`` and ``.videos()`` skip the lookup and go straight to
@@ -815,31 +931,33 @@ class YouTube(Client):
             ``localizations`` and ``player``.
         :raises NotFoundError: When iterated, if there is no such playlist.
         """
-        found = _playlist_id(playlist)
+        found = _typed_id(playlist, "playlist")
         part = _parts(parts, PLAYLIST_PARTS)
-        query = Playlists(
-            self, self._one("playlists", "playlist", {"part": part, "id": found, **params})
-        )
-        query._known = Fixed([{"id": found}])
-        return query
+        node = self._one("playlists", "playlist", {"part": part, "id": found, **params})
+        return Playlists(self, node, known=Fixed([{"id": found}]))
 
     def comment_thread(
-        self, thread: str, *, text_format: str | None = None, **params: Any
+        self,
+        thread: str,
+        /,
+        *,
+        text_format: TextFormat | None = None,
+        params: Mapping[str, Any] = {},
     ) -> CommentThreads:
         """One comment thread by id, which is also the id of its top-level comment.
 
         ``.replies()`` skips the lookup and goes straight to its own request.
 
-        :param thread: The thread's id.
+        :param thread: The thread's id, or the address that YouTube gives for its
+            first comment, ``https://www.youtube.com/watch?v=<id>&lc=<id>``.
         :param text_format: ``html`` (the API's default) or ``plainText``, for
             each comment's ``textDisplay``.
         :raises NotFoundError: When iterated, if there is no such thread.
         """
-        options = compact({"part": THREAD_PARTS, "id": thread, "textFormat": text_format})
-        query = CommentThreads(
-            self, self._one("commentThreads", "comment thread", {**options, **params})
-        )
-        query._known = Fixed([{"id": thread}])
+        found = _typed_id(thread, "comment thread")
+        options = compact({"part": THREAD_PARTS, "id": found, "textFormat": text_format})
+        node = self._one("commentThreads", "comment thread", {**options, **params})
+        query = CommentThreads(self, node, known=Fixed([{"id": found}]))
         query._text_format = params.get("textFormat", text_format)
         return query
 
@@ -849,23 +967,23 @@ class YouTube(Client):
         *,
         limit: int | None = None,
         type: str = "video",
-        order: str = "relevance",
+        sort: SearchSort = "relevance",
         channel_id: str | None = None,
-        published_after: When = None,
-        published_before: When = None,
+        since: When = None,
+        until: When = None,
         region_code: str | None = None,
         relevance_language: str | None = None,
-        safe_search: str | None = None,
-        event_type: str | None = None,
-        video_duration: str | None = None,
-        video_definition: str | None = None,
-        video_caption: str | None = None,
-        video_license: str | None = None,
+        safe_search: Literal["moderate", "none", "strict"] | None = None,
+        event_type: Literal["live", "upcoming", "completed", "none"] | None = None,
+        video_duration: Literal["short", "medium", "long", "any"] | None = None,
+        video_definition: Literal["high", "standard", "any"] | None = None,
+        video_caption: Literal["closedCaption", "none", "any"] | None = None,
+        video_license: Literal["creativeCommon", "youtube", "any"] | None = None,
         video_category_id: str | None = None,
         location: str | None = None,
         location_radius: str | None = None,
         topic_id: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> SearchResults:
         """Search YouTube for videos, channels or playlists.
 
@@ -873,39 +991,48 @@ class YouTube(Client):
         quota, 100 requests a day unless the project has been given more. A
         result holds an id and a snippet; ``.videos()`` gets the full
         resources. The filters that start with ``video`` and ``event_type``
-        only work with ``type="video"``.
+        only work when ``type`` is ``video``.
 
         :param query: Text to search for. ``-word`` excludes and ``a|b`` matches either.
         :param limit: Most results to return.
         :param type: ``video``, ``channel`` or ``playlist``, or several separated by commas.
-        :param order: ``relevance``, ``date``, ``rating``, ``title``, ``viewCount``
+        :param sort: ``relevance``, ``date``, ``rating``, ``title``, ``viewCount``
             or, for channels, ``videoCount``.
         :param channel_id: Only results from this channel.
-        :param published_after: Only results published at or after this time.
-        :param published_before: Only results published before this time.
+        :param since: Only results published at or after this time.
+        :param until: Only results published before this time.
         :param region_code: Results as a viewer in this country would get them
             (ISO 3166-1 alpha-2). Without it the API goes by where the request
             comes from.
         :param relevance_language: Prefer results in this language (ISO 639-1).
         :param safe_search: ``moderate`` (the API's default), ``none`` or ``strict``.
-        :param event_type: ``live``, ``upcoming`` or ``completed`` broadcasts only.
-        :param video_duration: ``short`` (under 4 minutes), ``medium`` or ``long`` (over 20).
-        :param video_definition: ``high`` or ``standard``.
-        :param video_caption: ``closedCaption`` or ``none``.
-        :param video_license: ``creativeCommon`` or ``youtube``.
+        :param event_type: ``live``, ``upcoming`` or ``completed`` broadcasts
+            only. The API also lists ``none``, without saying what it does.
+        :param video_duration: ``short`` (under 4 minutes), ``medium``, ``long``
+            (over 20) or ``any``.
+        :param video_definition: ``high``, ``standard`` or ``any``.
+        :param video_caption: ``closedCaption``, ``none`` or ``any``.
+        :param video_license: ``creativeCommon``, ``youtube`` or ``any``.
         :param video_category_id: Only videos in this category.
         :param location: Only videos recorded near this point, as ``"lat,long"``.
             Needs ``location_radius``.
         :param location_radius: How near, such as ``"10km"`` or ``"5mi"``.
         :param topic_id: Only results about this topic, by its Freebase id.
         """
+        refuse_empty(
+            channel_id=channel_id,
+            region_code=region_code,
+            relevance_language=relevance_language,
+            video_category_id=video_category_id,
+            topic_id=topic_id,
+        )
         options = _search_options(
             q=query,
             type=type,
-            order=order,
+            order=sort,
             channelId=channel_id,
-            publishedAfter=rfc3339(published_after),
-            publishedBefore=rfc3339(published_before),
+            publishedAfter=rfc3339(since),
+            publishedBefore=rfc3339(until),
             regionCode=region_code,
             relevanceLanguage=relevance_language,
             safeSearch=safe_search,

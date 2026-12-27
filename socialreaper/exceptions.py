@@ -46,7 +46,20 @@ class SocialReaperError(Exception):
 
 
 class ConfigurationError(SocialReaperError, ValueError):
-    """Credentials or arguments are missing or invalid, found before any request."""
+    """Credentials or arguments are missing or invalid.
+
+    Most are found before any request. Some show only while a query runs, such
+    as a query with several items in :meth:`~socialreaper.Query.one`, or a
+    function given to :meth:`~socialreaper.Query.where` that returns something
+    to await.
+    """
+
+
+class _CredentialsError(ConfigurationError):
+    """Credentials are missing, or cannot be sent as they are.
+
+    The command line gives this an exit status of its own.
+    """
 
 
 class ApiError(SocialReaperError):
@@ -54,11 +67,13 @@ class ApiError(SocialReaperError):
 
     :ivar message: What went wrong, from the API where it said.
     :ivar platform: Name of the platform client that raised the error.
-    :ivar request: The request that failed, without credentials.
+    :ivar request: The request that failed, without credentials, or ``None`` if
+        no request led to the error.
     :ivar response: The API's response, or ``None`` if there was none.
     :ivar status: HTTP status code, or ``None`` if there was no response.
     :ivar code: The platform's own error code or reason, if it gave one.
     :ivar retry_after: Seconds until the API says to try again, if known.
+        For a throttled request, the client's own backoff if that is longer.
     :ivar checkpoint: Where the query had got to, when raised during iteration.
     """
 
@@ -92,7 +107,8 @@ class ApiError(SocialReaperError):
         if self.code is not None:
             details.append(f"code {self.code}")
         if self.retry_after is not None:
-            details.append(f"retry after {self.retry_after:.0f}s")
+            wait = f"{self.retry_after:.1f}" if self.retry_after < 10 else f"{self.retry_after:.0f}"
+            details.append(f"retry after {wait}s")
         if details:
             text += f" ({', '.join(details)})"
         if self.request is not None:
@@ -117,12 +133,19 @@ class SchemaError(ResponseError):
 
     The API has changed in a way the client does not know about. Skipping
     parents would not help, since every response would lack it, so
-    :meth:`~socialreaper.Query.skip_errors` never skips this error.
+    :meth:`~socialreaper.Query.skip_errors` never skips this error. It is also
+    raised for a list that leads back to pages it has given already, and so
+    would never end.
     """
 
 
 class RateLimitError(ApiError):
-    """The API is throttling requests and the wait is longer than ``max_wait``."""
+    """The API is throttling requests, and the client has waited as long as its settings allow.
+
+    Either the next wait would be longer than ``max_wait``, or the request has
+    been throttled more often than the retry policy waits out: ``throttles``
+    in the default :class:`~socialreaper.Retry`.
+    """
 
 
 class QuotaExceededError(RateLimitError):
