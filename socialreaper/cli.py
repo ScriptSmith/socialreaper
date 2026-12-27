@@ -80,13 +80,6 @@ from .util import _is_async, _signature, get
 __all__ = ["main"]
 
 FORMATS = ("jsonl", "json", "csv")
-#: File extensions of formats that a name can ask for and the command cannot write.
-OTHER_FORMATS = {
-    "arrow", "avro", "feather", "h5", "hdf5", "ods", "orc", "parquet", "pdf", "pickle", "pkl",
-    "psv", "sql", "db", "sqlite", "sqlite3", "duckdb", "tab", "toml", "tsv", "xls", "xlsb", "xlsm",
-    "xlsx", "htm", "html", "xml", "yaml", "yml",
-    "7z", "br", "bz2", "gz", "lz4", "rar", "tar", "tgz", "xz", "zip", "zst",
-}  # fmt: skip
 #: What ``-o`` can call standard output.
 STANDARD_OUTPUT = ("-", "/dev/stdout", "/dev/fd/1")
 WHEN = ("auto", "always", "never")
@@ -1789,12 +1782,12 @@ def _format(settings: _Settings) -> str:
     if settings.format is not None:
         return settings.format
     suffix = Path(settings.output).suffix.lstrip(".").lower() if settings.output else ""
-    if suffix in OTHER_FORMATS:
+    if suffix and suffix not in FORMATS:
         raise UsageError(
             f"-o {settings.output}: there is no .{suffix} output, only jsonl, json and csv; "
             "add -f FORMAT to write one of them under this name"
         )
-    return suffix if suffix in FORMATS else "jsonl"
+    return suffix or "jsonl"
 
 
 def _writer(

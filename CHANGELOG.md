@@ -114,9 +114,9 @@ code and commands written for 2.0.0b1.
 - `socialreaper hackernews search comments` is refused, since `comments` could be the
   word to search for or the next step. Write `search -- comments` or
   `search --query '' comments`. The same goes for Stack Exchange and YouTube.
-- An `-o` name that ends in an extension such as `.tsv`, `.xlsx` or `.gz` is refused
-  unless `-f` is given. `-o -` is standard output, where it was a file called `-`.
-  `--append` needs `-o`.
+- An `-o` name with another extension than `.jsonl`, `.json` or `.csv`, such as `.xlsx`
+  or `.txt`, is refused unless `-f` is given. It used to get JSON Lines. `-o -` is
+  standard output, where it was a file called `-`. `--append` needs `-o`.
 - `fetch` writes to the file that `-o` names, and its JSON is compact in a pipe or a
   file unless `--pretty always` is given.
 - A run with `--skip-errors` that skipped some and wrote nothing exits with 1.

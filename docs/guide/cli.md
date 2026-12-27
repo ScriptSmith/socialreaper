@@ -153,7 +153,7 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 | Option | Meaning |
 | --- | --- |
 | `-o FILE`, `--output FILE` | Write to a file. `-` is standard output. |
-| `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, else `jsonl`. |
+| `-f FORMAT`, `--format FORMAT` | `jsonl`, `json` or `csv`. Defaults to the file's extension, or `jsonl` if it has none. |
 | `--append` | Add to the file that `-o` names instead of replacing it. |
 | `--flatten` | Flatten nested items into one level, lists included: `user.name`, `tags.0`. For JSON and JSON Lines; CSV is the same with it or without. |
 | `--with-parent KEY` | Add the id of the item each result came from, under `KEY`. See [](queries.md). |
@@ -166,9 +166,10 @@ github: rate limit reached; waiting 12m 40s (Ctrl-C to stop, --max-wait to limit
 
 These options can go anywhere on the line.
 
-A name that ends in the extension of another format, such as `.tsv`, `.xlsx` or
-`.gz`, is refused, since the command cannot write it. With `-f`, any name is
-used as it is. A named pipe or a device such as `/dev/null` takes every format.
+The extension of the name chooses the format: `.jsonl`, `.json` or `.csv`. A name
+without one gets JSON Lines. Any other, such as `.xlsx`, `.gz` or `.txt`, is refused
+unless you give `-f`, and then the name is used as it is. A named pipe or a device
+such as `/dev/null` takes every format.
 
 Before the first request, the command checks that it can write to the files that
 `-o` and `--checkpoint` name, without changing or making them. If it cannot, or

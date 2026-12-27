@@ -1047,7 +1047,7 @@ def test_checkpoint_resumes_after_a_failure(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "state.json").read_text())["checkpoint"] == {"done": True}
 
 
-OUTPUTS = [("p.jsonl",), ("p.json",), ("p.csv",), ("p.txt", "--pretty", "always")]
+OUTPUTS = [("p.jsonl",), ("p.json",), ("p.csv",), ("p", "--pretty", "always")]
 
 
 def saved_ids(path: Path) -> list[str]:
@@ -3862,8 +3862,10 @@ def test_csv_on_standard_output_with_a_checkpoint_has_a_header_in_each_run(tmp_p
     assert (status, text) == (0, "id,title\np2,Post 2\np3,Post 3\np4,Post 4\n")
 
 
-@pytest.mark.parametrize("name", ["x.tsv", "x.XLSX", "out/x.csv.gz", "x.jsonl.zst", "x.parquet"])
-def test_a_name_that_asks_for_another_format_is_refused(tmp_path, name):
+@pytest.mark.parametrize(
+    "name", ["x.tsv", "x.XLSX", "out/x.csv.gz", "x.jsonl.zst", "x.parquet", "x.txt"]
+)
+def test_a_name_with_another_extension_is_refused(tmp_path, name):
     suffix = Path(name).suffix.lower()
     for command in ("posts", "paginate posts", "fetch posts"):
         status, out, err = run("toy", *command.split(), "-o", name)
@@ -3876,7 +3878,7 @@ def test_a_name_that_asks_for_another_format_is_refused(tmp_path, name):
     assert (tmp_path / name).read_text() == FORMATTED["csv"]
 
 
-@pytest.mark.parametrize("name", ["p.jsonl", "p.json", "p.csv", "p.txt"])
+@pytest.mark.parametrize("name", ["p.jsonl", "p.json", "p.csv", "p"])
 @pytest.mark.parametrize(
     ("make", "reason"),
     [
@@ -4027,9 +4029,9 @@ def test_an_array_is_whole_after_the_disk_fills_up(tmp_path, small_disk):
 
 
 def test_append_to_json_lines_only_starts_a_line(tmp_path):
-    path = tmp_path / "notes.txt"
+    path = tmp_path / "notes"
     path.write_text("Notes\n- one")
-    assert run("toy", "posts", "--append", "--limit", "1", "-o", "notes.txt")[0] == 0
+    assert run("toy", "posts", "--append", "--limit", "1", "-o", "notes")[0] == 0
     assert path.read_text() == 'Notes\n- one\n{"id": "p0", "title": "Post 0"}\n'
 
 
