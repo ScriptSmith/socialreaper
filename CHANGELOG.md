@@ -102,8 +102,8 @@ code and commands written for 2.0.0b1.
   Facebook and Threads.
 - The exit status is 3 when a run stopped at something temporary, such as a quota, a
   long rate limit or a network failure, and 4 when credentials are missing or refused.
-  Both used to be 1, or 2 for most missing credentials. A mistake in the line is found
-  before missing credentials are, and gives 2. The
+  Both used to be 1, or 2 for most missing credentials. A step or an option that
+  does not exist is found before missing credentials are, and gives 2. The
   [guide](https://socialreaper.readthedocs.io/en/latest/guide/cli.html#exit-status)
   lists them all.
 - What a step starts from is always given as words, as in `youtube video ID`, unless

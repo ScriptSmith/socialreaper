@@ -752,11 +752,11 @@ def test_an_output_that_something_else_changed_is_refused(tmp_path, write, name,
     query, path, server = _stopped(tmp_path, write, name)
     before = path.read_text()
     after = f"{before}more\n" if change == "longer" else before[:-3]
-    path.write_text(after)
+    path.write_text(after, newline="")
     with pytest.raises(ConfigurationError, match=r"is not as the last run with .* left it"):
         write(query, path)
     assert (server.paths, path.read_text()) == ([], after)
-    path.write_text(before)
+    path.write_text(before, newline="")
     assert write(query, path) == 4
     assert saved_ids(path) == EVERYTHING
 
@@ -785,7 +785,7 @@ def test_what_a_killed_run_wrote_after_its_checkpoint_is_taken_off(tmp_path, cap
     progress = tmp_path / "progress.json"
     before = path.read_text()
     more = '{"id": "p1c0"}\n{"id'
-    path.write_text(before + more)
+    path.write_text(before + more, newline="")
     saved = json.loads(progress.read_text())
     # Only a run that was killed leaves its reason out.
     with pytest.raises(ConfigurationError, match="is not as the last run"):
@@ -973,7 +973,7 @@ def test_a_with_block_that_fails_before_the_first_write_leaves_the_file(tmp_path
     with pytest.raises(RuntimeError):
         block(0)
     assert not path.exists()
-    path.write_text("id\n")
+    path.write_text("id\n", newline="")
     with pytest.raises(RuntimeError):
         block(0)
     assert path.read_text() == "id\n"
@@ -993,7 +993,7 @@ def test_closing_a_writer_without_items_empties_the_file(tmp_path, writer, empty
     out.close()
     out.close()
     assert path.read_text() == empty
-    path.write_text("id\n")
+    path.write_text("id\n", newline="")
     options = {"fields": ["id"]} if writer is CsvWriter else {}
     writer(path, append=True, **options).close()
     assert path.read_text() == "id\n"
@@ -1276,7 +1276,7 @@ def test_rows_that_are_written_in_part_are_taken_back(
         query, path, _ = _stopped(tmp_path, partial(write_csv, fields=fields), path.name)
     else:
         query = client.posts().comments()
-        path.write_text("id,post\nold,p\n")
+        path.write_text("id,post\nold,p\n", newline="")
     before = path.read_bytes()
 
     class Stops(csv.DictWriter):

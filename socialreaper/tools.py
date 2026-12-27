@@ -23,7 +23,7 @@ import logging
 import math
 import os
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
 
@@ -446,7 +446,8 @@ class _MadeAtEnd(_Writer):
             ) from exc
         self.count += 1
 
-    def _items(self) -> Iterator[Any]:
+    def _items(self) -> Generator[Any]:
+        """What has been written. Close it, as Windows deletes no file that is open."""
         with self._lines.path.open("rb") as lines:
             yield from map(json.loads, lines)
 
@@ -668,11 +669,13 @@ class CsvWriter(_MadeAtEnd):
         columns = self._fixed
         if columns is None:
             # In the order that the items have them.
-            columns = list(dict.fromkeys(key for item in self._items() for key in self._row(item)))
+            with contextlib.closing(self._items()) as items:
+                columns = list(dict.fromkeys(key for item in items for key in self._row(item)))
         rows = self._rows(file, columns)
         if self._headers and not self._adds:
             rows.writeheader()
-        rows.writerows(map(self._row, self._items()))
+        with contextlib.closing(self._items()) as items:
+            rows.writerows(map(self._row, items))
 
     def _end(self, *, failed: bool) -> bool:
         kept = super()._end(failed=failed)
@@ -704,9 +707,10 @@ class _ArrayWriter(_MadeAtEnd):
         if self._indent is not None:
             margin += " " * self._indent
             start, between, end = f"[{margin}", f",{margin}", "\n]"
-        for item in self._items():
-            file.write(start + _json_text(item, self._indent).replace("\n", margin))
-            start = between
+        with contextlib.closing(self._items()) as items:
+            for item in items:
+                file.write(start + _json_text(item, self._indent).replace("\n", margin))
+                start = between
         # Without items, there is nothing between the brackets.
         file.write(("[]" if start != between else end) + "\n")
 

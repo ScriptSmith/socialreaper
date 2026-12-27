@@ -1690,10 +1690,15 @@ class _CsvStream(CsvWriter):
     """Writes items as CSV to standard output, all at once at the end as in a file."""
 
     def __init__(
-        self, stdout: IO[str], *, fields: list[str] | None, iterator: QueryIterator[Any]
+        self,
+        stdout: IO[str],
+        *,
+        fields: list[str] | None,
+        flat: bool,
+        iterator: QueryIterator[Any],
     ) -> None:
         self._stdout = stdout
-        super().__init__("standard output", fields=fields, iterator=iterator)
+        super().__init__("standard output", fields=fields, flat=flat, iterator=iterator)
 
     def _open_special(self) -> IO[str]:
         return cast("IO[str]", _CsvText(self._stdout))
@@ -1720,13 +1725,15 @@ class _CsvText:
         if self._terminal:
             text = _escaped(text)
         held = text.encode(self._encoding, errors="backslashreplace")
-        self._stream.write(held.decode(self._encoding))
+        with _broken_pipe():
+            self._stream.write(held.decode(self._encoding))
 
     def close(self) -> None:
-        if self._close:
-            self._stream.close()
-        else:
-            self._stream.flush()
+        with _broken_pipe():
+            if self._close:
+                self._stream.close()
+            else:
+                self._stream.flush()
 
 
 class _CsvFile(CsvWriter):
@@ -1797,13 +1804,13 @@ def _writer(
     iterator: QueryIterator[Any],
 ) -> Any:
     output, fmt = settings.output, _format(settings)
+    flat = not settings.select
     if output is None:
         if fmt == "csv":
-            return _CsvStream(stdout, fields=fields, iterator=iterator)
+            return _CsvStream(stdout, fields=fields, flat=flat, iterator=iterator)
         indent, color = _style(settings, stdout)
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
-        flat = not settings.select
         return _CsvFile(output, append=settings.append, fields=fields, flat=flat, iterator=iterator)
     if fmt == "json":
         stream = LateFile(Path(output))
@@ -1842,6 +1849,17 @@ def _check_output(settings: _Settings) -> None:
 
 
 @contextlib.contextmanager
+def _broken_pipe() -> Generator[None, None, None]:
+    """Raise what other systems do where Windows says that nobody reads a pipe any more."""
+    try:
+        yield
+    except OSError as exc:
+        if sys.platform == "win32" and exc.errno == errno.EINVAL:
+            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE)) from exc
+        raise
+
+
+@contextlib.contextmanager
 def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, None, None]:
     """Turn an error of the system about ``path``, or standard output if ``None``, into one line.
 
@@ -1849,13 +1867,11 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
     ``OSError`` from the code of a platform keeps its traceback.
     """
     try:
-        yield
+        with _broken_pipe() if path is None else contextlib.nullcontext():
+            yield
     except BrokenPipeError:
         raise
     except OSError as exc:
-        if path is None and sys.platform == "win32" and exc.errno == errno.EINVAL:
-            # What Windows says when nobody reads the pipe any more.
-            raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE)) from exc
         # The rows of a CSV wait in another file, and the checkpoint is in a third.
         name = exc.filename or ("standard output" if path is None else str(path) or "''")
         raise UsageError(f"cannot {doing} {name}: {exc.strerror or exc}") from exc

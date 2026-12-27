@@ -251,9 +251,11 @@ usual.
   run that was killed outright, by `kill -9` or a power cut, the next one takes off
   what was written after that and collects those items again, so each is in the file
   once. A line on standard error says how many bytes it took off.
-- The output has to be as the last run left it. If something else has changed it, or
-  `-o` names a file with something in it already, the command refuses it before the
-  first request and leaves it alone. If the file is gone, or `-o` names a new one, a
+- In a run that continues, the output has to be as the last run left it. If something
+  else has changed it, or `-o` names another file with something in it already, the
+  command refuses it before the first request and leaves it alone. The first run
+  replaces the file, as without `--checkpoint`, so check the name of the checkpoint
+  file if you mean to continue. If the output is gone, or `-o` names a new one, a
   new file gets the items that are still to come.
 - A CSV is written when the run ends, since its columns depend on every item. Until
   then the items are in a file beside the checkpoint file, such as
@@ -360,7 +362,7 @@ Scripts can depend on these:
 | 1 | It failed and would fail again: something does not exist or is not allowed, the API refused the request, or `--skip-errors` skipped something and there was nothing to write. |
 | 2 | The command line is wrong, an argument or a setting has a value it cannot have, or the output or the checkpoint cannot be written. |
 | 3 | It stopped, and the same command can go on later: a quota or a spending cap is used up, a rate limit lasts longer than `--max-wait`, the network failed, or the API answered with a 5xx error after every retry. |
-| 4 | Credentials are missing, or the API did not accept them. A mistake in the line is found first, and gives 2. |
+| 4 | Credentials are missing, or the API did not accept them. A step or an option that does not exist is found first, and gives 2. |
 | 130 | Interrupted, by Ctrl-C, `kill` or a closed terminal. |
 | 141 | Whatever read the output stopped early, as `head` does. Nothing is printed, and with `--checkpoint` the items written before it are recorded. The rows of a CSV come all at once, so none of them are. |
 

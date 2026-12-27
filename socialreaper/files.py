@@ -47,10 +47,13 @@ def check_writable(path: Path) -> None:
         while not directory.exists():
             directory = directory.parent
         try:
-            with tempfile.TemporaryFile(dir=directory):
-                pass
+            # Where no file can be made, tempfile tries another name for ever on some
+            # versions of Python for Windows.
+            descriptor, made = _create(directory, None)
         except OSError as exc:
             raise OSError(exc.errno, exc.strerror, str(path)) from exc
+        os.close(descriptor)
+        made.unlink()
 
 
 @contextlib.contextmanager

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import errno
 import inspect
 import io
 import json
@@ -3182,13 +3183,13 @@ def test_an_output_file_that_changed_in_between_is_refused(tmp_path, monkeypatch
     assert run(*argv)[0] == 3
     before = (tmp_path / name).read_text()
     changed = before.replace("p0c0", "a longer name")
-    (tmp_path / name).write_text(changed)
+    (tmp_path / name).write_text(changed, newline="")
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv)
     assert status == 2
     assert f"{name} is not as the last run with state.json left it" in err
     assert (SERVERS[-1].paths, (tmp_path / name).read_text()) == ([], changed)
-    (tmp_path / name).write_text(before)
+    (tmp_path / name).write_text(before, newline="")
     assert run(*argv)[0] == 0
     assert saved_ids(tmp_path / name) == ALL_COMMENTS
 
@@ -3466,6 +3467,36 @@ class ClosedPipe(io.StringIO):
             raise BrokenPipeError(32, "Broken pipe")
         self.room -= 1
         return super().write(text)
+
+
+def test_windows_says_in_its_own_way_that_a_pipe_is_closed(monkeypatch, temporary):
+    class Gone(io.StringIO):
+        def write(self, text: str) -> int:
+            raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    err = io.StringIO()
+    argv = ["toy", "posts", "-f", "csv"]
+    assert main(argv, platforms={"toy": CliToy}, stdout=Gone(), stderr=err) == 141
+    assert err.getvalue() == ""
+    assert list(temporary.iterdir()) == []
+
+
+def test_a_csv_of_selected_fields_has_the_same_columns_in_every_run(monkeypatch):
+    def authors(client: CliToy) -> None:
+        for post in client.server.posts:
+            post["author"] = {"name": "Ada", "tags": [1, 2]}
+
+    def stops(client: CliToy) -> None:
+        authors(client)
+        fail_on_request(2)(client)
+
+    argv = ["toy", "posts", "-f", "csv", "--select", "id,author", "--checkpoint", "state.json"]
+    monkeypatch.setattr(CliToy, "on_create", stops)
+    assert run(*argv)[0] == 3
+    monkeypatch.setattr(CliToy, "on_create", authors)
+    status, out, _ = run(*argv)
+    assert (status, out.partition("\n")[0]) == (0, "id,author")
 
 
 def test_a_closed_pipe_stops_the_run_quietly(tmp_path):
