@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 
-from socialreaper import cli
 from socialreaper.files import replacing
 from socialreaper.query import _CheckpointFile, _LeftOut
 from socialreaper.testing import Cassette
@@ -19,7 +18,6 @@ from socialreaper.tools import write_csv, write_json, write_jsonl
 
 posix = pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions")
 
-NOWHERE = cli._Reached(None, _LeftOut())
 #: Everything that writes a file and replaces the one that was there. A download is in
 #: test_tools.py, with the server that it needs.
 WRITERS: dict[str, Callable[[Path], object]] = {
@@ -27,8 +25,9 @@ WRITERS: dict[str, Callable[[Path], object]] = {
     "json": lambda path: write_json([{"id": 1}], path),
     "jsonl": lambda path: write_jsonl([{"id": 1}], path),
     "cassette": lambda path: Cassette(path).save(),
-    "checkpoint file": lambda path: _CheckpointFile(path, 0).save(None, 1),
-    "checkpoint": lambda path: cli._save_checkpoint(path, {}, NOWHERE, 1),
+    "checkpoint": lambda path: _CheckpointFile(path, 0, "", []).save(
+        None, 1, _LeftOut(), None, None
+    ),
 }
 every_writer = pytest.mark.parametrize("write", list(WRITERS.values()), ids=list(WRITERS))
 
@@ -62,16 +61,6 @@ def test_a_file_keeps_its_permissions(tmp_path, write, before):
     assert path.read_text() != "old"
     assert mode(path) == before
     assert list(tmp_path.iterdir()) == [path]
-
-
-@posix
-def test_a_csv_that_gains_a_column_keeps_its_permissions(tmp_path):
-    path = tmp_path / "file.csv"
-    write_csv([{"id": 1}], path)
-    path.chmod(0o664)
-    write_csv([{"id": 2, "text": "b"}], path, append=True)
-    assert path.read_text() == "id,text\n1,\n2,b\n"
-    assert mode(path) == 0o664
 
 
 @every_writer
@@ -166,8 +155,6 @@ def test_a_file_in_a_directory_that_takes_no_new_ones_is_written_over(tmp_path):
     if os.access(folder, os.W_OK):
         pytest.skip("this user can write anywhere")
     try:
-        write_csv([{"id": 9, "more": "x"}], path, append=True)
-        assert path.read_text().splitlines()[-2:] == ["8,long enough,", "9,,x"]
         write_csv([{"id": 1}], path)
         assert path.read_text() == "id\n1\n"
         with pytest.raises(PermissionError, match=r"other\.csv"):

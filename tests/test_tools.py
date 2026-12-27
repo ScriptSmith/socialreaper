@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import csv
 import errno
 import http.server
-import io
 import json
 import logging
 import os
@@ -18,7 +16,9 @@ import textwrap
 import threading
 from collections.abc import Callable
 from datetime import date
+from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import NoReturn
 
 import pytest
@@ -278,18 +278,51 @@ def test_append_without_headers_keeps_every_row_in_order(tmp_path):
     assert path.read_text() == "1,a\n2,b\n3,\n4,d\n5,e\n"
 
 
-def test_append_without_headers_needs_fields_that_match_the_file(tmp_path):
+@pytest.mark.parametrize(
+    ("before", "problem"),
+    [
+        ("id,text\n1,a\n", None),
+        ("id,text\n1,a", None),
+        ("", None),
+        (None, None),
+        # What is under the header is not looked at.
+        ("id,text\n1;2;3\n", None),
+        ("text,id\na,1\n", "does not start with the header 'id,text'"),
+        ("id,text,more\n1,a,b\n", "does not start with the header 'id,text'"),
+        ("id;text\n1;a\n", "does not start with the header 'id,text'"),
+        ("id,text\r\n1,a\r\n", "does not start with the header 'id,text'"),
+        ("\ufeffid,text\n1,a\n", "does not start with the header 'id,text'"),
+        ("some words", "does not start with the header 'id,text'"),
+    ],
+)
+def test_append_to_a_csv_needs_the_same_header(tmp_path, temporary, before, problem):
+    client, server, _ = toy()
     path = tmp_path / "data.csv"
-    write_csv([{"id": 1, "text": "a"}], path, headers=False)
-    before = path.read_bytes()
-    with pytest.raises(ConfigurationError, match="no header row"):
-        write_csv([{"id": 2, "text": "b"}], path, append=True, headers=False)
-    with pytest.raises(ConfigurationError, match="2 columns but fields names 3"):
-        write_csv([{"id": 2}], path, fields=["id", "text", "more"], append=True, headers=False)
-    assert path.read_bytes() == before
-    # Without a file there is nothing to match.
-    write_csv([{"id": 1}], tmp_path / "new.csv", append=True, headers=False)
-    assert (tmp_path / "new.csv").read_text() == "1\n"
+    if before is not None:
+        path.write_text(before, encoding="utf-8", newline="")
+    fields = ["id", "text"]
+    if problem is None:
+        write_csv([{"text": "b", "id": 2, "new": 3}], path, fields=fields, append=True)
+        start = before or "id,text\n"
+        start += "" if start.endswith("\n") else "\n"
+        assert path.read_text(encoding="utf-8") == f"{start}2,b\n"
+        return
+    with pytest.raises(ConfigurationError, match=problem):
+        write_csv(client.posts(), path, fields=fields, append=True)
+    assert path.read_text(encoding="utf-8") == before.replace("\r\n", "\n")
+    assert (server.paths, list(temporary.iterdir())) == ([], [])
+
+
+@pytest.mark.parametrize("headers", [True, False])
+def test_append_to_a_csv_needs_fields(tmp_path, headers):
+    client, server, _ = toy()
+    path = tmp_path / "data.csv"
+    for before in (None, "id\n1\n"):
+        if before is not None:
+            path.write_text(before)
+        with pytest.raises(ConfigurationError, match=r"data\.csv needs fields"):
+            write_csv(client.posts(), path, append=True, headers=headers)
+    assert (server.paths, path.read_text()) == ([], "id\n1\n")
 
 
 def test_write_csv_handles_commas_quotes_newlines_and_unicode(tmp_path):
@@ -306,177 +339,32 @@ def test_write_csv_replaces_an_existing_file_by_default(tmp_path):
     assert rows(path) == [{"b": "2"}]
 
 
-def test_append_with_the_same_columns_adds_rows(tmp_path):
-    path = tmp_path / "data.csv"
-    write_csv([{"a": 1, "b": 2}], path)
-    write_csv([{"b": 4, "a": 3}], path, append=True)
-    assert path.read_text() == "a,b\n1,2\n3,4\n"
-
-
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-be", "cp1252"])
-@pytest.mark.parametrize("end", ["", "\n", "\r\n"])
-def test_append_starts_a_line_whether_or_not_the_file_ends_with_one(tmp_path, encoding, end):
-    def read() -> list[str]:
-        return path.read_text(encoding=encoding).splitlines()
-
-    # A file saved by hand can end without a newline.
-    path = tmp_path / "data.csv"
-    path.write_text(f"id,text\n1,é{end}", encoding=encoding, newline="")
-    write_csv([], path, append=True, encoding=encoding)
-    assert read() == ["id,text", "1,é"]
-    write_csv([{"id": 2, "text": "b"}], path, append=True, encoding=encoding)
-    assert read() == ["id,text", "1,é", "2,b"]
-
+@pytest.mark.parametrize("before", ['{"id": 1}', '{"id": 1}\n', '{"id": 1}\r\n', "some words", ""])
+def test_append_starts_a_line_and_looks_at_nothing_else(tmp_path, before):
     path = tmp_path / "data.jsonl"
-    path.write_text(f'{{"id": 1}}{end}', encoding=encoding, newline="")
-    with JsonlWriter(path, append=True, encoding=encoding) as out:
+    path.write_text(before, newline="")
+    assert write_jsonl([], path, append=True) == 0
+    assert path.read_bytes() == before.encode()
+    with JsonlWriter(path, append=True) as out:
         out.write({"id": 2})
         out.write({"id": 3})
-    assert read() == ['{"id": 1}', '{"id": 2}', '{"id": 3}']
+    start = before if not before or before.endswith("\n") else f"{before}\n"
+    assert path.read_bytes() == f'{start}{{"id": 2}}\n{{"id": 3}}\n'.encode()
 
 
-@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
-@pytest.mark.parametrize("order", ["-le", "-be"])
-@pytest.mark.parametrize("end", ["", "\n"])
-def test_append_follows_the_byte_order_mark_of_the_file(tmp_path, encoding, order, end):
-    def marked(text: str) -> bytes:
-        return f"\ufeff{text}".encode(encoding + order)
-
-    path = tmp_path / "data.csv"
-    path.write_bytes(marked(f"id,text\n1,é{end}"))
-    write_csv([{"id": 2, "text": "b"}], path, append=True, encoding=encoding)
-    write_csv([{"id": 3, "text": "c"}], path, append=True, encoding=encoding)
-    assert path.read_bytes() == marked("id,text\n1,é\n2,b\n3,c\n")
-    # A new column rewrites the whole file, in the order of a new one.
-    write_csv([{"id": 4, "more": "x"}], path, append=True, encoding=encoding)
-    text = "id,text,more\n1,é,\n2,b,\n3,c,\n4,,x\n"
-    assert path.read_bytes() == text.encode(encoding)
-
-    path = tmp_path / "data.jsonl"
-    path.write_bytes(marked(f'{{"id": 1}}{end}'))
-    with JsonlWriter(path, append=True, encoding=encoding) as out:
-        out.write({"id": 2})
-        out.write({"id": 3})
-    assert path.read_bytes() == marked('{"id": 1}\n{"id": 2}\n{"id": 3}\n')
-
-
-@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
-def test_append_writes_one_byte_order_mark_and_no_empty_line(tmp_path, encoding):
-    path = tmp_path / "data.jsonl"
-    # There is no file, an empty one, and one that an editor saved without any text.
-    for before in (None, b"", "".encode(encoding)):
-        if before is not None:
-            path.write_bytes(before)
-        for number in (1, 2):
-            with JsonlWriter(path, append=True, encoding=encoding) as out:
-                out.write({"id": number})
-        assert path.read_bytes() == '{"id": 1}\n{"id": 2}\n'.encode(encoding), before
-
-
-def test_append_to_a_file_without_the_byte_order_mark_of_its_encoding(tmp_path):
-    path = tmp_path / "data.jsonl"
-    native = "utf-16-le" if sys.byteorder == "little" else "utf-16-be"
-    path.write_bytes('{"id": 1}\n'.encode(native))
-    with JsonlWriter(path, append=True, encoding="utf-16") as out:
-        out.write({"id": 2})
-    assert path.read_bytes() == '{"id": 1}\n{"id": 2}\n'.encode(native)
-
-
-def test_append_to_a_file_that_cannot_be_read(tmp_path):
-    path = tmp_path / "log.jsonl"
-    path.write_text('{"id": 1}\n')
-    path.chmod(0o200)
-    write_jsonl([{"id": 2}], path, append=True)
-    path.chmod(0o600)
-    assert path.read_text() == '{"id": 1}\n{"id": 2}\n'
-
-
-@pytest.mark.parametrize("rows_before", [0, 3000])
-@pytest.mark.parametrize(
-    ("written", "encoding"),
-    [("cp1252", "utf-8"), ("utf-16", "utf-8"), ("utf-16-le", "utf-16"), ("utf-8", "utf-16")],
-)
-def test_append_refuses_a_file_in_another_encoding_before_any_request(
-    tmp_path, temporary, written, encoding, rows_before
-):
-    client, server, _ = toy()
-    path = tmp_path / "posts.csv"
-    path.write_bytes(("id,title\n" + "p,plain\n" * rows_before + "p,\u00e9\n").encode(written))
+@pytest.mark.parametrize("encoding", ["utf-16", "cp1252"])
+def test_append_takes_utf_8_only(tmp_path, encoding):
+    path = tmp_path / "data"
+    path.write_text("id\n1\n", encoding=encoding)
     before = path.read_bytes()
-    with pytest.raises(ConfigurationError) as caught:
-        write_csv(client.posts(), path, append=True, encoding=encoding)
-    name = encoding.upper()
-    assert str(caught.value) == (
-        f"{path} is not in {name}, so no rows can be added to it; convert it to {name}, "
-        "or give the encoding that it is in as encoding="
-    )
-    assert (server.paths, path.read_bytes(), list(temporary.iterdir())) == ([], before, [])
-    assert write_csv(client.posts(), path, append=True, encoding=written) == 5
-    assert path.read_text(encoding=written).count("\n") == rows_before + 7
-
-
-def test_append_reads_the_whole_file_in_pieces(tmp_path):
-    path = tmp_path / "data.csv"
-    # The two bytes of the letter are in different pieces.
-    start = "id,text\n1,"
-    text = start + "a" * (2**20 - len(start) - 1) + "\u00e9"
-    path.write_text(text + "\n", encoding="utf-8", newline="")
-    write_csv([{"id": 2, "text": "b"}], path, append=True)
-    assert path.read_text(encoding="utf-8") == text + "\n2,b\n"
-    # Half of a letter at the end.
-    path.write_bytes(text.encode()[:-1])
-    with pytest.raises(ConfigurationError, match="is not in UTF-8"):
-        write_csv([{"id": 2, "text": "b"}], path, append=True)
-
-
-def test_append_with_new_columns_rewrites_the_file(tmp_path):
-    path = tmp_path / "data.csv"
-    write_csv([{"a": 1, "b": 2}], path)
-    write_csv([{"a": 3, "c": 9}], path, append=True)
-    assert header(path) == ["a", "b", "c"]
-    assert rows(path) == [{"a": "1", "b": "2", "c": ""}, {"a": "3", "b": "", "c": "9"}]
-
-
-def test_append_to_a_csv_with_a_column_for_each_list_position(tmp_path):
-    # What 2.0.0b1 and 1.x wrote.
-    path = tmp_path / "data.csv"
-    path.write_text('id,tags.0,tags.1,user.name\n1,a,"b, c",ada\n2,d,,\n')
-    write_csv([{"id": 3, "tags": ["e", "f", "g"], "user": {"name": "bob"}}], path, append=True)
-    assert header(path) == ["id", "tags.0", "tags.1", "user.name", "tags"]
-    added = {"tags": ""}
-    assert rows(path) == [
-        {"id": "1", "tags.0": "a", "tags.1": "b, c", "user.name": "ada", **added},
-        {"id": "2", "tags.0": "d", "tags.1": "", "user.name": "", **added},
-        {
-            "id": "3",
-            "tags.0": "",
-            "tags.1": "",
-            "user.name": "bob",
-            "tags": '["e", "f", "g"]',
-        },
-    ]
-
-
-@pytest.mark.parametrize("headers", [True, False])
-def test_append_to_a_csv_with_a_very_long_cell(tmp_path, headers):
-    # The csv module reads no cell over 128 KiB unless told to.
-    path = tmp_path / "data.csv"
-    limit = csv.field_size_limit()
-    kids = list(range(10**7, 10**7 + 20_000))
-    fields = None if headers else ["id", "kids"]
-    write_csv([{"id": 1, "kids": kids}], path, fields=fields, headers=headers)
-    more = {"id": 2, "kids": [], "new": "x"}
-    write_csv([more], path, fields=fields, headers=headers, append=True)
-    assert csv.field_size_limit() == limit
-    text = path.read_text()
-    assert json.dumps(kids) in text
-    assert text.endswith("\n2,[],x\n" if headers else "\n2,[]\n")
-
-
-def test_append_to_a_missing_file_creates_it(tmp_path):
-    path = tmp_path / "data.csv"
-    write_csv([{"a": 1}], path, append=True)
-    assert path.read_text() == "a\n1\n"
+    with pytest.raises(ConfigurationError, match=f"only be added to in UTF-8, not in {encoding}"):
+        JsonlWriter(path, append=True, encoding=encoding)
+    with pytest.raises(ConfigurationError, match=f"only be added to in UTF-8, not in {encoding}"):
+        CsvWriter(path, fields=["id"], append=True, encoding=encoding)
+    assert path.read_bytes() == before
+    # A new file can be in any encoding.
+    write_csv([{"id": "\u00e9"}], path, encoding=encoding)
+    assert path.read_text(encoding=encoding) == "id\n\u00e9\n"
 
 
 def test_csv_writer_takes_items_one_at_a_time(tmp_path):
@@ -609,6 +497,8 @@ def test_a_download_with_no_answer_is_a_network_error(tmp_path):
 
 EVERYTHING = ["p0c0", "p0c1", "p1c0", "p1c1", "p2c0", "p2c1"]
 
+WRITERS = [(write_jsonl, "items.jsonl"), (write_csv, "items.csv"), (write_json, "items.json")]
+
 
 def _interrupted(tmp_path, write, name):
     client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
@@ -631,23 +521,35 @@ def test_the_checkpoint_of_a_csv_is_saved_once_the_rows_are_written(tmp_path):
     assert [row["id"] for row in rows(tmp_path / "items.csv")] == EVERYTHING
 
 
-def test_a_csv_without_headers_is_added_to_when_a_query_continues(tmp_path):
+@pytest.mark.parametrize("fields", [None, ["id", "post"]])
+def test_a_csv_without_headers_is_made_again_when_a_query_continues(tmp_path, fields):
     def write(query, path):
-        return write_csv(query, path, fields=["id", "post"], headers=False)
+        return write_csv(query.select("id", "post"), path, fields=fields, headers=False)
 
     assert _interrupted(tmp_path, write, "items.csv") == 4
     lines = (tmp_path / "items.csv").read_text().splitlines()
     assert lines == [f"{name},{name[:2]}" for name in EVERYTHING]
 
 
-def test_a_csv_without_headers_or_fields_is_not_continued(tmp_path):
-    def write(query, path):
-        return write_csv(query, path, headers=False)
+def test_a_csv_gets_a_column_that_only_a_later_run_finds(tmp_path):
+    client, server, _ = toy(ToyServer(posts=5), retry=Retry(attempts=0))
+    server.posts[4] = {"new": 1, "id": "p4"}
+    path = tmp_path / "posts.csv"
+    query = client.posts().resumable(tmp_path / "progress.json")
 
-    with pytest.raises(ConfigurationError, match="no header row"):
-        _interrupted(tmp_path, write, "items.csv")
-    assert json.loads((tmp_path / "progress.json").read_text())["items"] == 2
-    assert len((tmp_path / "items.csv").read_text().splitlines()) == 2
+    def write(stop: int | None = None) -> None:
+        with CsvWriter(path, iterator=(iterator := iter(query))) as out:
+            for post in iterator:
+                out.write(post)
+                if out.count == stop:
+                    server.failures.append(500)
+
+    with pytest.raises(ApiError):
+        write(stop=2)
+    assert header(path) == ["id", "title"]
+    write()
+    assert header(path) == ["id", "title", "new"]
+    assert saved_ids(path) == [f"p{n}" for n in range(5)]
 
 
 def test_a_selected_query_still_adds_to_its_file_when_it_continues(tmp_path):
@@ -658,66 +560,268 @@ def test_a_selected_query_still_adds_to_its_file_when_it_continues(tmp_path):
     assert rows(tmp_path / "items.csv") == [{"id": name, "parent": name[:2]} for name in EVERYTHING]
 
 
-def test_a_json_array_is_extended_when_a_query_continues(tmp_path):
+def test_a_json_array_is_made_again_when_a_query_continues(tmp_path):
     assert _interrupted(tmp_path, write_json, "items.json") == 4
     assert [item["id"] for item in json.loads((tmp_path / "items.json").read_text())] == EVERYTHING
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_a_csv_writer_holds_the_checkpoint_of_the_iterator_it_is_given(tmp_path, asynchronous):
-    progress = tmp_path / "posts.checkpoint"
-    path = tmp_path / "posts.csv"
-    client, _, _ = toy(ToyServer(posts=10, page_size=5))
+#: What a run of a collection does in a process of its own, killed after so many requests.
+KILLED = """
+import os
+import sys
+from pathlib import Path
 
-    async def collect(killed_after: int | None = None) -> None:
+from socialreaper import tools
+from tests.toy import ToyServer, toy
+
+when, number, write, name = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+client, server, _ = toy(ToyServer(posts=3, comments=4, page_size=2))
+handler, real, replace = client._transport._handler, tools.LateFile.write, Path.replace
+lines = []
+
+
+def handle(request):
+    if when == "request" and len(server.paths) == number:
+        os._exit(9)
+    return handler(request)
+
+
+def write_line(self, text):
+    lines.append(text)
+    if when == "half a line" and len(lines) == number:
+        real(self, text[:5])
+        os._exit(9)
+    real(self, text)
+    if when == "line" and len(lines) == number:
+        os._exit(9)
+
+
+def replace_file(self, target):
+    last = Path(target).name == name
+    if last and when == "before the output":
+        os._exit(9)
+    replace(self, target)
+    if last and when == "after the output":
+        os._exit(9)
+
+
+client._transport._handler = handle
+tools.LateFile.write = write_line
+Path.replace = replace_file
+query = client.posts().comments().resumable("run.checkpoint", every=0)
+getattr(tools, write)(query, name)
+"""
+
+
+def _killed(tmp_path: Path, *argv: object) -> None:
+    result = subprocess.run(  # noqa: S603 - runs this interpreter
+        [sys.executable, "-c", KILLED, *map(str, argv)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 9, result.stderr
+
+
+#: The ids of the items that the script above collects.
+KILLED_IDS = [f"p{post}c{comment}" for post in range(3) for comment in range(4)]
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+@pytest.mark.parametrize("when", ["request", "line", "half a line"])
+def test_runs_that_are_killed_outright_give_every_item_once(tmp_path, write, name, when):
+    for number in (4, 3, 1):
+        _killed(tmp_path, when, number, write.__name__, name)
+        assert json.loads((tmp_path / "run.checkpoint").read_text())["ended"] is None
+    client, _, _ = toy(ToyServer(posts=3, comments=4, page_size=2))
+    query = client.posts().comments().resumable(tmp_path / "run.checkpoint")
+    # The killed runs kept some of the items.
+    assert 0 < write(query, tmp_path / name) < 12
+    assert saved_ids(tmp_path / name) == KILLED_IDS
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS[1:])
+@pytest.mark.parametrize("when", ["before the output", "after the output"])
+def test_a_run_killed_while_it_replaces_its_output_is_finished_by_the_next(
+    tmp_path, write, name, when
+):
+    _killed(tmp_path, when, 0, write.__name__, name)
+    assert (tmp_path / name).exists() == (when == "after the output")
+    client, server, _ = toy(ToyServer(posts=3, comments=4, page_size=2))
+    query = client.posts().comments().resumable(tmp_path / "run.checkpoint")
+    for _ in range(2):
+        assert write(query, tmp_path / name) == 0
+        assert saved_ids(tmp_path / name) == KILLED_IDS
+    assert server.paths == []
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("writer", [CsvWriter, JsonlWriter])
+def test_a_writer_keeps_the_checkpoint_of_the_iterator_it_is_given(tmp_path, asynchronous, writer):
+    progress = tmp_path / "posts.checkpoint"
+    path = tmp_path / ("posts.csv" if writer is CsvWriter else "posts.jsonl")
+    client, server, _ = toy(ToyServer(posts=10, page_size=5), retry=Retry(attempts=0))
+
+    async def collect(stop: int | None = None) -> None:
         query = client.posts().resumable(progress, every=0)
         iterator = aiter(query) if asynchronous else iter(query)
-        out = CsvWriter(path, append=True, iterator=iterator)
-        for count in range(1, 100):
-            try:
-                post = await anext(iterator) if asynchronous else next(iterator)
-            except (StopIteration, StopAsyncIteration):
-                break
-            out.write(post)
-            if count == killed_after:
-                # Stopped outright, by kill -9 or a power cut: the CSV is never
-                # written, and only the operating system closes the temporary file.
-                assert out._spool is not None
-                out._spool.close()
-                return
-        out.close()
+        with writer(path, append=query.continuing, iterator=iterator) as out:
+            while True:
+                try:
+                    post = await anext(iterator) if asynchronous else next(iterator)
+                except (StopIteration, StopAsyncIteration):
+                    break
+                out.write(post)
+                if out.count == stop:
+                    server.failures.append(500)
 
-    asyncio.run(collect(killed_after=6))
-    assert not path.exists()
+    with pytest.raises(ApiError):
+        asyncio.run(collect(stop=5))
+    assert json.loads(progress.read_text())["items"] == 5
+    assert saved_ids(path) == [f"p{n}" for n in range(5)]
     asyncio.run(collect())
-    assert [row["id"] for row in rows(path)] == [f"p{n}" for n in range(10)]
+    assert saved_ids(path) == [f"p{n}" for n in range(10)]
 
 
-def test_a_csv_writer_saves_the_checkpoint_it_holds_when_the_loop_fails(tmp_path):
+@pytest.mark.parametrize("writer", [CsvWriter, JsonlWriter])
+def test_the_item_that_a_loop_failed_on_comes_again(tmp_path, writer):
+    client, _, _ = toy()
+    path = tmp_path / ("posts.csv" if writer is CsvWriter else "posts.jsonl")
+    query = client.posts().resumable(tmp_path / "progress.json")
+
+    def copy(stop: str | None = None) -> list[str]:
+        iterator, seen = iter(query), []
+        with writer(path, iterator=iterator) as out:
+            for post in iterator:
+                out.write(post)
+                seen.append(post["id"])
+                if post["id"] == stop:
+                    raise RuntimeError("failed after the item was written")
+        return seen
+
+    with pytest.raises(RuntimeError):
+        copy("p2")
+    assert saved_ids(path) == ["p0", "p1"]
+    assert copy() == ["p2", "p3", "p4"]
+    assert saved_ids(path) == [f"p{n}" for n in range(5)]
+
+
+def test_an_iterator_has_one_writer(tmp_path):
+    iterator = iter(toy()[0].posts().resumable(tmp_path / "progress.json"))
+    with (
+        JsonlWriter(tmp_path / "a.jsonl", iterator=iterator),
+        pytest.raises(ConfigurationError, match="has a writer already"),
+    ):
+        JsonlWriter(tmp_path / "b.jsonl", iterator=iterator)
+
+
+@pytest.mark.parametrize("writer", [CsvWriter, JsonlWriter])
+def test_a_query_with_a_checkpoint_needs_an_output_of_its_own(tmp_path, writer):
+    client, server, _ = toy()
+    path = tmp_path / "posts"
+    path.write_text("id\nold\n")
+    iterator = iter(client.posts().resumable(tmp_path / "progress.json"))
+    options = {"fields": ["id"]} if writer is CsvWriter else {}
+    with pytest.raises(ConfigurationError, match="cannot add to"):
+        writer(path, append=True, iterator=iterator, **options)
+    assert (server.paths, path.read_text()) == ([], "id\nold\n")
+
+
+# -- an output that is not as the last run left it -----------------------------------
+
+
+def _stopped(tmp_path, write, name):
+    """A collection that failed half way, with what continues it."""
     client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
     server.broken.add("p1")
-    progress = tmp_path / "progress.json"
-    path = tmp_path / "items.csv"
-    # From another collection, so the first run replaces it.
-    path.write_text("id\nold\n")
-
-    def copy() -> None:
-        query = client.posts().comments().resumable(progress)
-        iterator = iter(query)
-        with CsvWriter(path, append=query.continuing, iterator=iterator) as out:
-            for item in iterator:
-                out.write(item)
-
+    query = client.posts().comments().resumable(tmp_path / "progress.json")
+    path = tmp_path / name
     with pytest.raises(NotFoundError):
-        copy()
-    assert json.loads(progress.read_text())["items"] == 2
+        write(query, path)
     server.broken.clear()
-    copy()
-    assert [row["id"] for row in rows(path)] == EVERYTHING
-    # An iterator without a checkpoint file has nothing to hold.
-    with CsvWriter(tmp_path / "plain.csv", iterator=iter(client.posts())) as out:
-        out.write({"id": "x"})
-    assert [row["id"] for row in rows(tmp_path / "plain.csv")] == ["x"]
+    server.paths.clear()
+    return query, path, server
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+@pytest.mark.parametrize("change", ["longer", "shorter"])
+def test_an_output_that_something_else_changed_is_refused(tmp_path, write, name, change):
+    query, path, server = _stopped(tmp_path, write, name)
+    before = path.read_text()
+    after = f"{before}more\n" if change == "longer" else before[:-3]
+    path.write_text(after)
+    with pytest.raises(ConfigurationError, match=r"is not as the last run with .* left it"):
+        write(query, path)
+    assert (server.paths, path.read_text()) == ([], after)
+    path.write_text(before)
+    assert write(query, path) == 4
+    assert saved_ids(path) == EVERYTHING
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+@pytest.mark.parametrize("instead", ["gone", "a new name", "a new name that is taken"])
+def test_an_output_that_is_gone_or_has_a_new_name(tmp_path, write, name, instead):
+    query, path, server = _stopped(tmp_path, write, name)
+    if instead == "gone":
+        path.unlink()
+    else:
+        path = tmp_path / f"new-{name}"
+    if instead == "a new name that is taken":
+        path.write_text("old")
+        with pytest.raises(ConfigurationError, match=r"is not as the last run with .* left it"):
+            write(query, path)
+        assert (server.paths, path.read_text()) == ([], "old")
+        return
+    assert write(query, path) == 4
+    # Only what waits beside the checkpoint file is there to be written again.
+    assert saved_ids(path) == (EVERYTHING[2:] if write is write_jsonl else EVERYTHING)
+
+
+def test_what_a_killed_run_wrote_after_its_checkpoint_is_taken_off(tmp_path, caplog):
+    query, path, _ = _stopped(tmp_path, write_jsonl, "items.jsonl")
+    progress = tmp_path / "progress.json"
+    before = path.read_text()
+    more = '{"id": "p1c0"}\n{"id'
+    path.write_text(before + more)
+    saved = json.loads(progress.read_text())
+    # Only a run that was killed leaves its reason out.
+    with pytest.raises(ConfigurationError, match="is not as the last run"):
+        write_jsonl(query, path)
+    progress.write_text(json.dumps({**saved, "ended": None}))
+    caplog.clear()
+    assert write_jsonl(query, path) == 4
+    assert saved_ids(path) == EVERYTHING
+    assert caplog.messages == [
+        f"{path}: took off the last {len(more)} bytes, which a run wrote after its last "
+        "checkpoint and before it was killed. This run collects those items again."
+    ]
+
+
+def test_a_file_that_does_not_end_a_line_where_the_checkpoint_says_is_not_cut(tmp_path):
+    query, path, _ = _stopped(tmp_path, write_jsonl, "items.jsonl")
+    progress = tmp_path / "progress.json"
+    progress.write_text(json.dumps({**json.loads(progress.read_text()), "ended": None}))
+    text = path.read_text().rstrip("\n") + ", and something else\n"
+    path.write_text(text)
+    with pytest.raises(ConfigurationError, match="is not as the last run"):
+        write_jsonl(query, path)
+    assert path.read_text() == text
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS[1:])
+def test_rows_that_are_gone_or_changed_are_refused(tmp_path, write, name):
+    query, path, server = _stopped(tmp_path, write, name)
+    waiting = tmp_path / "progress.json.rows.jsonl"
+    before = path.read_bytes()
+    waiting.write_text(waiting.read_text()[:-4])
+    for _ in range(2):
+        with pytest.raises(ConfigurationError, match=r"rows\.jsonl is not as the last run"):
+            write(query, path)
+        waiting.unlink(missing_ok=True)
+    assert (server.paths, path.read_bytes()) == ([], before)
 
 
 # -- runs that fail ------------------------------------------------------------
@@ -728,9 +832,6 @@ def _raises(error: BaseException) -> Callable[..., NoReturn]:
         raise error
 
     return fail
-
-
-WRITERS = [(write_jsonl, "items.jsonl"), (write_csv, "items.csv"), (write_json, "items.json")]
 
 
 def saved_ids(path: Path) -> list[str]:
@@ -861,9 +962,10 @@ def test_a_file_that_is_no_checkpoint_file_is_nothing_to_continue(tmp_path, text
 @pytest.mark.parametrize("append", [False, True])
 def test_a_with_block_that_fails_before_the_first_write_leaves_the_file(tmp_path, writer, append):
     path = tmp_path / "items"
+    options = {"fields": ["id"]} if writer is CsvWriter else {}
 
     def block(count: int) -> None:
-        with writer(path, append=append) as out:
+        with writer(path, append=append, **options) as out:
             for number in range(count):
                 out.write({"id": number})
             raise RuntimeError("failed")
@@ -891,9 +993,10 @@ def test_closing_a_writer_without_items_empties_the_file(tmp_path, writer, empty
     out.close()
     out.close()
     assert path.read_text() == empty
-    out = writer(path, append=True)
-    out.close()
-    assert path.read_text() == empty
+    path.write_text("id\n")
+    options = {"fields": ["id"]} if writer is CsvWriter else {}
+    writer(path, append=True, **options).close()
+    assert path.read_text() == "id\n"
 
 
 def test_an_item_that_cannot_be_written_as_json_leaves_the_file(tmp_path):
@@ -940,21 +1043,19 @@ def test_a_file_that_cannot_be_written_is_an_error_before_any_request(tmp_path, 
     assert [file.name for file in path.parent.iterdir()] in ([], ["items.jsonl"])
 
 
-# -- JSON Lines cut off in the middle ----------------------------------------------
+# -- a disk that is full ----------------------------------------------
 
 
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
 @pytest.mark.parametrize("before", [None, "", '{"id": 0}', '{"id": 0}\n'])
-def test_an_item_that_is_written_in_part_is_taken_back(tmp_path, small_disk, encoding, before):
+def test_an_item_that_is_written_in_part_is_taken_back(tmp_path, small_disk, before):
     path = tmp_path / "items.jsonl"
     if before is not None:
-        path.write_text(before, encoding=encoding, newline="")
-    old = path.read_bytes() if before is not None else b""
-    out = JsonlWriter(path, append=before is not None, encoding=encoding)
+        path.write_text(before, newline="")
+    out = JsonlWriter(path, append=before is not None)
     small_disk.room = 9
     with pytest.raises(OSError, match="No space left on device"):
         out.write({"id": 1})
-    assert path.read_bytes() == old
+    assert path.read_text() == (before or "")
     # Whoever catches the error can make some room and go on.
     small_disk.room = 1000
     out.write({"id": 2})
@@ -964,7 +1065,7 @@ def test_an_item_that_is_written_in_part_is_taken_back(tmp_path, small_disk, enc
     small_disk.room = 1000
     out.close()
     lines = [before.strip()] if before else []
-    assert path.read_text(encoding=encoding).splitlines() == [*lines, '{"id": 2}']
+    assert path.read_text().splitlines() == [*lines, '{"id": 2}']
     assert out.count == 1
 
 
@@ -1010,131 +1111,6 @@ def test_an_item_over_a_real_limit_is_taken_back(tmp_path):
     assert (tmp_path / "items.jsonl").read_bytes() == b'{"id": 1}\n'
 
 
-LAST = {
-    "id": 2,
-    "text": 'caf\u00e9 "\U0001f44b" \\ \x01',
-    "more": [None, -1.5e-300, True, {}, [False]],
-}
-
-
-@pytest.mark.parametrize(
-    ("encoding", "inside"),
-    [
-        ("utf-8", "utf-8"),
-        ("utf-8", "utf-8-sig"),
-        ("utf-8-sig", "utf-8-sig"),
-        ("utf-16", "utf-16-le"),
-        ("utf-16", "utf-16-be"),
-        ("utf-16-be", "utf-16-be"),
-        ("utf-32", "utf-32-be"),
-        ("cp1252", "cp1252"),
-    ],
-)
-@pytest.mark.parametrize("before", ["", '{"id": 0}\n', '{"id": 0}\n{"id": 1}\r\n'])
-def test_append_drops_an_item_that_was_cut_off_anywhere(tmp_path, caplog, encoding, inside, before):
-    path = tmp_path / "items.jsonl"
-    mark = "\ufeff" if encoding in ("utf-16", "utf-32") else ""
-    start = f"{mark}{before}".encode(inside)
-    line = tools._json_text(LAST, None, encoding)
-    last, newline = (
-        line.encode(inside.removesuffix("-sig")),
-        "\n".encode(inside.removesuffix("-sig")),
-    )
-    for size in range(len(last + newline)):
-        path.write_bytes(start + (last + newline)[:size])
-        caplog.clear()
-        with JsonlWriter(path, append=True, encoding=encoding) as out:
-            assert path.read_bytes() == start + (last + newline)[:size]
-            out.write({"id": 3})
-        kept = "" if size < len(last) else f"{line}\n"
-        expected = f'{mark}{before}{kept}{{"id": 3}}\n'
-        assert path.read_bytes() == expected.encode(inside), size
-        dropped = size if size < len(last) else size - len(last)
-        amount = "byte" if dropped == 1 else f"{dropped} bytes"
-        assert caplog.messages == (
-            [f"{path} ended in the middle of a line, as after a crash; dropped its last {amount}"]
-            if dropped
-            else []
-        )
-
-
-@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
-def test_append_to_a_file_that_ends_in_its_byte_order_mark(tmp_path, encoding):
-    path = tmp_path / "items.jsonl"
-    whole = '{"id": 1}\n'.encode(encoding)
-    for size in range(len("".encode(encoding)) + 1):
-        path.write_bytes(whole[:size])
-        with JsonlWriter(path, append=True, encoding=encoding) as out:
-            out.write({"id": 1})
-        assert path.read_bytes() == whole, size
-
-
-def test_a_long_line_that_was_cut_off_is_dropped_whole(tmp_path):
-    path = tmp_path / "items.jsonl"
-    for encoding in ("utf-8", "utf-16-le"):
-        # In UTF-16 these have the bytes of a newline between them.
-        text = "\u0a0a\u0a00" * 50_000
-        start = f'{{"id": "{text}"}}\n'.encode(encoding)
-        path.write_bytes(start + f'{{"id": "{text}'.encode(encoding))
-        with JsonlWriter(path, append=True, encoding=encoding) as out:
-            out.write({"id": 1})
-        assert path.read_bytes() == start + '{"id": 1}\n'.encode(encoding)
-
-
-def test_an_item_that_was_cut_off_stays_until_there_is_another(tmp_path, caplog):
-    client, server, _ = toy(retry=Retry(attempts=0))
-    path = tmp_path / "items.jsonl"
-    before = b'{"id": 1}\n{"id": 2, "te'
-    path.write_bytes(before)
-    server.failures.append(500)
-    with pytest.raises(ApiError):
-        write_jsonl(client.posts(), path, append=True)
-    assert write_jsonl([], path, append=True) == 0
-    assert (path.read_bytes(), caplog.messages) == (before, [])
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "some words",
-        "Notes\n- one\n-",
-        'She said:\n"hello',
-        "id,text\n1,a",
-        '{"id": 1}\n{"id": 2}, {"id": 3',
-        '{"id": 1}\n{"id": 2, text: "a"',
-        '{\n  "id": 1\n}',
-        '{\n  "id": 1,\n  "te',
-        '[\n  {"id": 1},\n  {"id": 2',
-        '[{"id": 1}, {"id": 2',
-        '{"id": 1}\n\0\0\0\0',
-        '{"id": 1}\n{"text": "\udce9"}',
-    ],
-)
-def test_append_refuses_a_file_that_ends_in_something_else(tmp_path, text):
-    client, server, _ = toy()
-    path = tmp_path / "items"
-    before = text.encode("utf-8", "surrogateescape")
-    path.write_bytes(before)
-    with pytest.raises(ConfigurationError) as caught:
-        write_jsonl(client.posts(), path, append=True)
-    assert str(caught.value) == (
-        f"{path} ends in a line that is not JSON, so no items can be added to it; "
-        "correct or delete that line, or write to another file"
-    )
-    assert (server.paths, path.read_bytes()) == ([], before)
-    # Another run can still replace it.
-    assert write_jsonl(client.posts(), path) == 5
-
-
-@pytest.mark.parametrize("text", ['{"id": 1}\n  ', '{"id": 1} ', '{"id": 1}\n"two"', "12"])
-def test_a_last_line_that_is_whole_or_blank_stays(tmp_path, caplog, text):
-    path = tmp_path / "items.jsonl"
-    path.write_text(text, newline="")
-    write_jsonl([{"id": 3}], path, append=True)
-    assert path.read_text() == f'{text}\n{{"id": 3}}\n'
-    assert caplog.messages == []
-
-
 # -- text that a file cannot hold ------------------------------------------------
 
 # Half of an emoji, as an API sends it when it cuts text off in the middle of one.
@@ -1174,7 +1150,7 @@ def test_csv_writes_what_the_file_cannot_hold_as_an_escape(tmp_path):
     path = tmp_path / "items.csv"
     assert write_csv(ITEMS, path) == 3
     assert [row["text"] for row in rows(path)] == ["fine é", "cut off \\ud83d", "fine"]
-    write_csv([{"id": "p3", "text": CUT, "more": 1}], path, append=True)
+    write_csv([{"id": "p3", "text": CUT, "more": 1}], path, fields=["id", "text"], append=True)
     assert [row["text"] for row in rows(path)][-1] == "cut off \\ud83d"
 
 
@@ -1190,91 +1166,62 @@ def test_a_resumable_query_gets_past_text_the_file_cannot_hold(tmp_path, write, 
     assert json.loads(progress.read_text())["checkpoint"] == {"done": True}
 
 
-def test_write_json_keeps_the_earlier_file_when_writing_fails(tmp_path, temporary):
+def test_write_json_writes_the_items_before_one_that_json_cannot_hold(tmp_path, temporary):
     path = tmp_path / "items.json"
     write_json([{"a": 1}], path)
-    with pytest.raises(TypeError):
-        write_json([{"a": 2}, {"b": object()}], path)
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        write_json([{"b": object()}], path)
     assert json.loads(path.read_text()) == [{"a": 1}]
+    with pytest.raises(TypeError, match="not JSON serializable"):
+        write_json([{"a": 2}, {"b": object()}], path)
+    assert json.loads(path.read_text()) == [{"a": 2}]
     assert [file.name for file in tmp_path.iterdir()] == ["items.json"]
+    assert list(temporary.iterdir()) == []
 
 
-def test_the_checkpoint_is_not_saved_when_the_csv_cannot_be_written(
-    tmp_path, monkeypatch, temporary
-):
-    progress = tmp_path / "progress.json"
-    client, _, _ = toy()
-
-    def disk_full(self, spool):
-        raise OSError(28, "No space left on device")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(CsvWriter, "_finish", disk_full)
-        with pytest.raises(OSError, match="No space"):
-            write_csv(client.posts().resumable(progress), tmp_path / "posts.csv")
-    assert not progress.exists()
-    assert write_csv(client.posts().resumable(progress), tmp_path / "posts.csv") == 5
-
-
-def test_the_checkpoint_is_not_saved_when_the_json_cannot_be_written(
-    tmp_path, monkeypatch, temporary
-):
-    progress = tmp_path / "progress.json"
-    client, _, _ = toy()
-    real_replace = Path.replace
-
-    def disk_full(self, target):
-        if Path(target).name == "posts.json":
-            raise OSError(28, "No space left on device")
-        return real_replace(self, target)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "replace", disk_full)
-        with pytest.raises(OSError, match="No space"):
-            write_json(client.posts().resumable(progress), tmp_path / "posts.json")
-    assert list(tmp_path.iterdir()) == []
-    assert write_json(client.posts().resumable(progress), tmp_path / "posts.json") == 5
+def test_a_cell_holds_what_json_cannot(tmp_path):
+    day, path = date(2026, 12, 22), tmp_path / "items.csv"
+    write_csv([{"day": day, 1: True, "more": MappingProxyType({"days": (day,)})}], path)
+    assert path.read_text() == 'day,1,more.days\n2026-12-22,True,"[""2026-12-22""]"\n'
 
 
 def _no_room(*args: object, **options: object) -> NoReturn:
     raise OSError(errno.ENOSPC, "No space left on device")
 
 
-HELD = [
-    (write_csv, "posts.csv", "rows", '["a", "b"]'),
-    (write_json, "posts.json", "items", ["a", "b"]),
-]
+HELD = [(write_csv, "posts.csv", "rows"), (write_json, "posts.json", "items")]
 
 
-@pytest.mark.parametrize(("write", "name", "what", "tags"), HELD)
+@pytest.mark.parametrize(("write", "name", "what"), HELD)
+@pytest.mark.parametrize("resumable", [False, True])
 def test_what_cannot_be_written_is_kept_in_a_file_that_the_error_names(
-    tmp_path, monkeypatch, temporary, write, name, what, tags
+    tmp_path, monkeypatch, temporary, write, name, what, resumable
 ):
     client, server, _ = toy(ToyServer(posts=2))
     server.posts[0] |= {"title": CUT, "tags": ["a", "b"]}
     path, progress = tmp_path / name, tmp_path / "progress.json"
-    query = client.posts().resumable(progress)
+    query = client.posts().resumable(progress) if resumable else client.posts()
     path.write_text("old")
     with monkeypatch.context() as patch:
         patch.setattr(tools, "replacing", _no_room)
         with pytest.raises(OSError, match="No space left on device") as caught:
             write(query, path)
-    [kept] = temporary.iterdir()
+    [kept] = [tmp_path / "progress.json.rows.jsonl"] if resumable else temporary.iterdir()
     assert (caught.value.errno, caught.value.filename) == (errno.ENOSPC, str(path))
-    assert f"(the {what} collected are in {kept})" in str(caught.value)
-    assert kept.suffix == ".jsonl"
+    assert f"(the {what} are in {kept})" in str(caught.value)
     assert [json.loads(line) for line in kept.read_text().splitlines()] == [
-        {"id": "p0", "title": CUT, "tags": tags},
+        {"id": "p0", "title": CUT, "tags": ["a", "b"]},
         {"id": "p1", "title": "Post 1"},
     ]
-    if os.name == "posix":
+    if os.name == "posix" and not resumable:
         assert stat.S_IMODE(kept.stat().st_mode) == 0o600
     assert path.read_text() == "old"
-    # The next run collects them again.
-    assert not progress.exists()
-    assert write(query, path) == 2
+    # The next run of a resumable query only has the file to write.
+    server.paths.clear()
+    assert write(query, path) == (0 if resumable else 2)
+    assert len(server.paths) == (0 if resumable else 1)
     assert saved_ids(path) == ["p0", "p1"]
-    assert list(temporary.iterdir()) == [kept]
+    assert list(temporary.iterdir()) == ([] if resumable else [kept])
 
 
 @pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
@@ -1295,91 +1242,87 @@ def test_a_run_without_items_has_nothing_to_keep(tmp_path, monkeypatch, temporar
     assert list(temporary.iterdir()) == []
 
 
-@pytest.mark.parametrize(("write", "name", "what", "tags"), HELD)
-def test_the_first_error_is_raised_when_the_items_cannot_be_kept_either(
-    tmp_path, monkeypatch, temporary, write, name, what, tags
-):
-    class Full(io.BytesIO):
-        write = writelines = _no_room
-
-    def open_full(descriptor: int, mode: str) -> Full:
-        os.close(descriptor)
-        return Full()
-
-    monkeypatch.setattr(tools, "replacing", _raises(OSError(errno.EIO, "Input/output error")))
-    monkeypatch.setattr(os, "fdopen", open_full)
-    with pytest.raises(OSError, match="Input/output error") as caught:
-        write([{"id": 1}], tmp_path / name)
-    assert caught.value.errno == errno.EIO
-    assert (
-        f"(the {what} collected are lost, as {temporary} cannot hold them either: "
-        "No space left on device)"
-    ) in str(caught.value)
-    assert list(temporary.iterdir()) == []
-
-
 @pytest.mark.parametrize("write", [write_csv, write_json])
-@pytest.mark.parametrize("stop", [KeyboardInterrupt, BrokenPipeError])
-def test_a_write_that_is_stopped_has_not_failed(tmp_path, monkeypatch, temporary, write, stop):
-    monkeypatch.setattr(tools, "replacing", _raises(stop()))
-    with pytest.raises(stop):
+def test_a_reader_that_has_had_enough_leaves_nothing_behind(
+    tmp_path, monkeypatch, temporary, write
+):
+    monkeypatch.setattr(tools, "replacing", _raises(BrokenPipeError()))
+    with pytest.raises(BrokenPipeError):
         write([{"id": 1}], tmp_path / "items")
     assert list(temporary.iterdir()) == []
 
 
-def test_items_that_json_cannot_hold_are_kept_as_text(tmp_path, temporary):
-    day = date(2026, 12, 22)
-    with pytest.raises(TypeError, match="not JSON serializable") as caught:
-        write_json([{"id": 1}, {"day": day}], tmp_path / "items.json")
+@pytest.mark.parametrize("write", [write_csv, write_json])
+def test_ctrl_c_while_the_output_is_written_says_where_the_items_are(
+    tmp_path, monkeypatch, temporary, write
+):
+    monkeypatch.setattr(tools, "replacing", _raises(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt) as caught:
+        write([{"id": 1}], tmp_path / "items")
     [kept] = temporary.iterdir()
     assert str(kept) in caught.value.__notes__[-1]
-    assert kept.read_text() == '{"id": 1}\n{"day": "2026-12-22"}\n'
+    assert kept.read_text() == '{"id": 1}\n'
 
 
 @pytest.mark.parametrize("failure", [OSError(errno.ENOSPC, "No space"), KeyboardInterrupt()])
-def test_rows_that_are_added_in_part_are_taken_back(tmp_path, monkeypatch, temporary, failure):
-    client, server, _ = toy(ToyServer(posts=3, comments=2), retry=Retry(attempts=0))
+@pytest.mark.parametrize("resumable", [False, True])
+def test_rows_that_are_written_in_part_are_taken_back(
+    tmp_path, monkeypatch, temporary, failure, resumable
+):
+    client, _, _ = toy(ToyServer(posts=3, comments=2))
     path = tmp_path / "items.csv"
-    query = client.posts().comments().resumable(tmp_path / "progress.json")
-    server.broken.add("p1")
-    with pytest.raises(NotFoundError):
-        write_csv(query, path)
-    server.broken.clear()
+    fields = ["id", "post"]
+    if resumable:
+        query, path, _ = _stopped(tmp_path, partial(write_csv, fields=fields), path.name)
+    else:
+        query = client.posts().comments()
+        path.write_text("id,post\nold,p\n")
     before = path.read_bytes()
 
     class Stops(csv.DictWriter):
         def writerows(self, rows):
-            self.writerow(next(rows))
+            self.writerow(next(iter(rows)))
             raise failure
 
     with monkeypatch.context() as patch:
         patch.setattr(csv, "DictWriter", Stops)
         with pytest.raises(type(failure)):
-            write_csv(query, path)
+            write_csv(query, path, fields=fields, append=not resumable)
     assert path.read_bytes() == before
-    kept = [saved_ids(file) for file in temporary.iterdir()]
-    assert kept == ([EVERYTHING[2:]] if isinstance(failure, OSError) else [])
-    assert write_csv(query, path) == 4
-    assert saved_ids(path) == EVERYTHING
+    if not resumable:
+        [kept] = temporary.iterdir()
+        assert saved_ids(kept) == EVERYTHING
+    assert write_csv(query, path, fields=fields, append=not resumable) == (0 if resumable else 6)
+    assert saved_ids(path) == (EVERYTHING if resumable else ["old", *EVERYTHING])
 
 
 def test_a_full_temporary_directory_is_named_and_the_rows_before_are_written(
     tmp_path, small_temporary
 ):
     client, _, _ = toy()
-    path, progress = tmp_path / "posts.csv", tmp_path / "progress.json"
-    query = client.posts().resumable(progress)
+    path = tmp_path / "posts.csv"
     with pytest.raises(OSError, match="No space left on device") as caught:
-        write_csv(query, path)
-    assert caught.value.filename == str(small_temporary)
+        write_csv(client.posts(), path)
+    assert Path(caught.value.filename).parent == small_temporary
     assert f"the rows for {path} wait there" in str(caught.value)
+    assert "TMPDIR can name another directory" in str(caught.value)
     # Room for two rows and a part of the third.
     assert saved_ids(path) == ["p0", "p1"]
-    assert json.loads(progress.read_text())["items"] == 2
-    for ids in (["p0", "p1", "p2", "p3"], ["p0", "p1", "p2", "p3", "p4"]):
-        with contextlib.suppress(OSError):
-            write_csv(query, path)
-        assert saved_ids(path) == ids
+
+
+def test_a_full_disk_beside_the_checkpoint_loses_nothing(tmp_path, small_disk):
+    client, _, _ = toy()
+    path = tmp_path / "posts.csv"
+    query = client.posts().resumable(tmp_path / "progress.json")
+    room, small_disk.room = small_disk.room, 80
+    with pytest.raises(OSError, match="No space left on device") as caught:
+        write_csv(query, path)
+    assert caught.value.filename == str(tmp_path / "progress.json.rows.jsonl")
+    assert "TMPDIR" not in str(caught.value)
+    assert saved_ids(path) == ["p0", "p1"]
+    small_disk.room = room
+    assert write_csv(query, path) == 3
+    assert saved_ids(path) == [f"p{n}" for n in range(5)]
 
 
 def test_a_write_that_fails_part_way_saves_the_items_before_it(tmp_path, monkeypatch):

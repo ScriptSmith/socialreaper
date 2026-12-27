@@ -33,6 +33,7 @@ import operator
 import os
 import re
 import time
+import weakref
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
@@ -46,6 +47,7 @@ from typing import (
     Generic,
     Literal,
     NamedTuple,
+    Protocol,
     SupportsIndex,
     TypeAlias,
     TypeVar,
@@ -64,9 +66,8 @@ from .exceptions import (
     RateLimitError,
     SchemaError,
 )
-from .files import replacing
+from .files import check_writable, replacing
 from .http import Call, Effect, Request, Send, Sleep
-from .redact import Hidden, Redactor, give_back, hide_url
 from .transport import TransportError
 from .util import _signature, check_extra_keywords, get
 
@@ -514,18 +515,14 @@ class Paged(Node[T]):
         carry = self.carry
         refused: str | None = None
         size: str | None = None
-        first = self.request.to_dict()
         if state:
             if "request" in state:
-                request = Request.from_dict(give_back(state["request"], first))
+                request = _restored(client, state["request"], self.request)
             given, carry = list(state["given"]), state.get("carry", carry)
             refused = state.get("refused")
             size = request.params.get(client._page_size_param or "")
             if not given and refused is None:
                 request = self._sized(client, request, size)
-
-        def saved(request: Request) -> dict[str, Any]:
-            return client._redactor.withhold(request.to_dict(), first)
 
         sent: set[str] = set()
         before: Counter[Any] | None = None
@@ -545,7 +542,7 @@ class Paged(Node[T]):
             stop: str | None = None
             if following is not None and problem is None:
                 # A checkpoint holds this one, so it is made without credentials.
-                mark = _mark(saved(following))
+                mark = _mark(_storable(client, following))
                 ends = following == request
                 circles = (
                     same > 0 if ends else _mark(following.to_dict()) in sent or same >= _SAME_PAGES
@@ -556,8 +553,10 @@ class Paged(Node[T]):
                     following = None
             if following is not None:
                 following = self._sized(client, following, size)
-            here = saved(request)
-            after = DONE if following is None else self._place(saved(following), moved, page.carry)
+            here = _storable(client, request)
+            after = DONE
+            if following is not None:
+                after = self._place(_storable(client, following), moved, page.carry)
             if page.partial and not warned:
                 # Before the first item, as what is missing can come before that.
                 warned = True
@@ -611,6 +610,34 @@ class Paged(Node[T]):
         if self.carry is not None:
             place["carry"] = carry
         return place if refused is None else {**place, "refused": refused}
+
+
+def _storable(client: Client, request: Request) -> dict[str, Any]:
+    """``request`` for a checkpoint, without the credentials of ``client``.
+
+    An API can repeat them in the link to the next page.
+    """
+    kept = request.to_dict()
+    for part in ("params", "headers", "json", "data"):
+        if isinstance(kept.get(part), dict):
+            kept[part] = client._redactor.kept(kept[part])
+    return kept
+
+
+def _restored(client: Client, saved: Mapping[str, Any], first: Request) -> Request:
+    """The request that :func:`_storable` gave ``saved`` for.
+
+    :param first: The first request of the same step, which has what the caller gave of
+        the credentials of the client. The auth adds them to any request by itself.
+    """
+    request = dict(saved)
+    for part, given in first.to_dict().items():
+        if isinstance(given, dict):
+            kept = client._redactor.kept(given)
+            held = {name: value for name, value in given.items() if name not in kept}
+            if held:
+                request[part] = {**(request.get(part) or {}), **held}
+    return Request.from_dict(request)
 
 
 def _ungiven(
@@ -1374,108 +1401,126 @@ class _LeftOut:
 
 
 #: The version of the checkpoint file's format. Files of another version are refused.
-_FILE_VERSION = 3
+_FILE_VERSION = 4
 
 
-@dataclass
+class _Output(Protocol):
+    """A writer that says in the checkpoint file of a query how far its files go."""
+
+    def _mark(self) -> None:
+        """Take what is written so far as what goes with the checkpoint of this moment."""
+
+    def _written(self) -> dict[str, Any]:
+        """The files with their sizes at the last :meth:`_mark`, for the checkpoint file."""
+
+
+#: What the latest iterator of this process for each checkpoint file keeps it with.
+_KEPT: weakref.WeakValueDictionary[str, _CheckpointFile] = weakref.WeakValueDictionary()
+
+
 class _CheckpointFile:
-    """A file that keeps a query's checkpoint between runs."""
+    """The file that keeps a query's checkpoint between runs, for one iterator.
 
-    path: Path
-    every: float
-    #: The fingerprint of the query that the file belongs to.
-    query: str = ""
-    #: What :func:`_traces` gives for that query.
-    traces: dict[str, str] = field(default_factory=dict)
-    #: Items collected by earlier runs.
-    before: int = 0
-    #: What earlier runs left out.
-    left_out: _LeftOut = _LeftOut()
-    #: The file's text as this iteration last read or wrote it, ``None`` for no file.
-    seen: str | None = None
+    :param every: Seconds between saves while the query runs, or ``None`` to
+        save before each request.
+    :param query: The fingerprint of the query that the file belongs to.
+    :param limits: Every limit that the query has.
+    """
 
-    def read(self) -> str | None:
-        """The file's text, or ``None`` if there is no file."""
-        return self.path.read_text(encoding="utf-8") if self.path.is_file() else None
-
-    def changed(self) -> bool:
-        """Whether something else has written the file since this iteration read or wrote it.
-
-        An older iterator of the query that only adds why it stopped does not count.
-        """
-        try:
-            text = self.read()
-            return text != self.seen and self._but_why(text) != self._but_why(self.seen)
-        except (OSError, TypeError, ValueError):
-            return True
-
-    @staticmethod
-    def _but_why(text: str | None) -> Any:
-        return text and {**json.loads(text), "ended": None}
+    def __init__(
+        self, path: Path, every: float | None, query: str, limits: Sequence[int | None]
+    ) -> None:
+        self.path = path
+        self.every = every
+        self._query = query
+        self._limits = list(limits)
+        #: Items collected by earlier runs.
+        self.before = 0
+        #: What earlier runs left out.
+        self.left_out = _LeftOut()
+        #: Why the last run stopped.
+        self.ended: Ended | None = None
+        #: Whether earlier runs got all that this query can give.
+        self.finished = False
+        #: What :meth:`_Output._written` gave for the last save.
+        self.written: dict[str, Any] = {}
+        _KEPT[os.path.realpath(path)] = self
 
     def load(self) -> State | None:
-        text = self.seen = self.read()
-        if text is None:
+        """The checkpoint in the file, or ``None`` if there is no file.
+
+        :raises OSError: If the file cannot be read, or not be written later.
+        """
+        if not self.path.is_file():
+            check_writable(self.path)
             return None
         try:
-            data = json.loads(text)
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            check_writable(self.path)
         except ValueError:
             data = None
-        if isinstance(data, dict) and "command" in data:
-            raise ConfigurationError(
-                f"{self.path} holds the checkpoint of a socialreaper command, which only the "
-                "command can continue; give this query another file"
-            )
         if not isinstance(data, dict) or "checkpoint" not in data:
             raise ConfigurationError(
-                f"{self.path} is not a checkpoint file; give this query another file, or delete "
-                "this one"
+                f"{self.path} is not a checkpoint file; use another file, or delete this one"
             )
         if data.get("version") != _FILE_VERSION:
             raise ConfigurationError(
                 f"{self.path} was written by another version of socialreaper, and this one "
-                "cannot continue it; delete it to start again, or give this query another file"
+                "cannot continue it; delete it to start again, or use another file"
             )
-        if data.get("query") != self.query:
+        if data.get("query") != self._query:
             raise ConfigurationError(
-                f"{self.path} holds the checkpoint of a different query; delete it to start "
-                "this one, or give this query its own file"
+                f"{self.path} holds the checkpoint of a different query, one with other steps, "
+                "arguments or source; delete it to start this one, or use another file"
             )
-        changed = _changed(data.get("hidden"), self.traces)
-        if changed:
-            log.warning("%s", _changed_notice(self.path, changed))
         self.before = int(data.get("items") or 0)
         self.left_out = _LeftOut.read(data)
+        self.ended = data.get("ended")
+        self.written = data.get("written") or {}
+        # Limits that are no higher than those that stopped a run have nothing more to give.
+        then = data.get("finished")
+        self.finished = _is_done(data["checkpoint"]) or (
+            isinstance(then, list)
+            and len(then) == len(self._limits)
+            and all(
+                old is None or (new is not None and new <= old)
+                for old, new in zip(then, self._limits, strict=True)
+            )
+        )
         return data["checkpoint"]
-
-    def has_output(self) -> bool:
-        """Whether the file says that earlier runs gave items, or that one finished with none."""
-        try:
-            data = json.loads(self.read() or "{}")
-            return data["items"] > 0 or _is_done(data["checkpoint"])
-        except (KeyError, TypeError, ValueError):
-            return False
 
     def save(
         self,
         checkpoint: State | None,
         items: int,
-        left_out: _LeftOut = _LeftOut(),
-        ended: Ended | None = None,
+        left_out: _LeftOut,
+        ended: Ended | None,
+        written: dict[str, Any] | None,
     ) -> None:
+        """Write the file, unless a later iterator keeps it now.
+
+        :param items: How many items this run has collected.
+        :param written: What the writer of the items says of its files, if there is one.
+        """
+        if _KEPT.get(os.path.realpath(self.path)) is not self:
+            return
+        self.written = self.written if written is None else written
         data = {
             "version": _FILE_VERSION,
-            "query": self.query,
-            "hidden": self.traces,
+            "query": self._query,
             "items": self.before + items,
             "ended": ended,
             **left_out.saved(),
+            "finished": self._limits if ended in ("complete", "limit", "cap") else None,
+            "written": self.written,
             "checkpoint": checkpoint,
         }
         text = json.dumps(data)
-        with replacing(self.path, encoding="utf-8") as file:
-            file.write(text)
-        self.seen = text
+        try:
+            with replacing(self.path, encoding="utf-8") as file:
+                file.write(text)
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror, str(self.path)) from exc
 
 
 #: One step of a query as the caller asked for it: the method's name, its arguments by name
@@ -1497,80 +1542,29 @@ def _fingerprint(query: Query[Any]) -> str:
     limits are left out so that they can change between runs, and so are the
     page sizes that follow from limits and from the client's ``page_size``.
     Whether a step has a limit at all is kept, since that can change how the
-    step is fetched and what its checkpoints hold. The values of credentials
-    are left out too, going by the names of parameters and headers, so that a
-    renewed one continues the same query. A query built some other way, from
+    step is fetched and what its checkpoints hold. The credentials that the
+    client was given do not count either. A query built some other way, from
     nodes of the caller's own, is known by the requests in them.
 
     :meth:`Query.map`, :meth:`Query.where` and :meth:`Query.select` are
     left out, so that the functions and paths given to them can change
     between runs.
     """
-    source = hide_url(query._client._source())
+    source = query._client._source()
     if query._steps is not None:
         where = [query._client.name, source]
         text = json.dumps([*where, query._steps], sort_keys=True, default=str)
     else:
-        by_name = Redactor(query._client._redactor.names)
 
         def bare(node: Node[Any]) -> Node[Any]:
             if isinstance(node, Paged):
-                return replace(node, request=node.request._hiding(by_name))
+                return replace(node, request=cast("Any", node.request.to_dict()))
             return _without_shaping(node)
 
         node = query._node.rewrite(bare)
         text = source + _ADDRESS.sub("", repr(node))
         text = re.sub(r"\blimit=\d+", "limit=n", text)
     return hashlib.sha256(text.encode()).hexdigest()[:16]
-
-
-def _traces(query: Query[Any]) -> dict[str, str]:
-    """What tells whether the credentials left out of a fingerprint have changed, by name.
-
-    A parameter called ``key`` or ``token`` need not be a credential, and queries that
-    differ only there have the same fingerprint.
-    """
-    found: dict[str, str] = {}
-    redactor = query._client._redactor
-
-    def look(name: str, value: Any) -> None:
-        if isinstance(value, Hidden):
-            found[name] = found.get(name, "") + value.trace
-        elif isinstance(value, Mapping):
-            for key, item in value.items():
-                look(key, item)
-        elif isinstance(value, (list, tuple)):
-            for item in value:
-                look(name, item)
-
-    def look_in(node: Node[Any]) -> Node[Any]:
-        if isinstance(node, Paged):
-            request = node.request
-            look("url", hide_url(request.url))
-            look("", redactor.fields(request.params))
-            look("", redactor.fields(request.headers, header=True))
-            look("", [redactor.body(request.json), redactor.body(request.data)])
-        return node
-
-    if query._steps is None:
-        query._node.rewrite(look_in)
-    else:
-        look("", query._steps)
-    return found
-
-
-def _changed(before: Any, now: Mapping[str, str]) -> list[str]:
-    """The names in ``now`` whose trace is not the one that a file kept ``before``."""
-    kept = before if isinstance(before, dict) else {}
-    return [name for name, trace in now.items() if kept.get(name) != trace]
-
-
-def _changed_notice(path: Path, names: Sequence[str]) -> str:
-    return (
-        f"{path}: the value of {' and '.join(names)} is not the one of the last run. That is "
-        "right for a credential that was renewed. If it is something else, the file may belong "
-        "to another collection, and this one needs a file of its own."
-    )
 
 
 def _without_shaping(node: Node[Any]) -> Node[Any]:
@@ -1676,9 +1670,11 @@ class _Cursor(Generic[T]):
         self._client = client
         self._node = node
         self._flow: Flow[T] | None = None
-        self._finished = _is_done(checkpoint)
         self._file = file
-        self._autosave = True
+        self._finished = _is_done(checkpoint) or (file is not None and file.finished)
+        # A writer that puts the items into a file. It saves the last checkpoint itself,
+        # once the file is complete.
+        self._output: _Output | None = None
         self._saved_at = time.monotonic()
         self._items = 0
         #: Where to resume after the last item returned, or further on if the
@@ -1706,14 +1702,15 @@ class _Cursor(Generic[T]):
         #:
         #: Asking for the next item after an error continues the run. After a
         #: ``break`` it is ``None`` until the iterator is closed.
-        self.ended: Ended | None = self._at_end(None) if self._finished else None
+        self.ended: Ended | None = None
+        if self._finished:
+            done = file is None or _is_done(checkpoint)
+            self.ended = self._at_end(None) if done else file.ended
         # The checkpoint, the item count and what was left out as of the last item the
         # caller has finished with, which is what the checkpoint file records.
         self._handled: tuple[State | None, int, _LeftOut] = (checkpoint, 0, self._left_out)
+        self._began = self._on_file = self._handled
         self._unsaved = False
-        # Called when the next item needs a request or a wait, before it is
-        # made, so that whoever holds the items so far can write them out.
-        self._before_io: Callable[[], None] | None = None
 
     @property
     def skipped(self) -> int:
@@ -1755,18 +1752,31 @@ class _Cursor(Generic[T]):
     def _handle(self, checkpoint: State | None, items: int) -> None:
         self._handled = (checkpoint, items, self._left_out)
         self._unsaved = True
+        if self._output is not None:
+            self._output._mark()
 
     def _save(self) -> None:
         """Write what the caller has finished with to the checkpoint file."""
         if self._file is not None:
-            self._file.save(*self._handled, self.ended)
+            written = None if self._output is None else self._output._written()
+            self._file.save(*self._handled, self.ended, written)
             self._saved_at = time.monotonic()
+        self._on_file = self._handled
         # A file written while the run goes on does not say yet why it stopped.
         self._unsaved = self._file is not None and self.ended is None
 
+    def _take_back(self) -> None:
+        """Save the place that this run started from, for the next to try all of it again."""
+        self._handled, self.ended = self._began, "error"
+        self._save_at_end()
+
+    def _save_at_end(self) -> None:
+        if self._output is None:
+            self._save()
+
     def _save_last(self) -> None:
-        """Write the file for a writer that has held it back, now that the writer is done."""
-        self._stop()
+        """Stop, and write the file for a writer whose own files are complete."""
+        self.close()
         self._save()
 
     def _stop(self) -> None:
@@ -1781,11 +1791,13 @@ class _Cursor(Generic[T]):
         self._save_in_time()
 
     def _save_in_time(self) -> None:
-        if (
-            self._autosave
-            and self._file is not None
-            and time.monotonic() - self._saved_at >= self._file.every
-        ):
+        every = None if self._file is None else self._file.every
+        if every is not None and time.monotonic() - self._saved_at >= every:
+            self._save()
+
+    def _before_request(self) -> None:
+        file = self._file
+        if file is not None and file.every is None and self._on_file is not self._handled:
             self._save()
 
     def _delivered(self, emit: Emit[T]) -> T:
@@ -1797,7 +1809,7 @@ class _Cursor(Generic[T]):
         if self._flow is None:
             self._flow = self._node.flow(self._client, self.checkpoint)
         while True:
-            step = yield from _next(self._flow, self._before_io, self._note)
+            step = yield from _next(self._flow, self._before_request, self._note)
             if not isinstance(step, Place):
                 return step
             # The caller has finished with every item before this place.
@@ -1816,8 +1828,7 @@ class _Cursor(Generic[T]):
         self.ended = "error" if isinstance(exc, Exception) else "stopped"
         if isinstance(exc, ApiError) and exc.checkpoint is None:
             exc.checkpoint = self.checkpoint
-        if self._autosave:
-            self._save()
+        self._save_at_end()
 
     def _finish(self, end: State | None) -> None:
         self._finished = True
@@ -1827,38 +1838,32 @@ class _Cursor(Generic[T]):
         self._left_out = self._noted
         self.ended = self._at_end(end)
         self._handle(self.checkpoint, self._items)
-        if self._autosave:
-            self._save()
+        self._save_at_end()
 
     def close(self) -> None:
         """Stop early and release the flow.
 
         A :meth:`Query.resumable` query also writes its checkpoint, as of the
-        last item the loop finished with, unless something else has written
-        the checkpoint file since this iterator last read or wrote it, such as
-        a later iteration of the same query.
+        last item the loop finished with, unless a later iteration of the same
+        query keeps the file by now. If a writer has this iterator, the
+        checkpoint is written when the writer closes.
         """
         if self._flow is not None:
             self._flow.close()
             self._flow = None
             self._noted = self._left_out
         self._stop()
-        if self._autosave and self._unsaved and not self._file_changed():
-            self._save()
+        if self._unsaved:
+            self._save_at_end()
 
     def __del__(self) -> None:
         # A loop that stops on an exception, Ctrl-C among them, drops its
         # iterator without closing it. The items since the last save would
-        # otherwise be collected again by the next run. An iterator kept
-        # alive meanwhile, by a traceback for one, must not write over what
-        # a later iteration of the same query saved.
+        # otherwise be collected again by the next run.
         with contextlib.suppress(Exception):
             self._stop()
-            if self._autosave and self._unsaved and not self._file_changed():
-                self._save()
-
-    def _file_changed(self) -> bool:
-        return self._file is not None and self._file.changed()
+            if self._unsaved:
+                self._save_at_end()
 
 
 class QueryIterator(_Cursor[T], Iterator[T]):
@@ -1940,7 +1945,8 @@ class Query(Generic[T]):
         self._client = client
         self._node = _keyed(node, self._key)
         self._start: State | None = None
-        self._file: _CheckpointFile | None = None
+        # The path and the time between saves that resumable() was given.
+        self._file: tuple[Path, float | None] | None = None
         self._known = known
         # What skip_errors() was given, for the steps that follow.
         self._skip: tuple[SkipRule, ...] = ()
@@ -1966,14 +1972,22 @@ class Query(Generic[T]):
         if self._file is None:
             self._refuse_gaps(self._start, "start again without the checkpoint")
             return self._start, None
-        file = replace(self._file, query=_fingerprint(self), traces=_traces(self), before=0)
-        if self._start is not None:
-            file.seen = file.read()
-            start = self._start
-        else:
-            start = file.load()
+        file = _CheckpointFile(*self._file, _fingerprint(self), self._all_limits())
+        start = self._start if self._start is not None else file.load()
         self._refuse_gaps(start, f"delete {file.path} to start again")
         return start, file
+
+    def _all_limits(self) -> list[int | None]:
+        """The limits of the steps, then those of :meth:`limit`."""
+        limits = [limit for _, limit in self._limits]
+
+        def look(node: Node[Any]) -> Node[Any]:
+            if isinstance(node, Limited):
+                limits.append(node.limit)
+            return node
+
+        self._node.rewrite(look)
+        return limits
 
     def _raised(self, checkpoint: State | None) -> tuple[str, int, int | None] | None:
         """The first step whose limit is too high now to continue ``checkpoint``, if there is one.
@@ -2033,8 +2047,7 @@ class Query(Generic[T]):
             before = owner._steps
         else:
             before = ()
-        shown = self._client._redactor.fields(named)
-        given = {key: _plain(value) for key, value in shown.items() if key != "limit"}
+        given = {key: _plain(value) for key, value in named.items() if key != "limit"}
         if named.get("limit") is not None:
             given["limit"] = True
         step = (name, given, _plain(positional)) if positional else (name, given)
@@ -2049,7 +2062,13 @@ class Query(Generic[T]):
         and the next run continues from it, but they have no output to add
         to: a file already there holds something older, and is replaced.
         """
-        return self._file is not None and self._file.has_output()
+        if self._file is None or not self._file[0].is_file():
+            return False
+        try:
+            data = json.loads(self._file[0].read_text(encoding="utf-8"))
+            return data["items"] > 0 or _is_done(data["checkpoint"])
+        except (KeyError, TypeError, ValueError):
+            return False
 
     def collect(self) -> list[T]:
         """Collect every item into a list."""
@@ -2175,25 +2194,26 @@ class Query(Generic[T]):
         skipped: the item the loop was on when it stopped comes again, and
         after a hard crash so may the items of the last few seconds. It also
         has what :attr:`QueryIterator.ended` and :attr:`~QueryIterator.skipped`
-        say, for the runs so far together. The writers in
-        :mod:`socialreaper.tools` add to their file, instead of replacing it,
-        when given a query that is :attr:`continuing`. A
-        :class:`~socialreaper.tools.CsvWriter` in a loop of your own needs
-        the query's iterator as well; see there.
+        say, for the runs so far together. The functions in
+        :mod:`socialreaper.tools` add to their file when they are given the
+        query, and take off what a run wrote after its last checkpoint. The
+        writers there do so when given its iterator.
 
-        :param path: The checkpoint file. Use one per query.
+        :param path: The checkpoint file. Use one per query. If another
+            iterator of this process starts on the same file, this one stops
+            saving to it.
         :param every: Seconds between saves while the query runs.
         :raises ConfigurationError: When iterated, if ``path`` holds the
             checkpoint of a different query: one whose steps or their
             arguments differ, that adds or drops :meth:`limit`, or that
             gives a step a limit it did not have or takes one away. The
             numbers given as limits can change between runs, and so can the
-            client's ``page_size`` and the value of a credential. Also if a
+            client's ``page_size`` and credentials. Also if a
             step has a higher limit now, and the lower one has already made
             the query leave items out.
         """
         query = self._copy(self._node)
-        query._file = _CheckpointFile(Path(path), max(0.0, every))
+        query._file = (Path(path), max(0.0, every))
         return query
 
     def skip_errors(self, *errors: SkipRule) -> Self:

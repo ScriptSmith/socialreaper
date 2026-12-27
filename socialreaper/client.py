@@ -378,9 +378,9 @@ class Client:
         query = Query(self, self._paged(request, limit))
         named = {name.lower(): value for name, value in request.headers.items()}
         step = {
-            "url": hide_url(request.url),
-            "params": request._hiding(self._redactor)._shown_params(),
-            "headers": self._redactor.fields(named, header=True),
+            "url": request.url,
+            "params": dict(request.params),
+            "headers": named,
             "limit": limit,
         }
         query._note_step(self, "paginate", step)
@@ -413,7 +413,7 @@ class Client:
         step = {
             "operation": operation,
             # Apart from the limit, since a parameter of the API can be called that too.
-            "arguments": self._redactor.fields(given),
+            "arguments": given,
             "limit": limit,
         }
         query._note_step(self, "call", step)

@@ -367,9 +367,13 @@ def test_an_old_iterator_that_says_it_stopped_does_not_hold_up_a_new_one(tmp_pat
     next(old)
     new = iter(client.posts().resumable(file))
     assert [next(new)["id"] for _ in range(3)] == ["p1", "p2", "p3"]
+    # Only the latest iterator keeps the file.
+    before = file.read_text()
     old.close()
-    assert saved(file)["ended"] == "stopped"
+    old.save_checkpoint()
+    assert file.read_text() == before
     new.close()
+    assert saved(file)["ended"] == "stopped"
     assert [post["id"] for post in client.posts().resumable(file)] == ["p3", "p4"]
     # One that has written another place since does.
     old = iter(client.posts().resumable(tmp_path / "other", every=0))
@@ -378,14 +382,6 @@ def test_an_old_iterator_that_says_it_stopped_does_not_hold_up_a_new_one(tmp_pat
     client.posts().resumable(tmp_path / "other").collect()
     old.close()
     assert saved(tmp_path / "other")["ended"] == "complete"
-    for text in ("[]", "no JSON"):
-        file.unlink()
-        old = iter(client.posts().resumable(file))
-        next(old)
-        old.save_checkpoint()
-        file.write_text(text)
-        old.close()
-        assert file.read_text() == text
 
 
 def test_a_file_without_the_new_fields_still_loads(iterate, tmp_path):

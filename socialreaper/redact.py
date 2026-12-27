@@ -14,11 +14,10 @@ those, for every way to give a credential.
 from __future__ import annotations
 
 import contextlib
-import copy
 import hashlib
 import json
 import re
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote, unquote_plus
@@ -406,62 +405,22 @@ class Redactor:
 
     # -- in checkpoints ---------------------------------------------------
 
-    def withhold(self, request: Mapping[str, Any], first: Mapping[str, Any]) -> dict[str, Any]:
-        """``request``, as :meth:`Request.to_dict` gives it, without its credentials.
+    def kept(self, values: Mapping[str, Any]) -> dict[str, Any]:
+        """``values``, such as parameters, without the credentials of the client, for a checkpoint.
 
-        Checkpoints are written to files and printed. They keep the places of what is
-        left out, for :func:`give_back` to fill in from the first request of the step
-        as the next run builds it.
-
-        :param first: The first request of the step in this run.
+        What the auth adds goes by its name, since the value may have been renewed. A
+        credential shorter than eight characters stays. It could be a cookie that is the
+        same as the number of a page, or as a part of a cursor.
         """
-        kept = copy.deepcopy(dict(request))
-        first = _in_its_words(first, request)
-        places = [
-            [part, *place]
-            for part in ("params", "headers", "json", "data")
-            for place in self._places(kept.get(part), first.get(part), part)
-        ]
-        for *place, name in places:
-            _at(kept, place)[name] = REDACTED
-        scheme, userinfo, host, rest = _take_apart(kept["url"])
-        if userinfo:
-            kept["url"] = f"{scheme}{host}{rest}"
-            places.append(["url"])
-        return {**kept, "withheld": places} if places else kept
-
-    def _places(
-        self, values: Any, first: Any, part: str, place: tuple[Any, ...] = ()
-    ) -> Iterator[tuple[Any, ...]]:
-        """Where in ``values`` there is something to withhold: the names and positions that lead there.
-
-        :param first: What the first request of the step has in the place of ``values``.
-        :param part: The part of the request that they are in.
-        """
-        if isinstance(values, Mapping):
-            for name, value in values.items():
-                there = _at(first, [name])
-                if self._withholds(name, value, there, part):
-                    yield (*place, name)
-                else:
-                    yield from self._places(value, there, part, (*place, name))
-        elif isinstance(values, (list, tuple)):
-            for index, value in enumerate(values):
-                yield from self._places(value, _at(first, [index]), part, (*place, index))
-
-    def _withholds(self, name: Any, value: Any, first: Any, part: str) -> bool:
-        """Whether a checkpoint leaves out ``value``.
-
-        A parameter called ``token`` or ``key`` can be a page cursor, and so can a field of
-        a body with any name. The list would start again without it, so it is left out only
-        if ``first`` is the same or the client holds it. Under a name that says nothing,
-        a value that the client holds is left out only if ``first`` is the same.
-        """
-        same = value == first
-        if not self.hides(name, value, header=part == "headers"):
-            return same and isinstance(value, str) and self.text(value) != value
-        ambiguous = self._can_be_cursor(name) if part == "params" else part != "headers"
-        return same or not ambiguous or self._holds(value)
+        held = [text for text in self._held() if isinstance(text, str) and len(text) >= 8]
+        # A + that an API puts into a link without encoding it reads as a space.
+        held += [unquote_plus(text) for text in held]
+        return {
+            name: value
+            for name, value in values.items()
+            if _words(name) not in self.names
+            and not any(without_secrets(text, held) != text for text in _strings(value))
+        }
 
     def _holds(self, value: Any) -> bool:
         """Whether ``value`` is a credential of the client, in any of its forms.
@@ -510,50 +469,3 @@ _active: ContextVar[Redactor] = ContextVar("socialreaper_redactor", default=BY_N
 def active() -> Redactor:
     """The redactor of the client that is sending a request, or :data:`BY_NAME`."""
     return _active.get()
-
-
-def give_back(saved: Mapping[str, Any], first: Mapping[str, Any]) -> dict[str, Any]:
-    """The request that :meth:`Redactor.withhold` kept, with its credentials taken from ``first``.
-
-    :param first: The first request of the step as it was built for this run. A
-        credential it does not have is left out. The password of a URL goes to the
-        host that ``first`` has it for and to no other.
-    """
-    request = copy.deepcopy(dict(saved))
-    first = _in_its_words(first, request)
-    for *place, name in request.pop("withheld", ()):
-        if [*place, name] == ["url"]:
-            scheme, _, host, rest = _take_apart(request["url"])
-            its_scheme, userinfo, its_host, _ = _take_apart(first["url"])
-            if userinfo and (scheme, host.lower()) == (its_scheme, its_host.lower()):
-                request["url"] = f"{scheme}{userinfo}@{host}{rest}"
-            continue
-        value = _at(first, [*place, name])
-        if value is None:
-            del _at(request, place)[name]
-        else:
-            _at(request, place)[name] = value
-    return request
-
-
-def _in_its_words(first: Mapping[str, Any], request: Mapping[str, Any]) -> dict[str, Any]:
-    """``first`` with its headers spelt as ``request`` spells them."""
-    spelt = {name.lower(): name for name in request.get("headers", ())}
-    headers = first.get("headers", {})
-    return {
-        **first,
-        "headers": {spelt.get(name.lower(), name): value for name, value in headers.items()},
-    }
-
-
-def _at(body: Any, place: Sequence[Any]) -> Any:
-    """What ``body`` has at ``place``, or ``None`` if there is nothing."""
-    for step in place:
-        if isinstance(body, Mapping):
-            # JSON turns names that are numbers into strings.
-            body = {str(name): value for name, value in body.items()}.get(str(step))
-        elif isinstance(body, (list, tuple)) and isinstance(step, int) and step < len(body):
-            body = body[step]
-        else:
-            return None
-    return body

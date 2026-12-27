@@ -914,11 +914,10 @@ def test_a_list_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path
     progress = tmp_path / "pages.json"
 
     def run(limit: int) -> list[str]:
-        query = client.search_pages("news", limit=limit, access_token="a-made-up-token")
+        query = client.search_pages("news", limit=limit)
         return [page["id"] for page in query.resumable(progress)]
 
     assert run(2) == ["p0", "p1"]
-    assert "a-made-up-token" not in progress.read_text()
     transport.requests.clear()
     assert run(4) == ["p2", "p3"]
     assert [request.params["after"] for request in transport.requests] == ["2"]

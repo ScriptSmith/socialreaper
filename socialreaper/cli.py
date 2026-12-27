@@ -33,13 +33,11 @@ import shutil
 import signal
 import stat
 import sys
-import tempfile
 import textwrap
 import threading
 import time
 import types
 import warnings
-from collections import deque
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -50,7 +48,6 @@ from typing import (
     Any,
     ForwardRef,
     Literal,
-    NamedTuple,
     Optional,
     Union,
     cast,
@@ -59,6 +56,7 @@ from typing import (
 )
 
 from . import credentials
+from ._common import KEYS
 from .client import Client, __version__
 from .exceptions import (
     ApiError,
@@ -72,20 +70,13 @@ from .exceptions import (
     SocialReaperError,
     _CredentialsError,
 )
-from .files import check_writable, replacing
 from .query import (
-    Ended,
     Limited,
     Query,
+    QueryIterator,
     State,
-    _changed,
-    _changed_notice,
-    _fingerprint,
-    _is_done,
-    _LeftOut,
-    _traces,
 )
-from .redact import BY_NAME, CREDENTIAL_NAMES, hide_url
+from .redact import BY_NAME, CREDENTIAL_NAMES
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 from .util import KeywordWarning, _is_async, _signature, get
 
@@ -1680,35 +1671,52 @@ class _Stream:
         level = 1 if self._array and self._indent is not None else 0
         text = _render(item, indent=self._indent, color=self._color, level=level, ascii=ascii)
         if self._terminal:
-            text = _CONTROL_IN_JSON.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
+            text = _escaped_json(text)
         if self._array:
             self._stream.write(("," if self.count else "[") + "\n  " + text)
         else:
             self._stream.write(text + "\n")
         self._stream.flush()
 
-    def close(self) -> None:
+    def _end(self, *, failed: bool) -> bool:
+        """Close, and say whether a file is as it was, after a failure before the first item."""
+        if failed and not self.count and isinstance(self._stream, LateFile):
+            return self._stream.leave()
         if self._array:
             self._stream.write("\n]\n" if self.count else "[]\n")
         if self._close:
             self._stream.close()
         else:
             self._stream.flush()
-
-    def _leave(self) -> bool:
-        """Close after a failure before the first item, and say whether a file is as it was."""
-        if isinstance(self._stream, LateFile):
-            return self._stream.leave()
-        self.close()
         return False
+
+
+class _StyledFile(JsonlWriter):
+    """Writes items to a file as :class:`_Stream` does to a terminal."""
+
+    def __init__(
+        self, path: str, *, append: bool, iterator: QueryIterator[Any], settings: _Settings
+    ) -> None:
+        super().__init__(path, append=append, iterator=iterator)
+        self._indent, self._color = _style(settings, self._lines)
+
+    def _text(self, item: Any) -> str:
+        text = _render(item, indent=self._indent, color=self._color)
+        try:
+            text.encode()
+        except UnicodeEncodeError:
+            text = _render(item, indent=self._indent, color=self._color, ascii=True)
+        return _escaped_json(text) if _is_terminal(self._lines) else text
 
 
 class _CsvStream(CsvWriter):
     """Writes items as CSV to standard output, all at once at the end as in a file."""
 
-    def __init__(self, stdout: IO[str], *, fields: list[str] | None = None) -> None:
+    def __init__(
+        self, stdout: IO[str], *, fields: list[str] | None, iterator: QueryIterator[Any]
+    ) -> None:
         self._stdout = stdout
-        super().__init__("standard output", fields=fields)
+        super().__init__("standard output", fields=fields, iterator=iterator)
 
     def _open_special(self) -> IO[str]:
         return cast("IO[str]", _CsvText(self._stdout))
@@ -1759,6 +1767,11 @@ def _escaped(text: str) -> str:
     return _CONTROL.sub(lambda match: f"\\x{ord(match[0]):02x}", text)
 
 
+def _escaped_json(text: str) -> str:
+    """The same for JSON, which stays JSON."""
+    return _CONTROL_IN_JSON.sub(lambda match: f"\\u{ord(match[0]):04x}", text)
+
+
 def _names_a_terminal(path: str) -> bool:
     """Whether what is at ``path`` is a terminal, as ``/dev/tty`` is."""
     try:
@@ -1801,30 +1814,54 @@ def _format(settings: _Settings) -> str:
 
 
 def _writer(
-    settings: _Settings, append: bool, stdout: IO[str], fields: list[str] | None = None
+    settings: _Settings,
+    stdout: IO[str],
+    fields: list[str] | None,
+    iterator: QueryIterator[Any],
 ) -> Any:
     output, fmt = settings.output, _format(settings)
     if output is None:
-        if settings.append:
-            raise UsageError("--append needs -o FILE, the file to add to")
         if fmt == "csv":
-            return _CsvStream(stdout, fields=fields)
+            return _CsvStream(stdout, fields=fields, iterator=iterator)
         indent, color = _style(settings, stdout)
         return _Stream(stdout, array=fmt == "json", close=False, indent=indent, color=color)
     if fmt == "csv":
-        try:
-            return _CsvFile(output, append=append, fields=fields)
-        except ConfigurationError as exc:
-            advice = "give the encoding that it is in as encoding="
-            raise UsageError(str(exc).replace(advice, "give -o another file")) from exc
-    if fmt == "json" and append:
-        raise UsageError("a JSON array cannot be added to; use jsonl or csv")
-    styled = "always" in (settings.pretty, settings.color) or _names_a_terminal(output)
-    if fmt == "jsonl" and not styled:
-        return JsonlWriter(output, append=append)
-    stream = LateFile(Path(output), append=append, encoding="utf-8")
-    indent, color = _style(settings, stream)
-    return _Stream(stream, array=fmt == "json", close=True, indent=indent, color=color)
+        flat = not settings.select
+        return _CsvFile(output, append=settings.append, fields=fields, flat=flat, iterator=iterator)
+    if fmt == "json":
+        stream = LateFile(Path(output))
+        indent, color = _style(settings, stream)
+        return _Stream(stream, array=True, close=True, indent=indent, color=color)
+    if "always" in (settings.pretty, settings.color) or _names_a_terminal(output):
+        return _StyledFile(output, append=settings.append, iterator=iterator, settings=settings)
+    return JsonlWriter(output, append=settings.append, iterator=iterator)
+
+
+def _check_output(settings: _Settings) -> None:
+    """Refuse options for the output that do not go together."""
+    output, fmt = settings.output, _format(settings)
+    if settings.append:
+        if output is None:
+            raise UsageError("--append needs -o FILE, the file to add to")
+        if settings.checkpoint:
+            raise UsageError(
+                "--append cannot go with --checkpoint. A run that continues adds to its output by "
+                "itself, and needs a file that nothing else adds to."
+            )
+        if fmt == "json":
+            raise UsageError("a JSON array cannot be added to; use jsonl or csv")
+        if fmt == "csv" and not (settings.select or settings.common):
+            raise UsageError(
+                "--append to a CSV needs --select or --common, so that its columns are known "
+                "before the first request"
+            )
+    if settings.checkpoint and output:
+        if fmt == "json":
+            raise UsageError(
+                "--checkpoint needs jsonl or csv output: a JSON array cannot be added to"
+            )
+        if _same_file(Path(output), Path(settings.checkpoint)):
+            raise UsageError("-o and --checkpoint name the same file")
 
 
 @contextlib.contextmanager
@@ -1842,10 +1879,8 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
         if path is None and sys.platform == "win32" and exc.errno == errno.EINVAL:
             # What Windows says when nobody reads the pipe any more.
             raise BrokenPipeError(errno.EPIPE, os.strerror(errno.EPIPE)) from exc
-        name = "standard output" if path is None else str(path) or "''"
-        # The rows of a CSV wait in the temporary directory, which can be full as well.
-        if exc.filename is not None and exc.filename == tempfile.tempdir:
-            name = exc.filename
+        # The rows of a CSV wait in another file, and the checkpoint is in a third.
+        name = exc.filename or ("standard output" if path is None else str(path) or "''")
         raise UsageError(f"cannot {doing} {name}: {exc.strerror or exc}") from exc
 
 
@@ -2014,13 +2049,13 @@ def _build(
                 try:
                     result = client.fetch(target, params=params)
                 except BaseException:
-                    shown._leave()
+                    shown._end(failed=True)
                     raise
                 with _naming(settings.output):
                     try:
                         shown.write(result)
                     finally:
-                        shown.close()
+                        shown._end(failed=False)
 
             return fetch
         if first == "paginate":
@@ -2078,175 +2113,6 @@ def _prescan(command: Sequence[str]) -> tuple[_Settings, bool]:
         elif word in ("-h", "--help"):
             wants_help = True
     return words.settings, wants_help
-
-
-def _query_words(command: Sequence[str]) -> list[str]:
-    """The words of a command that say what to collect, without the run-wide options.
-
-    They only show somebody which command a checkpoint is of. What tells
-    commands apart is the query that the words make.
-    """
-    takes_value = {name: value is not None for names, value, _ in OPTIONS for name in names}
-    if command and command[0] in ("paginate", "call"):
-        # Their --limit is another name for --total.
-        takes_value["--limit"] = True
-    words: list[str] = []
-    rest = iter(command)
-    for word in rest:
-        name, separator, _ = word.partition("=")
-        if re.fullmatch(r"-v{2,}", word):
-            continue
-        if word == "--":
-            # What follows -- is a value, whatever it looks like.
-            words.append(word)
-            value = next(rest, None)
-            if value is not None:
-                words.append(value)
-            continue
-        if name in takes_value and name not in ("-h", "--help"):
-            if takes_value[name] and not separator:
-                next(rest, None)
-            continue
-        words.append(word)
-    return words
-
-
-#: The version of the checkpoint file's format. Files of another version are refused.
-_CHECKPOINT_VERSION = 3
-
-
-def _about(query: Query[Any], words: Sequence[str], source: str) -> dict[str, Any]:
-    """What a checkpoint file says of the command that it belongs to.
-
-    The words and the source are for messages. They hold no credentials and
-    no settings after the platform name.
-    """
-    return {
-        "version": _CHECKPOINT_VERSION,
-        "command": list(words),
-        "source": hide_url(source),
-        "query": _fingerprint(query),
-        "hidden": _traces(query),
-    }
-
-
-def _load_checkpoint(path: Path, about: Mapping[str, Any]) -> dict[str, Any] | None:
-    """What an earlier run of the command that ``about`` describes saved in ``path``, if anything."""
-    try:
-        with _naming(path, "read"):
-            if not path.is_file():
-                return None
-            saved = json.loads(path.read_text(encoding="utf-8"))
-    except ValueError:
-        saved = None
-    if not isinstance(saved, dict) or "checkpoint" not in saved:
-        raise UsageError(
-            f"{path} is not a checkpoint; use another --checkpoint file, or delete this one"
-        )
-    if "command" not in saved and isinstance(saved.get("query"), str):
-        raise UsageError(
-            f"{path} holds the checkpoint of a query in Python code, which only resumable() can "
-            "continue; use another --checkpoint file"
-        )
-    if saved.get("version") != _CHECKPOINT_VERSION:
-        raise UsageError(
-            f"{path} was written by another version of socialreaper, and this one cannot "
-            "continue it; delete it to start again, or use another --checkpoint file"
-        )
-    if saved["query"] != about["query"]:
-        other = f"another command ({_program()} {shlex.join(saved['command'])})"
-        if saved["command"] == about["command"] and saved["source"] != about["source"]:
-            other = f"this command against {saved['source']}, not {about['source']}"
-        raise UsageError(
-            f"{path} holds the checkpoint of {other}; delete it to start this one, or use "
-            "another --checkpoint file"
-        )
-    return saved
-
-
-class _Reached(NamedTuple):
-    """A place that a run has got to, and what the runs up to there have left out."""
-
-    checkpoint: State | None
-    left_out: _LeftOut
-
-
-def _save_checkpoint(
-    path: Path,
-    about: Mapping[str, Any],
-    reached: _Reached,
-    count: int,
-    ended: Ended | None = None,
-    finished: Sequence[int | None] | None = None,
-) -> None:
-    """Save a checkpoint in ``path``.
-
-    :param ended: Why the run stopped, or ``None`` while it goes on.
-    :param finished: The limits of the steps, if nothing but them stopped the
-        run. The same limits then have nothing more to give.
-    """
-    data = {
-        **about,
-        "items": count,
-        "ended": ended,
-        **reached.left_out.saved(),
-        "finished": finished,
-        "checkpoint": reached.checkpoint,
-    }
-    with _naming(path), replacing(path, encoding="utf-8") as file:
-        file.write(json.dumps(data))
-
-
-class _Pending:
-    """Items the query has delivered that are not in the output yet.
-
-    With ``hold``, they are written when the query is about to send a
-    request or wait, and the checkpoint is saved right after, so that the
-    output holds no item that the checkpoint does not cover unless the run
-    is killed while it writes them. Without it, each item is written at once.
-    """
-
-    def __init__(self, writer: Any, start: _Reached, *, hold: bool, output: str | None) -> None:
-        self.writer = writer
-        self._output = output
-        #: Where to continue after the last item written, or further on if no item came since.
-        self.written = start
-        self._hold = hold
-        self._items: deque[tuple[Any, _Reached]] = deque()
-        self._broken = False
-        #: How many items the query has delivered.
-        self.count = 0
-
-    def add(self, item: Any, after: _Reached) -> None:
-        self.count += 1
-        self._items.append((item, after))
-        if not self._hold:
-            self.flush()
-
-    def catch_up(self, reached: _Reached) -> bool:
-        """Write the items held and go on to ``reached``. Says whether that is further.
-
-        For when the query is about to send a request: it has then given
-        every item from before the place it has got to.
-        """
-        before = self.written
-        self.flush()
-        if not self._broken:
-            self.written = reached
-        return self.written.checkpoint is not before.checkpoint
-
-    def flush(self) -> None:
-        """Write the items held."""
-        while self._items and not self._broken:
-            item, after = self._items.popleft()
-            try:
-                with _naming(self._output):
-                    self.writer.write(item)
-            except BaseException:
-                # The item may be half written: write nothing after it.
-                self._broken = True
-                raise
-            self.written = after
 
 
 def _selection(text: str) -> dict[str, str]:
@@ -2315,6 +2181,13 @@ class _Looked:
         return notices
 
 
+def _in_words_of_the_line(error: ConfigurationError) -> UsageError:
+    """An error about the methods that made a query, as one about the options and the steps."""
+    text = re.sub(r"\blimit=(\d+)", r"--limit \1", str(error))
+    text = text.replace("the limit of ", "the --limit of ")
+    return UsageError(re.sub(r"(\w+)\(\)", _on_the_line, text))
+
+
 def _next_time(settings: _Settings, *, skip: bool) -> str:
     """The options that would have helped a run that failed part way, as a line, or nothing.
 
@@ -2351,26 +2224,19 @@ def _reaches(checkpoint: State | None, total: int | None) -> bool:
 def _run(
     query: Query[Any],
     settings: _Settings,
-    words: Sequence[str],
     stdout: IO[str],
     stderr: IO[str],
     client: Client,
     signals: _Signals,
     log_handler: logging.StreamHandler[Any] | None = None,
 ) -> int:
-    """Collect ``query`` into the output, saving a checkpoint if asked to.
-
-    :param words: The words of the command that say what to collect, for a
-        checkpoint to show.
-    """
+    """Collect ``query`` into the output, saving a checkpoint if asked to."""
 
     def tell(line: str) -> None:
         """Say something that asks for nothing to be done."""
         if not settings.quiet:
             stderr.write(f"{line}\n")
 
-    about = _about(query, words, client._source())
-    limits = [limit for _, limit in query._limits]
     if settings.with_parent:
         try:
             query = query.with_parent(settings.with_parent)
@@ -2397,9 +2263,11 @@ def _run(
         try:
             query = query.common()
         except ConfigurationError as exc:
-            raise UsageError(re.sub(r"(\w+)\(\)", _on_the_line, str(exc))) from exc
+            raise _in_words_of_the_line(exc) from exc
     columns: list[str] | None = None
     looked: _Looked | None = None
+    if settings.common and settings.append:
+        columns = [*KEYS, *([settings.with_parent] if settings.with_parent else [])]
     if settings.select:
         chosen: dict[str, str | tuple[str, ...]] = dict(_selection(settings.select))
         looked = _Looked(_selection(settings.select).values())
@@ -2413,71 +2281,45 @@ def _run(
     # shape either way and --total can change between runs.
     total, total_option = _total(settings)
     query = query._copy(Limited(query._node, total))
+    if query._steps is not None:
+        query._steps = (*query._steps, ("limit", {}))
     checkpoint_path = Path(settings.checkpoint) if settings.checkpoint else None
-    if checkpoint_path and settings.output and _format(settings) == "json":
-        raise UsageError("--checkpoint needs jsonl or csv output: a JSON array cannot be added to")
-    if checkpoint_path and settings.output and _same_file(Path(settings.output), checkpoint_path):
-        raise UsageError("-o and --checkpoint name the same file")
     show_progress = _wants_progress(settings, stdout, stderr)
-    saved = _load_checkpoint(checkpoint_path, about) if checkpoint_path else None
-    resumed = saved["checkpoint"] if saved else None
-    before = int(saved.get("items") or 0) if saved else 0
-    earlier = _LeftOut.read(saved) if saved and resumed is not None else _LeftOut()
-    if checkpoint_path and saved:
-        changed = _changed(saved.get("hidden"), about["hidden"])
-        if changed:
-            stderr.write(f"{_changed_notice(checkpoint_path, changed)}\n")
-    if checkpoint_path and saved and resumed is not None:
-        raised = query._raised(resumed)
-        if raised is not None:
-            step, lower, higher = raised
-            raise UsageError(
-                f"the --limit of {_command(step)} was {lower} in an earlier run and is {higher} "
-                "now. That run has gone past lists that the lower limit cut short, and the rest "
-                f"of their items would stay missing. Go on with --limit {lower}, or delete "
-                f"{checkpoint_path} to start again."
+    if checkpoint_path:
+        query = query.resumable(checkpoint_path)
+        # What a run that is killed has to ask for again is then one page.
+        query._file = (checkpoint_path, None)
+        if checkpoint_path.is_file():
+            with _naming(checkpoint_path, "read"):
+                checkpoint_path.open("rb").close()
+    try:
+        with _naming(checkpoint_path):
+            iterator = iter(query)
+    except ConfigurationError as exc:
+        raise _in_words_of_the_line(exc) from exc
+    file = iterator._file
+    before = file.before if file else 0
+    skipped_before = iterator.skipped
+    if file is not None and (file.written.get("output") or {}).get("size", 0) is not None:
+        if _reaches(iterator.checkpoint, total):
+            tell(
+                f"{checkpoint_path} records {_plural(before, 'item', 'items')}, which "
+                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more"
             )
-        if _is_done(resumed) or saved.get("finished") == limits:
+            return 0
+        if iterator._finished:
             tell(
                 f"{checkpoint_path} records a finished run of this command; "
                 "delete it to run the command again"
             )
             return 0
-        if _reaches(resumed, total):
-            tell(
-                f"{checkpoint_path} records {_plural(resumed['count'], 'item', 'items')}, which "
-                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more"
-            )
-            return 0
-        query = query.resume(resumed)
+    if iterator.checkpoint is not None:
         tell(f"continuing from {checkpoint_path}")
-    if checkpoint_path:
-        with _naming(checkpoint_path):
-            check_writable(checkpoint_path)
-    # Runs that gave no items left the output as it was, so there is nothing
-    # of theirs in it to add to, wherever the checkpoint continues from.
     with _naming(settings.output):
-        writer = _writer(settings, settings.append or before > 0, stdout, columns)
+        # The items of the earlier runs can have other columns, from another --select.
+        writer = _writer(settings, stdout, None if before else columns, iterator)
     # CsvWriter has its own rule for nested values, which keeps a list in one cell.
     flat = settings.flatten and not isinstance(writer, CsvWriter)
-    iterator = iter(query)
-    iterator._left_out = iterator._noted = earlier
-
-    def reached() -> _Reached:
-        return _Reached(iterator.checkpoint, iterator._left_out)
-
-    start = reached()
-    # CSV rows reach the file only when the writer closes, so saving a checkpoint
-    # before then could get ahead of the file.
-    save_as_we_go = checkpoint_path is not None and not isinstance(writer, CsvWriter)
-    pending = _Pending(writer, start, hold=save_as_we_go, output=settings.output)
-
-    def write_out() -> None:
-        if pending.catch_up(reached()) and checkpoint_path is not None and save_as_we_go:
-            _save_checkpoint(checkpoint_path, about, pending.written, before + writer.count)
-
-    if checkpoint_path is not None:
-        iterator._before_io = write_out
     label = client.title or client.name
     if settings.output:
         label += f" \u2192 {settings.output}"
@@ -2489,25 +2331,20 @@ def _run(
     status = 0
     message = ""
     stopped: BaseException | None = None
-    finished = False
-    all_skipped = False
-    kept = False
+    failed = True
     try:
         try:
             for item in iterator:
-                pending.add(
-                    flatten(item) if flat and isinstance(item, Mapping) else item, reached()
-                )
+                with _naming(settings.output):
+                    writer.write(flatten(item) if flat and isinstance(item, Mapping) else item)
                 if display is not None:
                     display.advance()
-            all_skipped = skipped > 0 and not before and not pending.count
-            finished = not all_skipped
-            status = FAILED if all_skipped else 0
+            failed = False
         finally:
             signals.hold()
     except ApiError as exc:
         message = f"error: {exc}\n"
-        if pending.count:
+        if writer.count:
             message += _next_time(settings, skip=below_an_item)
         status = _status(exc)
     except KeyboardInterrupt:
@@ -2516,46 +2353,35 @@ def _run(
     except BaseException as exc:
         # Raised again below, once the output is closed and the checkpoint saved.
         stopped = exc
+        if isinstance(exc, OSError) and checkpoint_path and exc.filename == str(checkpoint_path):
+            stopped = UsageError(f"cannot write {checkpoint_path}: {exc.strerror or exc}")
         status = FAILED
-    finally:
-        if display is not None:
-            display.stop(finished=status == 0)
+    kept = False
+    all_skipped = not failed and skipped > 0 and not before and not writer.count
+    if all_skipped:
+        # The next run tries what this one skipped again, as after any failure.
+        iterator._take_back()
+        failed, status = True, FAILED
+    if display is not None:
+        display.stop(finished=status == 0)
     try:
-        try:
-            pending.flush()
-        finally:
-            if isinstance(writer, CsvWriter) and writer.count >= MANY_ROWS:
-                where = settings.output or "standard output"
-                tell(f"writing {writer.count:,} rows to {where}")
-            with _naming(settings.output):
-                if finished or writer.count:
-                    writer.close()
-                else:
-                    kept = writer._leave()
+        if isinstance(writer, CsvWriter):
+            rows = writer.count + (before if settings.output else 0)
+            if rows >= MANY_ROWS:
+                tell(f"writing {rows:,} rows to {settings.output or 'standard output'}")
+        with _naming(settings.output):
+            kept = writer._end(failed=failed)
+            iterator.close()
     except BrokenPipeError as exc:
         if isinstance(writer, CsvWriter):
             # The rows come all at once, and nothing says how many were read.
             raise
+        iterator.close()
         stopped = stopped or exc
     except BaseException:
-        # The output is not all there, so the checkpoint is not saved.
         stderr.write(message)
         raise
-    written = pending.written
-    ended = finished and stopped is None
     why = iterator.ended
-    if ended:
-        written = reached()
-    if all_skipped:
-        # The next run tries what this one skipped again, as after any failure.
-        written, why = start, "error"
-    if why is None or isinstance(stopped, BrokenPipeError):
-        # Something other than the query stopped the run.
-        why = "stopped"
-    if checkpoint_path:
-        by_steps = limits if ended and not _reaches(written.checkpoint, total) else None
-        count = before + writer.count
-        _save_checkpoint(checkpoint_path, about, written, count, why, by_steps)
     untouched = ""
     if kept and settings.output and not before:
         state = "is as it was" if Path(settings.output).exists() else "was not created"
@@ -2580,12 +2406,12 @@ def _run(
             last += f" to {settings.output}"
             last += f", {before + writer.count:,} in all" if before else ""
     # Some steps go past an error that is normal for them without --skip-errors.
-    passed_over = iterator.skipped - earlier.skipped
+    passed_over = iterator.skipped - skipped_before
     if iterator.skipped:
-        more = "more " if earlier.skipped else ""
+        more = "more " if skipped_before else ""
         words = (f"{more}item with an error", f"{more}items with errors")
         last += f"; skipped {_plural(passed_over, *words)}"
-        last += f", {iterator.skipped:,} in all" if earlier.skipped else ""
+        last += f", {iterator.skipped:,} in all" if skipped_before else ""
     if why == "cap":
         last += f"; {client.title or client.name} may have more than it gives"
     elif why == "limit":
@@ -3526,9 +3352,6 @@ def _main(
             # Help reads the line without calling anything, so it needs no credentials.
             _build(object.__new__(cls), words, out, dry=True)
         client = cls.from_env(env_file=early.env_file, **arguments)
-        # What a checkpoint shows of the command: the platform and the steps, without
-        # the settings, which may hold credentials, or the run-wide options.
-        query_words = [platform, *client._redactor.words(_query_words(words.remaining()))]
         # Starting points build their first request as soon as they are
         # called, so the client needs the page size before any step is read.
         if early.page_size is not None:
@@ -3554,7 +3377,8 @@ def _main(
                 _announce_waits(client, err)
             query()
             return 0
-        return _run(query, settings, query_words, out, err, client, signals, handler)
+        _check_output(settings)
+        return _run(query, settings, out, err, client, signals, handler)
     except _Help as request:
         target, width = request.target, _width(out)
         if target is None:

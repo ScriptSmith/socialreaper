@@ -9,13 +9,12 @@ import os
 import secrets
 import shutil
 import stat
-import sys
 import tempfile
 from collections.abc import Generator
 from pathlib import Path
 from typing import IO, Any
 
-__all__ = ["check_writable", "end_of", "is_special", "last_lines", "replacing"]
+__all__ = ["LateFile", "check_writable", "ends_line", "is_special", "replacing"]
 
 #: Why a file that can be written may still not be replaced: its directory
 #: takes no new files, or it is mounted by itself, as into a container.
@@ -137,86 +136,98 @@ def _replace(target: Path, temporary: Path) -> None:
         temporary.unlink()
 
 
-def end_of(path: Path, encoding: str) -> tuple[str, bool]:
-    """The encoding for text added to ``path``, and whether that text starts a line.
+class LateFile:
+    """A text file that is opened, and so replaced, when it is first written to or closed.
 
-    A byte order mark at the start of the file says what the rest of it is
-    in, which need not be what ``encoding`` gives a new file. The text starts
-    a line after a newline, after nothing but a mark, and in a new file.
+    Until then a file already at the path stays as it was, and :meth:`leave`
+    keeps it after a failure. That the path can be written is checked at
+    once, without changing or creating a file there.
+
+    With ``append``, text is added to the file, on a line of its own if the
+    last one lacks its newline.
     """
-    try:
-        with path.open("rb") as file:
-            size = file.seek(0, os.SEEK_END)
-            if not size:
-                return encoding, True
-            encoding, first = _text_in(file, encoding)
-            newline = "\n".encode(encoding)
-            file.seek(max(first, size - len(newline)))
-            return encoding, size == first or file.read() == newline
-    except OSError:
-        # There is no file, or one that can be added to and not read.
-        return encoding, True
+
+    def __init__(
+        self, path: Path, *, append: bool = False, encoding: str = "utf-8", newline: str = "\n"
+    ) -> None:
+        self.path = path
+        self._append = append
+        self._encoding = encoding
+        self._newline = newline
+        self._start = ""
+        self._file: IO[bytes] | None = None
+        self.special = is_special(path)
+        check_writable(path)
+        #: The size of the file in bytes, or ``None`` as long as it is still to be replaced.
+        self.size: int | None = None
+        if self.special:
+            # A pipe or a device holds nothing to keep, and whatever reads a
+            # pipe would take a file closed after a check for its end.
+            self._open()
+        elif append and path.exists():
+            self.size = path.stat().st_size
+
+    def _open(self) -> IO[bytes]:
+        if self._file is None:
+            Path(os.path.realpath(self.path)).parent.mkdir(parents=True, exist_ok=True)
+            encoding, self.size = self._encoding, 0
+            if self._append and not self.special and self.path.exists():
+                self.size = self.path.stat().st_size
+                if self.size:
+                    # A byte order mark belongs at the start of a file only.
+                    encoding = encoding.removesuffix("-sig")
+                    self._start = "" if ends_line(self.path) else "\n"
+            self._encoder = codecs.getincrementalencoder(encoding)()
+            # Without a buffer, text is in the file or its write has failed. A
+            # buffer would keep the rest of it and write that when it is closed.
+            self._file = self.path.open("ab" if self._append else "wb", buffering=0)
+        return self._file
+
+    def write(self, text: str) -> None:
+        """Add ``text``, or leave the file with what was in it before."""
+        file = self._open()
+        state = self._encoder.getstate()
+        # Others may add to the same file.
+        size = 0 if self.special else file.seek(0, os.SEEK_END)
+        try:
+            data = self._encoder.encode((self._start + text).replace("\n", self._newline))
+            rest = memoryview(data)
+            while rest:
+                rest = rest[file.write(rest) :]
+        except BaseException:
+            self._encoder.setstate(state)
+            with contextlib.suppress(OSError):
+                self.cut(size)
+            raise
+        self._start = ""
+        self.size = size + len(data)
+
+    def cut(self, size: int) -> None:
+        """Take off what follows the first ``size`` bytes of the file."""
+        if self._file is not None and not self.special:
+            self._file.truncate(size)
+            self._file.seek(size)
+            self.size = size
+
+    def flush(self) -> None:
+        """Do nothing, as no text waits to be written."""
+
+    def isatty(self) -> bool:
+        return self._file is not None and self._file.isatty()
+
+    def close(self) -> None:
+        """Close the file, which is empty if nothing was written, or as it was with ``append``."""
+        self._open().close()
+
+    def leave(self) -> bool:
+        """Close without writing, and say whether the file is as it was."""
+        if self._file is None:
+            return True
+        self._file.close()
+        return False
 
 
-def last_lines(path: Path, encoding: str) -> tuple[str, bytes, bytes | None]:
-    """The encoding of the text in ``path``, what follows its last newline, and the line before.
-
-    Nothing follows it in a file that text can be added to as it is, and in
-    one that is missing or cannot be read. The line before is ``None`` if
-    there is no other.
-    """
-    try:
-        with path.open("rb") as file:
-            encoding, first = _text_in(file, encoding)
-            newline = "\n".encode(encoding)
-            size = file.seek(0, os.SEEK_END)
-            start = _start_of_line(file, first, size, newline)
-            file.seek(start)
-            last = file.read()
-            if not last or start == first:
-                return encoding, last, None
-            end = start - len(newline)
-            before = _start_of_line(file, first, end, newline)
-            file.seek(before)
-            return encoding, last, file.read(end - before)
-    except OSError:
-        return encoding, b"", None
-
-
-def _text_in(file: IO[bytes], encoding: str) -> tuple[str, int]:
-    """The encoding of the text in ``file``, which adds no byte order mark, and where it starts."""
-    name = codecs.lookup(encoding).name
-    if not name.startswith("utf"):
-        return encoding, 0
-    found = [name.removesuffix("-sig")]
-    if name in ("utf-16", "utf-32"):
-        found = [f"{name}-le", f"{name}-be"]
-        if sys.byteorder == "big":
-            found.reverse()
-    file.seek(0)
-    start = file.read(4)
-    for each in found:
-        mark = "\ufeff".encode(each)
-        if start.startswith(mark):
-            return each, len(mark)
-    # Without a mark, the order of the bytes is that of this computer.
-    return found[0], 0
-
-
-def _start_of_line(file: IO[bytes], first: int, end: int, newline: bytes) -> int:
-    """Where the line that ends at ``end`` starts, in text that starts at ``first``."""
-    width = len(newline)
-    # The last character may be there in part.
-    end -= (end - first) % width
-    while end > first:
-        start = max(first, end - 2**16)
-        file.seek(start)
-        block = file.read(end - start)
-        found = block.rfind(newline)
-        while found % width and found != -1:
-            # Parts of two characters can look like a newline.
-            found = block.rfind(newline, 0, found + width - 1)
-        if found != -1:
-            return start + found + width
-        end = start
-    return first
+def ends_line(path: Path) -> bool:
+    with path.open("rb") as file:
+        file.seek(-1, os.SEEK_END)
+        return file.read() == b"\n"

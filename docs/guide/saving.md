@@ -6,10 +6,9 @@ Items are dictionaries, so anything that stores dictionaries will do.
 ## One call
 
 Each function takes any iterable of items, a query included, and returns how
-many it wrote. `write_jsonl` and `write_csv` collect the query as they write
-it, so results are not held in memory first. `write_json` holds them all in
-memory and writes the array at the end, so for a long collection use one of
-the others.
+many it wrote. `write_jsonl` writes each item as it comes. `write_csv` and
+`write_json` keep the items in a temporary file and write theirs at the end. None
+of them holds the results in memory.
 
 ```python
 from socialreaper.tools import write_csv, write_json, write_jsonl
@@ -43,7 +42,7 @@ write_csv(query, "items.csv", fields=["id", "user.name", "text", "tags.0"])
 write_csv(query.select("id", author="user.name", text="text"), "items.csv")
 
 # Add rows later
-write_csv(more, "items.csv", append=True)
+write_csv(more, "items.csv", fields=["id", "user.name", "text", "tags.0"], append=True)
 ```
 
 Each of `fields` is a path into the item, the same paths that
@@ -58,19 +57,13 @@ A dictionary that `select` keeps is flattened, as in any item. To keep it in
 one column, give the names as `fields` too:
 `write_csv(selected, "items.csv", fields=["id", "user"])`.
 
-Appending rows that bring new columns rewrites the file with the earlier
-rows padded. A file written with `headers=False` has no column names to go
-by, so appending to one needs `fields`, in the same order as before.
-
-New rows are added in UTF-8, or in the `encoding` that you give. A file that is
-in another one, such as a CSV saved by an older spreadsheet, raises
-{class}`~socialreaper.ConfigurationError` before any request is sent. The whole
-file is read to find that out, which takes up to a second or so for 200 MB.
-
-socialreaper 2.0.0b1 and earlier gave each position of a list a column of its
-own. Rows added to a file from one of them have their lists in new columns,
-such as `tags` after `tags.0` and `tags.1`, and the earlier rows stay as they
-were.
+(adding-to-a-file)=
+With `append=True`, `write_csv` needs `fields`, and the file has to start with the
+header that they give. Otherwise it raises
+{class}`~socialreaper.ConfigurationError` before any request is sent. The other
+rows are not looked at. With `headers=False` nothing is. `write_jsonl` looks at
+nothing either, and starts a new line if the file does not end with one. Both add
+in UTF-8 only.
 
 Take care when opening a CSV of other people's text in a spreadsheet. Text
 from an API goes into the cells as it is, and a spreadsheet treats a cell that
@@ -79,10 +72,10 @@ then run a formula when the file is opened, such as one that sends the
 sheet's contents to a website. Import the file with every column as text, or
 check such cells first.
 
-**JSON** is written to a temporary file that takes the place of the old one
-once it is complete, so the file is never left half written. The same goes for
-a CSV file, unless the new rows can be added at its end. If adding them fails,
-they are taken off again.
+**JSON** and CSV are written to a new file that takes the place of the old one
+once it is complete, so the file is never left half written. Rows that
+`append=True` adds to a CSV go at its end, and are taken off again if writing them
+fails.
 
 A file that is replaced keeps its permissions, and a new one gets those that
 your umask gives. If the path is a symbolic link, the file that it points to is
@@ -114,41 +107,31 @@ is an error before any request is sent. The writer classes below check it when
 they are made.
 
 (when-writing-fails)=
-### When the file cannot be written at the end
+### When the file cannot be written
 
-A CSV or JSON file is written when everything has been collected, and that can
-fail too, for example because the disk is full. A file already at the path then
-stays as it was, and what was collected goes to a JSON Lines file in the
-temporary directory. The error names it:
+`write_jsonl` writes each item as it comes. If one cannot be written whole, for
+example because the disk is full, the part of it is taken off again, and the file
+has every item before it.
+
+A CSV or JSON file is written when everything has been collected. If that fails,
+a file already at the path stays as it was, and the error says where the items
+are:
 
 ```text
-OSError: [Errno 28] No space left on device (the rows collected are in
+OSError: [Errno 28] No space left on device (the rows are in
 /tmp/socialreaper-k3x9qa2b.jsonl): 'items.csv'
 ```
 
-- Only you can read that file, and nothing deletes it but you or your system.
-- The rows of a CSV are in it as the CSV would have had them: flattened, or cut
-  down to `fields`, and with each list as text. The items of `write_json` are
-  as the API returned them, without those that earlier runs put in the array.
-- A [resumable query](resuming.md) does not count these items as collected. The
-  next run collects them again and its output is complete, so you need the file
-  only if you do not want to run the query again.
-- If the temporary directory has no room either, which is likely when it is on
-  the same disk, the items are lost and the error says so. The environment
-  variable `TMPDIR` names another directory.
+That is the file in which they waited. It has the items as the API returned them,
+as JSON Lines. Only you can read it, and nothing deletes it but you or your system.
 
-`write_jsonl` writes each item as it comes, so its file has every item up to
-the one that failed. If a part of that one was written, it is taken off again.
+If there is no room for an item in that file, the error names the file, and the
+items before it are written to the CSV or JSON file as after any other failure.
+The environment variable `TMPDIR` names another directory for it.
 
-After a crash or `kill -9`, the last item can still be there in part. The next
-run that adds to the file drops that part before its first item, and logs a
-warning with the number of bytes. A last line that is something else and not
-JSON, as in a file of notes, raises {class}`~socialreaper.ConfigurationError`
-before any request is sent, and the file stays as it is.
-
-The rows of a CSV wait in the temporary directory while the query runs. If it
-fills up before the end, the error names that directory, and the rows so far
-are written to the CSV as after any other failure.
+A [resumable query](resuming.md) keeps its items beside the checkpoint file
+instead, and the next run needs no request to write the CSV or JSON file from
+them.
 
 ## One item at a time
 
@@ -163,33 +146,28 @@ with JsonlWriter("items.jsonl") as out:
         out.write(item)
 ```
 
-`JsonlWriter` writes and flushes each item as it arrives. `CsvWriter` cannot
-know its columns until it has seen every item, so it keeps rows in a
-temporary file and writes the CSV when it is closed; memory use stays flat
-however many items there are.
+`JsonlWriter` writes each item as it arrives. `CsvWriter` cannot know its columns
+until it has seen every item, so it keeps the items in a temporary file and writes
+the CSV when it is closed.
 
 An exception that leaves the `with` block before the first item leaves the
 file as it was. `close()` cannot tell a failure from an end without items, so
 a loop that calls it instead of using `with` replaces the file either way.
 
-With a {meth}`~socialreaper.Query.resumable` query, give `CsvWriter` the
-query's iterator as `iterator`. Otherwise the query saves its checkpoint while
-the rows are still in the temporary file, and if the process is killed the
-next run skips items that the CSV never got. With `iterator`, the checkpoint
-is saved once the CSV is written:
+With a {meth}`~socialreaper.Query.resumable` query, give the writer the query's
+iterator as `iterator`. The writer then saves the checkpoint whenever its own file
+is up to date, so a run that is killed neither repeats an item nor loses one:
 
 ```python
-query = query.resumable("items.checkpoint")
-iterator = aiter(query)
-with CsvWriter("items.csv", append=query.continuing, iterator=iterator) as out:
+iterator = aiter(query.resumable("items.checkpoint"))
+with CsvWriter("items.csv", iterator=iterator) as out:
     async for item in iterator:
         out.write(item)
 ```
 
-{attr}`~socialreaper.Query.continuing` is false on the first run, which
-replaces a file already there, and true once an earlier run has given items
-for the next to add to. `JsonlWriter` needs `append=query.continuing` as well,
-but no `iterator`. `write_csv` and `write_jsonl` do all this by themselves.
+`write_csv`, `write_jsonl` and `write_json` do this by themselves.
+[](resuming.md#the-output-of-several-runs) says what happens to the output from
+one run to the next.
 
 ## Flattening yourself
 

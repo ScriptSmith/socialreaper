@@ -173,13 +173,16 @@ used as it is. A named pipe or a device such as `/dev/null` takes every format.
 Before the first request, the command checks that it can write to the files that
 `-o` and `--checkpoint` name, without changing or making them. If it cannot, or
 if writing fails later, as when the disk is full, it says so and exits with
-status 2. A CSV that it is to add rows to must be in UTF-8, and it checks that
-too. If a CSV cannot be written at the end, its rows go to a JSON Lines file
-in the temporary directory, which the message names. With `--checkpoint` the next
-run collects them again. JSON and JSON Lines are written as the items come, so
+status 2. If a CSV cannot be written at the end, the message names the JSON Lines
+file that has its rows. With `--checkpoint` the next run writes the CSV from them.
+JSON and JSON Lines are written as the items come, so
 the file has those from before the failure, each of them whole. An array lacks
 its `]` if there is no room for that either. See
 [](#when-writing-fails).
+
+`--append` adds to a file in UTF-8 without looking at what is in it. For a CSV it
+needs `--select` or `--common`, and the file has to start with the header row that
+they give. It cannot go with `--checkpoint`, which adds to its output by itself.
 
 A run that fails, or is stopped, before its first item leaves the file that
 `-o` names as it was, and says so. One that fails after some items writes
@@ -243,28 +246,24 @@ again does nothing. Output is added to only once an earlier run has written
 some: if they all stopped before their first item, the file is replaced as
 usual.
 
-- JSON Lines output, to a file or to standard output, gets the items a page
-  at a time, just before the next request, and the checkpoint is saved right
-  after. A run that is stopped while it writes a page, which in practice
-  takes `kill -9`, running out of memory, a crash or a power cut, can leave
-  part of that page in the output without recording it, and the run that
-  continues writes those items again. If they matter, drop the lines that came
-  before with `awk '!seen[$0]++' comments.jsonl`. An item that changed between
-  the two runs, such as one with more likes, is another line. To drop that too,
-  go by what identifies the items of that platform, which is not always `id`:
-  posts on Bluesky have a `uri`. Nothing is ever cut from the file but an item
-  that was not written to its end, and a line on standard error says so. In
-  output with `--pretty always` or `--color always`, which is not JSON Lines,
-  that stays too. Several commands can add to one file with `--append`, each with
-  its own checkpoint.
-- CSV is written when the run ends, so after a run that crashes outright, or
-  that cannot write it, the next one starts again from the last run that ended.
-  Closing the terminal or losing an ssh connection ends a run like Ctrl-C, so the
-  CSV is written. Under `nohup` the run goes on.
-  While the file is written, Ctrl-C and `kill` are ignored, so a second one does
-  not lose it. From 1,000 rows on, a line on standard error says that the file
-  is being written. On standard output each run prints a CSV of its own, with a
-  header row.
+- The checkpoint is saved before each request, with the length of the output. After a
+  run that was killed outright, by `kill -9` or a power cut, the next one takes off
+  what was written after that and collects those items again, so each is in the file
+  once. A line on standard error says how many bytes it took off.
+- The output has to be as the last run left it. If something else has changed it, or
+  `-o` names a file with something in it already, the command refuses it before the
+  first request and leaves it alone. If the file is gone, or `-o` names a new one, a
+  new file gets the items that are still to come.
+- A CSV is written when the run ends, since its columns depend on every item. Until
+  then the items are in a file beside the checkpoint file, such as
+  `comments.state.rows.jsonl`. It keeps those of all the runs, and each run makes the
+  whole CSV from it again. Delete it along with the checkpoint file.
+- Closing the terminal or losing an ssh connection ends a run like Ctrl-C. Under
+  `nohup` the run goes on. While a CSV is written, Ctrl-C and `kill` are ignored, so a
+  second one does not lose it. From 1,000 rows on, a line on standard error says that
+  the file is being written.
+- On standard output there is no length to go by, so items can come again after a run
+  that was killed. Each run prints a CSV of its own, with a header row.
 - A JSON array in a file cannot be added to, so `--checkpoint` refuses `-o` with
   JSON. On standard output each run prints an array of its own.
 - The file belongs to one command, and any other command refuses it. What
@@ -274,8 +273,8 @@ usual.
   the file and can change between runs, and so can options such as `-o`,
   `--total` and `-v`. A setting that says where the data comes from, such as
   the instance of Mastodon, has to stay the same.
-- `--select` and `--common` can change between runs too, but what is written
-  already stays as it is. A JSON Lines file then has items of both shapes, and
+- `--select` and `--common` can change between runs too, but the items of the
+  earlier runs stay as they are. A JSON Lines file then has items of both shapes, and
   a CSV has the columns of both, with blanks where a row lacks one.
 - The number given to a step's `--limit` can change between runs. A higher one
   continues from where the step stopped. It is refused for a later step, such
@@ -286,14 +285,12 @@ usual.
 - A `--total` counts the items of every run together. A run that stopped at
   its `--total` can be continued with a higher one, or with none. The `--limit`
   of `paginate` and `call` works the same way.
-- The value of a parameter or option with a credential's name, such as
-  `access_token=...` after `paginate`, is not stored, nor is a password in a URL,
-  and the command continues after it has changed. A line on standard error then
-  names the parameter, because `key` or `token` can be something other than a
-  credential. Commands that differ only in such a value need a file each.
+- A credential given after the platform name can change between runs. One that is typed
+  into the command itself, such as `access_token=...` after `paginate`, is an argument
+  like any other: it is saved in the checkpoint file, and a new one makes another
+  command.
 - A checkpoint file made by another version of socialreaper may be refused;
-  delete it to start again. The files of `resumable()` in Python are of another
-  kind, and neither can continue the other's.
+  delete it to start again.
 
 | Option | Meaning |
 | --- | --- |

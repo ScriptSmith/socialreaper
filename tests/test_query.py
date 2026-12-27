@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import functools
 import gc
-import itertools
 import json
 import os
 import subprocess
@@ -30,7 +29,7 @@ from socialreaper import (
     ServerError,
     StackExchange,
 )
-from socialreaper.auth import ClientCredentialsAuth
+from socialreaper.auth import ClientCredentialsAuth, HeaderAuth, QueryAuth
 from socialreaper.query import (
     DONE,
     Concat,
@@ -47,7 +46,6 @@ from socialreaper.query import (
     Paged,
     _fingerprint,
 )
-from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
 
 from .toy import Posts, Toy, ToyServer, toy
@@ -1476,67 +1474,59 @@ def test_calls_are_told_apart_by_what_was_asked_for():
     )
 
 
-def test_a_credentials_value_does_not_tell_queries_apart():
-    client = searchable()
-
-    def by_hand(token: str) -> Query[Any]:
-        headers = {"Authorization": f"Bearer {token}"}
-        request = Request("GET", f"https://me:{token}@toy.test/api/posts", {"key": token}, headers)
-        return Query(client, Paged(request, client._page))
-
-    def in_a_body(token: str) -> Query[Any]:
-        json = {"auth": [{"password": token}], "token": token}
-        request = Request("POST", "posts", json=json, data={"client_secret": token})
-        return Query(client, Paged(request, client._page))
-
-    def at(token: str) -> Query[Any]:
-        return Searchable(base_url=f"https://me:{token}@toy.test/api").search("cats")
-
-    ways = [
-        lambda token: client.paginate("posts", params={"access_token": token}),
-        lambda token: client.paginate(f"posts?access_token={token}&sort=new"),
-        lambda token: client.paginate(f"https://me:{token}@toy.test/api/posts"),
-        lambda token: client.paginate("posts", headers={"X-Api-Key": token}),
-        lambda token: client.paginate("posts", headers={"Authorization": f"Bearer {token}"}),
-        lambda token: client.call("posts/list", access_token=token),
-        lambda token: client.call("posts/list", accessToken=token),
-        lambda token: client.call("posts/list", authorization=f"Bearer {token}"),
-        lambda token: client.call("posts/list", x_foo_api_key=token),
-        lambda token: client.call("posts/list", params={"X-Api-Key": token}),
-        lambda token: client.search("cats", access_token=token),
-        lambda token: client.search("cats", access_token=token).comments(),
-        by_hand,
-        in_a_body,
-        at,
-    ]
-    assert_told_apart([ways[0]("A1"), ways[0]("B2")], [way("A1") for way in ways[1:5]])
-    for number, way in enumerate(ways):
-        assert _fingerprint(way("A1")) == _fingerprint(way("B2")), number
+def signed(request: Request) -> Request:
+    """``request`` as :class:`ToyServer` wants it, for a client with another auth."""
+    return request.with_headers(Authorization="Bearer good-token")
 
 
-def test_a_parameter_with_a_name_like_a_credentials_tells_queries_apart():
-    client = searchable()
-    for name in ("page_token", "pageToken", "valid_token", "hide_secret"):
-        for ask in (client.search, client.call):
-            assert_told_apart([ask("cats", **{name: "a"})], [ask("cats", **{name: "b"})])
+def test_a_credential_of_the_client_does_not_tell_queries_apart_and_one_in_the_query_does():
+    def ways(typed: str = "", **options: Any) -> list[Query[Any]]:
+        client = searchable(**options)
+        return [
+            client.paginate("posts", params={"access_token": typed}),
+            client.paginate(f"posts?access_token={typed}&sort=new"),
+            client.paginate("posts", headers={"Authorization": f"Bearer {typed}"}),
+            client.call("posts/list", access_token=typed),
+            client.search("cats", access_token=typed).comments(),
+            Query(client, Paged(Request("POST", "posts", json={"token": typed}), client._page)),
+        ]
+
+    old, new = ways("A1"), ways("B2")
+    assert len({_fingerprint(query) for query in [*old, *new]}) == len(old) + len(new)
+    for one, other in zip(ways(token="A1"), ways(token="B2"), strict=True):
+        assert _fingerprint(one) == _fingerprint(other)
 
 
 def test_a_query_continues_with_a_renewed_credential(tmp_path, collect):
-    transport = MockTransport(ToyServer(posts=5, page_size=2))
+    server = ToyServer(posts=5, page_size=2)
+    transport = MockTransport(lambda request: server(signed(request)))
+
+    class ByHeader(Toy):
+        def __init__(self, token: str) -> None:
+            super().__init__(transport=transport)
+            self._auth = HeaderAuth("X-Api-Key", token)
 
     def posts(token: str) -> Query[Item]:
-        client = Toy(transport=transport)
+        client = ByHeader(token)
         instant(client)
-        given = {"params": {"access_token": token}, "headers": {"X-Api-Key": token}}
-        return client.paginate("posts", **given).resumable(tmp_path / "posts.checkpoint", every=0)
+        return client.posts().resumable(tmp_path / "posts.checkpoint", every=0)
 
-    iterator = iter(posts("A1"))
+    iterator = iter(posts("first-token"))
     assert ids([next(iterator) for _ in range(3)]) == ["p0", "p1", "p2"]
     iterator.save_checkpoint()
     asked = len(transport.requests)
-    assert ids(collect(posts("B2"))) == ["p3", "p4"]
+    assert ids(collect(posts("second-token"))) == ["p3", "p4"]
+    assert transport.requests[asked:]
     for request in transport.requests[asked:]:
-        assert (request.params["access_token"], request.headers["X-Api-Key"]) == ("B2", "B2")
+        assert request.headers["X-Api-Key"] == "second-token"
+
+
+def test_a_query_with_a_new_value_typed_into_it_is_another_one(tmp_path):
+    progress = tmp_path / "posts.checkpoint"
+    client = searchable()
+    client.paginate("posts", params={"token": "A1"}).resumable(progress).collect()
+    with pytest.raises(ConfigurationError, match="holds the checkpoint of a different query"):
+        client.paginate("posts", params={"token": "B2"}).resumable(progress).collect()
 
 
 #: The cursors of the pages of a :func:`posted` list. One is the text that stands for a credential.
@@ -1575,122 +1565,24 @@ def posted(part: str, first: dict[str, Any], cursor: str, sent: list[Any]) -> Qu
 @pytest.mark.parametrize("part", ["json", "data"])
 @pytest.mark.parametrize("cursor", ["page", "token", "key"])
 @pytest.mark.parametrize("start", [None, "c0", "REDACTED"])
-def test_a_list_with_a_credential_in_the_body_continues_where_it_stopped(
-    tmp_path, collect, caplog, part, cursor, start
-):
-    def first(password: str) -> dict[str, Any]:
-        given: Any = {"auth": [{"password": password}, {"id": 2}]}
-        return {**(given if part == "json" else {"password": password}), cursor: start}
-
-    whole = ids(collect(posted(part, first("OLD"), cursor, [])))
+def test_a_list_read_by_post_continues_where_it_stopped(tmp_path, collect, part, cursor, start):
+    given: Any = {"auth": [{"password": "x"}, {"id": 2}]} if part == "json" else {"password": "x"}
+    first = {**given, cursor: start}
+    wanted: list[Any] = []
+    whole = ids(collect(posted(part, first, cursor, wanted)))
     assert whole[0] == ("p1a" if start == "REDACTED" else "p0a")
-    for password, stop in itertools.product(("OLD", "NEW"), range(1, len(whole))):
-        wanted: list[Any] = []
-        collect(posted(part, first(password), cursor, wanted))
-        progress = tmp_path / f"{password}{stop}.checkpoint"
-        iterator = iter(posted(part, first("OLD"), cursor, []).resumable(progress, every=0))
+    for stop in range(1, len(whole)):
+        progress = tmp_path / f"{stop}.checkpoint"
+        iterator = iter(posted(part, first, cursor, []).resumable(progress, every=0))
         taken = ids([next(iterator) for _ in range(stop)])
         iterator.save_checkpoint()
-        assert "OLD" not in progress.read_text()
-
-        caplog.clear()
         saved = json.loads(json.dumps(iterator.checkpoint))
         for way in ("resume", "resumable"):
             sent: list[Any] = []
-            query = posted(part, first(password), cursor, sent)
+            query = posted(part, first, cursor, sent)
             again = query.resume(saved) if way == "resume" else query.resumable(progress)
             assert taken + ids(collect(again)) == whole
             assert sent == wanted[stop // 2 :]
-        assert [record.getMessage().split(" is not ")[0] for record in caplog.records] == (
-            [f"{progress}: the value of password"] if password == "NEW" else []
-        )
-
-
-@pytest.mark.parametrize("part", ["json", "data"])
-def test_a_credential_in_the_body_is_left_out_if_the_query_has_none_now(part):
-    iterator = iter(posted(part, {"password": "OLD", "tag": "x"}, "token", []))
-    for _ in range(3):
-        next(iterator)
-    sent: list[Any] = []
-    posted(part, {"tag": "x"}, "token", sent).resume(iterator.checkpoint).collect()
-    assert sent == [{"tag": "x", "token": cursor} for cursor in CURSORS[1:]]
-
-
-class Keyed(Searchable):
-    """A client with a step whose own arguments have the names of credentials."""
-
-    def feed(self, *, api_key: str = "", secret: bool = False, limit: int | None = None) -> Posts:
-        request = Request.get("posts", api_key=api_key, secret=secret)
-        return Posts(self, Limited(Paged(request, self._page), limit))
-
-
-def test_a_steps_own_argument_can_be_a_credential():
-    client = Keyed()
-    assert_told_apart(
-        [client.feed(api_key="A1").comments(), client.feed(api_key="B2").comments()],
-        [client.feed().comments(), client.feed(api_key="A1", limit=3).comments()],
-    )
-    # A yes-or-no argument is none, even with the name of one.
-    assert_told_apart([client.feed(secret=True)], [client.feed(secret=False)])
-
-
-def by_hand(client: Toy, value: str) -> Query[Item]:
-    return Query(client, Paged(Request.get("posts", key=value), client._page))
-
-
-@pytest.mark.parametrize(
-    ("name", "ask"),
-    [
-        ("key", lambda client, value: client.paginate("posts", params={"key": value})),
-        ("key", lambda client, value: client.paginate(f"posts?key={value}")),
-        ("x-api-key", lambda client, value: client.paginate("posts", headers={"X-Api-Key": value})),
-        ("token", lambda client, value: client.call("posts/list", token=value)),
-        ("token", lambda client, value: client.search("cats", token=value)),
-        ("token", lambda client, value: client.search("cats", token=value).comments().limit(9)),
-        ("api_key", lambda client, value: client.feed(api_key=value)),
-        ("key", by_hand),
-    ],
-)
-def test_a_value_that_was_hidden_and_has_changed_is_named(tmp_path, caplog, name, ask):
-    progress = tmp_path / "progress.json"
-    operation = {"operationId": "posts/list", "parameters": [{"name": "token", "in": "query"}]}
-    spec = {"openapi": "3.0.0", "paths": {"/posts": {"get": operation}}}
-
-    def run(value: str, count: int) -> None:
-        client = Keyed(transport=MockTransport(ToyServer(posts=5, page_size=2)), spec=spec)
-        instant(client)
-        iterator = iter(ask(client, value).resumable(progress, every=0))
-        for _ in range(count):
-            next(iterator)
-        iterator.save_checkpoint()
-
-    run("Linux-hunter2", 1)
-    run("Linux-hunter2", 1)
-    assert not caplog.records
-    run("macOS-hunter3", 1)
-    (record,) = caplog.records
-    assert f"{progress}: the value of {name} is not the one of the last run" in record.getMessage()
-    # It says so once, and goes on.
-    run("macOS-hunter3", 1)
-    assert len(caplog.records) == 1
-    saved = json.loads(progress.read_text())
-    assert saved["items"] == 4
-    # Two hex digits are all that is kept of a value.
-    assert list(saved["hidden"]) == [name]
-    assert len(saved["hidden"][name]) == 2
-    with pytest.raises(ConfigurationError) as caught:
-        searchable().search("dogs", token="Linux-hunter2").resumable(progress).collect()
-    for text in (progress.read_text(), caplog.text, str(caught.value)):
-        assert "hunter" not in text
-
-
-def test_the_trace_of_a_hidden_value_is_the_same_wherever_it_is():
-    params = BY_NAME.fields({"key": "hunter2", "token": "hunter2", "sort": "new"})
-    headers = BY_NAME.fields({"Cookie": "hunter2"}, header=True)
-    assert params == {"key": "REDACTED", "token": "REDACTED", "sort": "new"}
-    assert repr(params["key"]) == "'REDACTED'"
-    # A trace that depended on the file or the name would let somebody rule out more guesses.
-    assert len({params["key"].trace, params["token"].trace, headers["Cookie"].trace}) == 1
 
 
 def test_how_a_client_follows_a_list_does_not_tell_queries_apart():
@@ -1774,7 +1666,7 @@ def test_a_checkpoint_file_from_another_version_is_refused(tmp_path):
     progress = tmp_path / "progress.json"
     client, _, _ = toy()
     query = client.posts().resumable(progress)
-    for version in ({}, {"version": 1}, {"version": 2}):
+    for version in ({}, {"version": 1}, {"version": 2}, {"version": 3}):
         progress.write_text(json.dumps({**version, "query": "abc", "items": 1, "checkpoint": None}))
         with pytest.raises(
             ConfigurationError, match=r"another version of socialreaper.* delete it"
@@ -1782,10 +1674,26 @@ def test_a_checkpoint_file_from_another_version_is_refused(tmp_path):
             query.collect()
     for text in ("[]", "", '{"id": "p0"}'):
         progress.write_text(text)
-        with pytest.raises(
-            ConfigurationError, match="is not a checkpoint file; give this query an"
-        ):
+        with pytest.raises(ConfigurationError, match="is not a checkpoint file; use another file"):
             query.collect()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions")
+def test_a_checkpoint_file_that_cannot_be_written_is_an_error_before_any_request(tmp_path):
+    client, server, _ = toy()
+    folder = tmp_path / "read-only"
+    folder.mkdir()
+    (folder / "old").write_text("")
+    folder.chmod(0o500)
+    if os.access(folder, os.W_OK):
+        pytest.skip("this user can write anywhere")
+    try:
+        for path in (folder / "progress.json", tmp_path):
+            with pytest.raises(OSError, match=path.name):
+                client.posts().resumable(path).collect()
+    finally:
+        folder.chmod(0o700)
+    assert server.paths == []
 
 
 def nothing():
@@ -2093,33 +2001,48 @@ def test_an_iterator_ended_late_leaves_a_newer_checkpoint_alone(tmp_path, ending
     assert query.collect() == []
 
 
-def test_checkpoints_keep_no_credential_parameters(tmp_path):
+@pytest.mark.parametrize("part", ["params", "json", "data"])
+def test_checkpoints_keep_no_credential_that_the_client_holds(tmp_path, part):
+    """An API can repeat its key in what it gives for the next page."""
     progress = tmp_path / "progress.json"
     server = ToyServer(posts=5, page_size=2)
     sent: list[dict[str, Any]] = []
 
-    def handle(request: Request):
-        sent.append(dict(request.params))
-        return server(request)
+    class Repeats(Toy):
+        def __init__(self, key: str) -> None:
+            super().__init__(transport=MockTransport(handle))
+            self._auth = QueryAuth("app_key", key)
+            self.key = key
+            instant(self)
 
-    client = Toy(transport=MockTransport(handle))
-    instant(client)
-    secrets = {"access_token": "SECRET-1", "Key": "SECRET-2", "tag": "x"}
-    query = client.paginate("posts", params=secrets)
-    iterator = iter(query.resumable(progress, every=0))
+        def _page(self, response: Response) -> Page[Item]:
+            page = super()._page(response)
+            if page.next is None:
+                return page
+            cursor = page.next.params["cursor"]
+            key = self.key
+            more = {"cursor": cursor, "app_key": key, "copy": f"key {key}", "tag": "x"}
+            if part == "params":
+                return Page(page.items, page.next.replace(params=more))
+            return Page(page.items, page.next.replace(**{part: more}))
+
+    def handle(request: Request):
+        sent.append({"params": dict(request.params), "json": request.json, "data": request.data})
+        return server(signed(request))
+
+    def posts(key: str) -> Query[Item]:
+        return Repeats(key).paginate("posts", params={"q": key, "tag": "x"})
+
+    iterator = iter(posts("SECRET-KEY").resumable(progress, every=0))
     taken = [next(iterator) for _ in range(3)]
     iterator.save_checkpoint()
-    assert "SECRET" not in json.dumps(iterator.checkpoint)
-    assert "SECRET" not in progress.read_text()
+    for text in (json.dumps(iterator.checkpoint), progress.read_text()):
+        assert "SECRET" not in text
+        assert '"tag": "x"' in text
 
-    # Resuming takes them from the query again.
     sent.clear()
-    rest = client.paginate("posts", params=secrets).resumable(progress).collect()
+    rest = posts("SECRET-KEY").resumable(progress).collect()
     assert ids(taken + rest) == ["p0", "p1", "p2", "p3", "p4"]
-    assert [params.pop("cursor") for params in sent] == ["2", "4"]
-    assert all(params == secrets for params in sent)
-    # A query that does not have them sends none.
-    sent.clear()
-    client.paginate("posts", params={"tag": "x"}).resume(iterator.checkpoint).collect()
-    assert sent
-    assert all(set(params) == {"tag", "cursor"} for params in sent)
+    # What the auth adds and what the caller typed are there again.
+    assert {params["params"]["app_key"] for params in sent} == {"SECRET-KEY"}
+    assert sent[0]["params"]["q"] == "SECRET-KEY"

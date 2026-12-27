@@ -826,16 +826,14 @@ def test_a_search_by_date_stopped_by_its_limit_continues_when_the_limit_is_raise
     progress = tmp_path / "search.json"
 
     def run(limit: int) -> list[str]:
-        query = client.search("rust", sort="date", limit=limit, api_key="a-made-up-key")
+        query = client.search("rust", sort="date", limit=limit)
         return [hit["objectID"] for hit in query.resumable(progress)]
 
     assert run(4) == ["0", "1", "2", "3"]
-    assert "a-made-up-key" not in progress.read_text()
     transport.requests.clear()
     assert run(8) == ["4", "5", "6", "7"]
     (sent,) = transport.requests
     assert sent.params["page"] == "1"
-    assert sent.params["api_key"] == "a-made-up-key"
     transport.requests.clear()
     assert run(8) == []
     assert transport.requests == []

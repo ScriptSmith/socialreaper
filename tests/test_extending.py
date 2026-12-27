@@ -422,17 +422,10 @@ def test_need_reads_a_path_and_names_what_is_missing():
 # -- checkpoints ---------------------------------------------------------------
 
 
-def test_checkpoints_keep_no_credentials_from_headers():
+def test_checkpoints_keep_no_credentials_of_the_client_from_headers():
     client = Toy(transport=MockTransport(ToyServer(posts=6, page_size=2)))
-    secret = {
-        "Authorization": "Bearer good-token",
-        "Cookie": "sid=abcd",
-        "X-Auth-Token": "auth-token-1",
-        "X-Goog-Api-Key": "api-key-1",
-        "X-CSRFToken": "csrf-token-1",
-        "Private-Token": "private-token-1",
-    }
-    request = Request("GET", "posts", headers={**secret, "Accept": "x", "X-Page-Token": "p2"})
+    held = {"Authorization": "Bearer good-token", "X-Copy": "good-token"}
+    request = Request("GET", "posts", headers={**held, "Accept": "x", "X-Page-Token": "p2"})
     query = Query(client, Paged(request, client._page))
     iterator = iter(query)
     next(iterator)
@@ -440,14 +433,13 @@ def test_checkpoints_keep_no_credentials_from_headers():
     next(iterator)
     saved = json.dumps(iterator.checkpoint)
     iterator.close()
-    for value in secret.values():
-        assert value not in saved
+    assert "good-token" not in saved
     assert '"Accept": "x"' in saved
     assert '"X-Page-Token": "p2"' in saved
     rest = query.resume(json.loads(saved))
     assert len(rest.collect()) == 3
     resumed = client._transport.requests[-1]
-    for name, value in secret.items():
+    for name, value in held.items():
         assert resumed.headers[name] == value
 
 

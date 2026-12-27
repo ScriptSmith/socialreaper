@@ -8,18 +8,12 @@ A checkpoint is a small dictionary of plain data that says where the query
 had got to: which page of which step, for which parent, and the ids of the
 items it gave from that page. It can be stored as JSON.
 
-The credentials that you give to the client of a built-in platform are not in a
-checkpoint. One that you put into a request yourself is left out too, and is
-taken from the query again when it resumes, if it is
-
-- the value of a parameter, a header or a field of a body that has the name of a
-  credential, such as `access_token`, `my_api_key`, `password` or `Authorization`;
-- the user name and password in a URL;
-- the same as one that the client has, under any name.
-
-Anything else is kept, such as a token that you send as `t=...`. Keep the
-checkpoints of such a query as safe as the token. A platform that is not built
-in says what is a credential in its own code (see [](own-platforms.md)).
+The credentials that you give to the client are not in a checkpoint, not even where
+an API repeats one in its link to the next page. A credential shorter than eight
+characters is the exception: a value that has it in it is kept, unless it is the
+parameter that the client adds. A token that you put into `params=`, `headers=` or
+an argument of a step is saved like anything else there. Give it to the client if
+you can, or keep the checkpoints as safe as the token.
 
 ## Starting the same script again
 
@@ -36,9 +30,9 @@ write_jsonl(query.resumable("comments.checkpoint"), "comments.jsonl")
 The first run starts from the beginning and keeps its place in
 `comments.checkpoint` as it goes. If it stops for any reason, an error, a
 quota, Ctrl-C or a crash, run the script again: it continues from where it
-stopped, and the writer adds to `comments.jsonl` instead of replacing it.
-Once the query has finished, running the script again collects nothing; delete
-the checkpoint file to start over.
+stopped, and adds to `comments.jsonl` instead of replacing it. Once the query has
+finished, running the script again collects nothing; delete the checkpoint file to
+start over.
 
 The checkpoint moves on even while no items come, as in a query whose `where` keeps
 one comment in a thousand, or an edge that is empty for most items. A quota
@@ -61,49 +55,72 @@ stops with an error, when it finishes, and when the loop stops early, whether
 by `break`, an exception or Ctrl-C. It only ever records items that the loop
 has asked past, so nothing is skipped: the item the loop was on when it
 stopped comes again, and after a hard crash so may the items of the last few
-seconds.
+seconds. The writers of socialreaper take those off their files again (see
+[below](#the-output-of-several-runs)).
 
 That holds as long as `save` has stored each item by the time the loop asks
-for the next, as `JsonlWriter` does. `CsvWriter` writes its file only when it
-is closed, so after a hard crash the checkpoint file could say that items are
-done which the CSV never got. Give it the iterator, and it saves the checkpoint
-once the CSV is written:
+for the next.
+
+(the-output-of-several-runs)=
+### The output of several runs
+
+A writer that has the iterator of the query notes in the checkpoint file how long
+its own file is. `write_jsonl`, `write_csv` and `write_json` do that by themselves
+when they are given the query. In a loop of your own, give the iterator to the
+writer:
 
 ```python
-from socialreaper.tools import CsvWriter
+from socialreaper.tools import JsonlWriter
 
-query = query.resumable("comments.checkpoint")
-iterator = iter(query)
-with CsvWriter("comments.csv", append=query.continuing, iterator=iterator) as out:
+iterator = iter(query.resumable("comments.checkpoint"))
+with JsonlWriter("comments.jsonl", iterator=iterator) as out:
     for comment in iterator:
         out.write(comment)
 ```
 
-With `append=query.continuing`, a first run replaces a file left by some
-earlier collection, and later runs add to it. `write_csv` does all this by
-itself.
+The next run then compares the file with what was noted:
 
-The writers can only tell that a query is continuing when they are given the
-query itself. Wrapped in a generator expression, or in a progress bar such as
-`tqdm`, it is like any other iterable: the writer replaces its file instead of
-adding to it, and `write_csv` cannot hold the checkpoint back until the CSV is
-written. To change the items, use {meth}`~socialreaper.Query.select`,
-{meth}`~socialreaper.Query.map` or {meth}`~socialreaper.Query.where`, which
-return a query (see [](queries.md)):
+- If the length is the same, it adds to the file.
+- If the last run was killed and had written more by then, it takes that off and
+  collects those items again. A warning in the `socialreaper` log says how many
+  bytes it took off.
+- If there is no file, or you give another path where there is none, it starts a new
+  one with the items that are still to come.
+- Anything else is a `ConfigurationError` before the first request, and the file
+  stays as it is. That includes a file that you have changed since, even in a
+  spreadsheet, and one that something else wrote.
+
+A CSV or a JSON array cannot be added to a page at a time. So the items of all runs
+are kept as JSON Lines in a file beside the checkpoint file, here
+`comments.checkpoint.rows.jsonl`, and the whole output is made from it again at the
+end of each run. Delete the two files together. A run that is killed leaves the
+output as the run before it did, and the next one has its items.
+
+Do not give `append=True` with a checkpoint file. On the first run it raises a
+`ConfigurationError`, since the output has to belong to the query. Two queries with
+a checkpoint file each need an output each.
+
+A writer that is given something else around the query, such as a generator
+expression or a progress bar, cannot tell that the query continues, and replaces its
+file. Put the progress bar around the iterator in a loop like the one above. To
+change the items, use {meth}`~socialreaper.Query.select`,
+{meth}`~socialreaper.Query.map` or {meth}`~socialreaper.Query.where`, which return a
+query (see [](queries.md)):
 
 ```python
 query = youtube.channel("@BBCNews").videos().comments().resumable("comments.checkpoint")
 write_csv(query.select("id", text="snippet.topLevelComment.snippet.textOriginal"), "comments.csv")
 ```
 
-Something else around the items needs `append=query.continuing`, and a CSV
-also needs a `CsvWriter` given the query's iterator, as above.
-{attr}`~socialreaper.Query.continuing` is true once earlier runs have given
-any items, or one has finished. It counts the items that the loop has asked
-past, whether it wrote them or not, so leave items out with `where` instead
-of in the loop.
+A writer of your own can ask {attr}`~socialreaper.Query.continuing` whether to add
+to its output. It is true once earlier runs have given any items, or one has
+finished. It counts the items that the loop has asked past, whether it wrote them or
+not, so leave items out with `where` instead of in the loop.
 
-Use one checkpoint file per query. The file records which query it belongs to,
+### Which query a checkpoint belongs to
+
+Use one checkpoint file per query. If a second iterator starts on the same file in
+one process, the first one stops saving to it. The file records which query it belongs to,
 and a different query refuses it with a `ConfigurationError`. A query is known
 by its platform and its steps, with the arguments given to each, so changing
 an argument of any step, adding or removing a `.limit()`, or giving a step a
@@ -112,16 +129,10 @@ numbers given as limits can change between runs, and so can the client's
 `page_size`, the functions given to `map`, `where` and `take_while`, and the paths
 given to `select`.
 
-The value of a credential can change too, so a collection continues after you
-have renewed a token that you give in `params=`, in `headers=`, in a URL or as
-an argument of a step, or the password in a URL. Credentials are told by their
-names, such as `access_token`, `token` or `key`. Not every parameter with such a
-name is a credential: the `key` of GitHub's cache list is the start of a cache's
-name. Two queries that differ only in the value of such a parameter count as the
-same one, so give each its own file. When the value has changed since the last
-run, a warning in the `socialreaper` log names the parameter, or `url` for a
-password in one, and the query continues. To tell a change, the file keeps two hex
-digits of the value's hash, never the value.
+The credentials of the client can change too, so a collection continues after you
+have renewed a token. One that is typed into the query, in `params=`, in `headers=`
+or as an argument of a step, is a part of the query like any other value, and a new
+one makes a different query.
 
 A limit counts items over all the runs together. A query that stopped at its
 limit collects nothing more with the same limit, and a higher one continues
@@ -150,8 +161,9 @@ counts for the videos still to come.
 A checkpoint file written by another version of socialreaper may be refused
 too; delete it to start again. 2.0.0b2 refuses the files of 2.0.0b1.
 
-The command line follows the same rules with `--checkpoint FILE`, in a file of
-its own kind that `resumable()` refuses. See [](cli.md).
+The command line follows the same rules with `--checkpoint FILE`, and keeps the same
+kind of file. A query in Python can continue it if it has the same steps and ends
+with a `.limit()`, which `--total` stands for. See [](cli.md).
 
 ## After an error
 

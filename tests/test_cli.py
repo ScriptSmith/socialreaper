@@ -42,10 +42,12 @@ from socialreaper import (
     tools,
     util,
 )
+from socialreaper import query as query_module
 from socialreaper.cli import main
 from socialreaper.query import Common, Limited, Page, Paged
 from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
+from socialreaper.tools import write_jsonl
 from socialreaper.transport import TransportError
 from socialreaper.util import takes_dates
 
@@ -1182,7 +1184,8 @@ def test_a_run_that_fails_before_its_first_item_leaves_the_output(
     assert "wrote" not in err
     assert path.read_bytes() == before
     if output[0] != "p.json":
-        assert run(*argv, "--append")[0] == expected
+        columns = ["--select", "id,title"] if output[0] == "p.csv" else []
+        assert run(*argv, "--append", *columns)[0] == expected
         assert path.read_bytes() == before
     # A file that was not there is not made.
     path.unlink()
@@ -1294,7 +1297,7 @@ def test_a_checkpoint_belongs_to_one_command(tmp_path):
     assert run(*argv)[0] == 0
     status, _, err = run("toy", "posts", "-o", "p.jsonl", "--checkpoint=state.json")
     assert status == 2
-    assert "holds the checkpoint of another command (socialreaper toy posts --limit 2)" in err
+    assert err.startswith("socialreaper: state.json holds the checkpoint of a different query")
     # Output options are not part of what the command collects.
     status, _, err = run(
         "-v",
@@ -1321,7 +1324,7 @@ from socialreaper import cli
 from tests.test_cli import CliToy
 
 when, number = sys.argv[1], int(sys.argv[2])
-items = []
+written = []
 
 
 def on_create(client):
@@ -1335,33 +1338,25 @@ def on_create(client):
     client._transport._handler = handle
 
 
-def flatten(item):
-    items.append(item)
-    if when == "item" and len(items) == number:
-        os._exit(9)
-    return item
+def killing(write):
+    def write_item(self, item):
+        write(self, item)
+        written.append(item)
+        if when == "write" and len(written) == number:
+            os._exit(9)
 
-
-write_line = cli.JsonlWriter.write
-written = []
-
-
-def write(self, item):
-    write_line(self, item)
-    written.append(item)
-    if when == "write" and len(written) == number:
-        os._exit(9)
+    return write_item
 
 
 CliToy.on_create = on_create
-cli.flatten = flatten
-cli.JsonlWriter.write = write
+for writer in (cli.JsonlWriter, cli.CsvWriter):
+    writer.write = killing(writer.write)
 cli.main(sys.argv[3:], platforms={"toy": CliToy})
 """
 
 
 def run_until_killed(tmp_path: Path, when: str, number: int, *argv: str) -> None:
-    """Run the command in another process and kill it outright at request, item or write ``number``."""
+    """Run the command in another process and kill it outright at request or write ``number``."""
     result = subprocess.run(  # noqa: S603 - runs this interpreter
         [sys.executable, "-c", KILL_SCRIPT, when, str(number), *argv],
         cwd=tmp_path,
@@ -1374,31 +1369,32 @@ def run_until_killed(tmp_path: Path, when: str, number: int, *argv: str) -> None
     assert result.returncode == 9, result.stderr
 
 
-@pytest.mark.parametrize(("when", "number"), [("request", 5), ("item", 5), ("item", 7)])
-def test_a_killed_run_leaves_nothing_its_checkpoint_does_not_cover(tmp_path, when, number):
-    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json", "--flatten"]
-    run_until_killed(tmp_path, when, number, *argv)
-    saved = json.loads((tmp_path / "state.json").read_text())
-    assert saved["items"] == len(file_ids(tmp_path / "c.jsonl"))
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+@pytest.mark.parametrize("pretty", [False, True])
+@pytest.mark.parametrize(("when", "numbers"), [("request", (5, 3)), ("write", (5, 3, 1))])
+def test_every_item_is_there_once_after_runs_that_were_killed(
+    tmp_path, when, numbers, name, pretty
+):
+    argv = ["toy", "posts", "comments", "-o", name, "--checkpoint", "state.json"]
+    argv += ["--color", "always"] if pretty and name == "c.jsonl" else []
+    kept = 0
+    for number in numbers:
+        run_until_killed(tmp_path, when, number, *argv)
+        saved = json.loads((tmp_path / "state.json").read_text())
+        assert saved["ended"] is None
+        # The toy API's pages hold two items, and no more than a page is asked for again.
+        reached = kept + number if when == "write" else saved["items"]
+        assert 0 <= reached - saved["items"] <= 2
+        kept = saved["items"]
+    assert kept
     status, _, err = run(*argv)
     assert status == 0, err
-    assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
-
-
-@pytest.mark.parametrize("number", [3, 5])
-def test_a_run_killed_while_it_writes_a_page_writes_that_page_again(tmp_path, number):
-    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
-    run_until_killed(tmp_path, "write", number, *argv)
-    recorded = json.loads((tmp_path / "state.json").read_text())["items"]
-    written = file_ids(tmp_path / "c.jsonl")
-    assert written == ALL_COMMENTS[:number]
-    # The toy API's pages hold two items.
-    assert 0 < number - recorded <= 2
-    status, _, err = run(*argv)
-    assert status == 0, err
-    ids = file_ids(tmp_path / "c.jsonl")
-    assert ids == written + ALL_COMMENTS[recorded:]
-    assert list(dict.fromkeys(ids)) == ALL_COMMENTS
+    assert f"wrote {15 - kept} more items to {name}, 15 in all\n" in err
+    if pretty and name == "c.jsonl":
+        text = re.sub(r"\x1b\[[0-9;]*m", "", (tmp_path / name).read_text())
+        assert [item["id"] for item in lines(text)] == ALL_COMMENTS
+    else:
+        assert saved_ids(tmp_path / name) == ALL_COMMENTS
 
 
 def test_a_checkpoint_needs_output_that_can_be_added_to():
@@ -1631,14 +1627,15 @@ def test_the_checkpoint_does_not_say_why_a_run_ended_before_it_has(tmp_path, mon
 
     monkeypatch.setattr(CliToy, "on_create", on_create)
     run("toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json")
-    assert seen == ["no file", None, None]
+    assert seen == [None, None, None]
 
 
 def test_a_reader_that_stops_early_stops_the_run(tmp_path):
-    argv = ["toy", "posts", "--limit", "1", "--checkpoint", "state.json"]
-    streams = {"stdout": ClosedPipe(0), "stderr": io.StringIO()}
+    argv = ["toy", "posts", "--limit", "2", "--checkpoint", "state.json"]
+    streams = {"stdout": ClosedPipe(1), "stderr": io.StringIO()}
     assert main(argv, platforms={"toy": CliToy}, **streams) == 141
-    assert json.loads((tmp_path / "state.json").read_text())["ended"] == "stopped"
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert (saved["ended"], saved["items"]) == ("stopped", 1)
 
 
 @pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
@@ -2352,7 +2349,6 @@ def test_the_platform_in_another_case_continues_the_same_checkpoint(tmp_path):
     platforms: dict[str, type[CliToy]] = {"DevTo": DevTo}
     options = ["posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
     assert run("devto", *options, "--total", "1", platforms=platforms)[0] == 0
-    assert json.loads((tmp_path / "state.json").read_text())["command"] == ["DevTo", "posts"]
     status, _, err = run("DEVTO", *options, "--total", "3", platforms=platforms)
     assert status == 0
     assert "continuing from state.json" in err
@@ -3010,8 +3006,6 @@ def test_a_run_can_continue_with_common_or_without_it(tmp_path, monkeypatch, fir
         argv = ["talk", "told", "-o", output, "--checkpoint", f"{output}.state"]
         monkeypatch.setattr(CliToy, "on_create", fail_on_request(2))
         assert run(*argv, *(["--common"] if first else []), platforms=TALKS)[0] == 3
-        saved = json.loads((tmp_path / f"{output}.state").read_text())
-        assert saved["command"] == ["talk", "told"]
         monkeypatch.setattr(CliToy, "on_create", None)
         status, _, err = run(*argv, *([] if first else ["--common"]), platforms=TALKS)
         assert status == 0, err
@@ -3226,51 +3220,52 @@ def file_ids(path: Path) -> list[str]:
     return [item["id"] for item in lines(path.read_text(encoding="utf-8"))]
 
 
-def test_resuming_leaves_another_output_file_alone(tmp_path, monkeypatch):
-    earlier = "".join(json.dumps({"id": f"earlier-{n}"}) + "\n" for n in range(20))
-    (tmp_path / "all.jsonl").write_text(earlier)
+def test_a_run_that_continues_leaves_a_file_of_something_else_alone(tmp_path, monkeypatch):
     checkpoint = ["--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     assert run("toy", "posts", "comments", "-o", "part.jsonl", *checkpoint)[0] == 3
     part = file_ids(tmp_path / "part.jsonl")
 
     monkeypatch.setattr(CliToy, "on_create", None)
+    (tmp_path / "all.jsonl").write_text("earlier\n")
     status, _, err = run("toy", "posts", "comments", "-o", "all.jsonl", *checkpoint)
+    assert status == 2
+    assert "all.jsonl is not as the last run with state.json left it" in err
+    assert SERVERS[-1].paths == []
+    assert (tmp_path / "all.jsonl").read_text() == "earlier\n"
+    # A new file gets the rest.
+    status, _, err = run("toy", "posts", "comments", "-o", "rest.jsonl", *checkpoint)
     assert status == 0, err
-    text = (tmp_path / "all.jsonl").read_text()
-    assert text.startswith(earlier)
-    assert part + [item["id"] for item in lines(text[len(earlier) :])] == ALL_COMMENTS
+    assert part + file_ids(tmp_path / "rest.jsonl") == ALL_COMMENTS
 
 
-def test_an_output_file_that_changed_in_between_is_not_cut(tmp_path, monkeypatch):
-    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
+@pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
+def test_an_output_file_that_changed_in_between_is_refused(tmp_path, monkeypatch, name):
+    argv = ["toy", "posts", "comments", "-o", name, "--checkpoint", "state.json"]
     monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
     assert run(*argv)[0] == 3
-    # Something else rewrote the file in between.
-    replaced = json.dumps({"id": "other", "text": "x" * 500}) + "\n"
-    (tmp_path / "c.jsonl").write_text(replaced)
+    before = (tmp_path / name).read_text()
+    changed = before.replace("p0c0", "a longer name")
+    (tmp_path / name).write_text(changed)
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run(*argv)
-    assert status == 0, err
-    assert file_ids(tmp_path / "c.jsonl") == ["other", *ALL_COMMENTS[5:]]
+    assert status == 2
+    assert f"{name} is not as the last run with state.json left it" in err
+    assert (SERVERS[-1].paths, (tmp_path / name).read_text()) == ([], changed)
+    (tmp_path / name).write_text(before)
+    assert run(*argv)[0] == 0
+    assert saved_ids(tmp_path / name) == ALL_COMMENTS
 
 
-@pytest.mark.parametrize("stop", ["error", "kill"])
-def test_commands_that_share_an_output_file_keep_each_others_lines(tmp_path, monkeypatch, stop):
-    first = ["toy", "posts", "comments", "-o", "all.jsonl", "--checkpoint", "a.state"]
-    if stop == "kill":
-        run_until_killed(tmp_path, "request", 5, *first)
-    else:
-        monkeypatch.setattr(CliToy, "on_create", fail_on_request(5))
-        assert run(*first)[0] == 3
-        monkeypatch.setattr(CliToy, "on_create", None)
-    assert file_ids(tmp_path / "all.jsonl") == ALL_COMMENTS[:5]
-    second = ["toy", "posts", "-o", "all.jsonl", "--append", "--checkpoint", "b.state"]
-    assert run(*second)[0] == 0
-    status, _, err = run(*first)
-    assert status == 0, err
-    posts = ["p0", "p1", "p2", "p3", "p4"]
-    assert file_ids(tmp_path / "all.jsonl") == [*ALL_COMMENTS[:5], *posts, *ALL_COMMENTS[5:]]
+def test_append_does_not_go_with_a_checkpoint(tmp_path):
+    (tmp_path / "all.jsonl").write_text("earlier\n")
+    status, _, err = run("toy", "posts", "-o", "all.jsonl", "--append", "--checkpoint", "state")
+    assert (status, err.partition(".")[0]) == (
+        2,
+        "socialreaper: --append cannot go with --checkpoint",
+    )
+    assert SERVERS[-1].paths == []
+    assert [file.name for file in tmp_path.iterdir()] == ["all.jsonl"]
 
 
 @pytest.mark.parametrize(
@@ -3305,7 +3300,7 @@ def test_total_can_be_dropped_from_a_one_step_command(tmp_path, monkeypatch):
 def test_a_checkpoint_from_another_version_is_refused(tmp_path):
     state = tmp_path / "state.json"
     argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
-    for version in (1, 2):
+    for version in (1, 2, 3):
         # As 2.0.0b1 wrote it.
         saved = {"version": version, "query": ["toy", "posts"], "source": "", "items": 1}
         state.write_text(json.dumps({**saved, "checkpoint": {"index": 1}}))
@@ -3316,22 +3311,24 @@ def test_a_checkpoint_from_another_version_is_refused(tmp_path):
         state.write_text(text)
         status, _, err = run(*argv)
         assert status == 2, text
-        assert "state.json is not a checkpoint; use another --checkpoint file" in err
+        assert "state.json is not a checkpoint file; use another file, or delete this" in err
     assert not (tmp_path / "p.jsonl").exists()
 
 
-def test_a_command_and_a_query_in_python_refuse_each_others_file(tmp_path):
+def test_a_command_and_a_query_in_python_can_continue_each_other(tmp_path):
     state = tmp_path / "state.json"
     argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
-    iterator = iter(CliToy().posts().resumable(state))
-    next(iterator)
-    iterator.save_checkpoint()
+    assert run(*argv, "--total", "1")[0] == 0
+    # --total is the limit() of the query.
+    query = CliToy().posts().limit(3).resumable(state)
+    assert write_jsonl(query, tmp_path / "p.jsonl") == 2
     status, _, err = run(*argv)
-    assert status == 2
-    assert "state.json holds the checkpoint of a query in Python code" in err
-    state.unlink()
-    assert run(*argv, "--total", "2")[0] == 0
-    with pytest.raises(ConfigurationError, match="holds the checkpoint of a socialreaper command"):
+    assert (status, err) == (
+        0,
+        "continuing from state.json\nwrote 2 more items to p.jsonl, 5 in all\n",
+    )
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
+    with pytest.raises(ConfigurationError, match="holds the checkpoint of a different query"):
         CliToy().posts().resumable(state).collect()
 
 
@@ -3380,7 +3377,7 @@ def test_a_checkpoint_refuses_another_query(first, second, platform):
     assert run("toy", *first.split(), *options, platforms=platforms)[0] == 0
     status, out, err = run("toy", *second.split(), *options, platforms=platforms)
     assert (status, out) == (2, "")
-    assert f"another command (socialreaper toy {first})" in err
+    assert "holds the checkpoint of a different query" in err
 
 
 def test_the_limit_of_the_first_step_can_be_raised(tmp_path):
@@ -3434,33 +3431,25 @@ def test_the_word_after_a_flag_with_a_credentials_name_counts():
     assert run("toy", "find", "--secret", "cats", *options, platforms=platforms)[0] == 0
     status, out, err = run("toy", "find", "--secret", "dogs", *options, platforms=platforms)
     assert (status, out) == (2, "")
-    assert "holds the checkpoint of another command" in err
+    assert "holds the checkpoint of a different query" in err
     status, _, err = run("toy", "find", "cats", "--secret", *options[:2], platforms=platforms)
     assert status == 0, err
 
 
 @pytest.mark.parametrize(
-    "words",
-    [
-        "paginate posts key={}",
-        "paginate posts?key={}",
-        "search x -P key={}",
-    ],
+    "words", ["paginate posts key={}", "paginate posts?key={}", "search x -P key={}"]
 )
-def test_a_hidden_value_that_has_changed_is_named(tmp_path, words):
-    def go(value: str, total: str) -> str:
+def test_a_token_typed_into_the_command_is_a_part_of_it(tmp_path, words):
+    def go(value: str, total: str) -> tuple[int, str]:
         argv = ["toy", *words.format(value).split(), "-o", "p.jsonl", "--checkpoint", "state.json"]
         status, _, err = run(*argv, "--total", total)
-        assert status == 0, err
-        assert value not in err
-        assert "hunter" not in (tmp_path / "state.json").read_text()
-        return err
+        return status, err
 
-    go("Linux-hunter2", "1")
-    assert "the value of" not in go("Linux-hunter2", "2")
-    assert "state.json: the value of key is not the one of the last run" in go("macOS-hunter3", "3")
-    assert "the value of" not in go("macOS-hunter3", "4")
-    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3"]
+    assert go("one", "1")[0] == go("one", "2")[0] == 0
+    status, err = go("two", "3")
+    assert status == 2
+    assert "holds the checkpoint of a different query" in err
+    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1"]
 
 
 def test_a_checkpoint_keeps_no_credentials(tmp_path, monkeypatch):
@@ -3475,11 +3464,6 @@ def test_a_checkpoint_keeps_no_credentials(tmp_path, monkeypatch):
     assert status == 0, err
     assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
 
-    status, _, err = run("toy", "--token", "good-token", "posts", "--checkpoint", "state.json")
-    assert status == 2
-    assert "another command (socialreaper toy posts comments)" in err
-    assert "good-token" not in err
-
 
 def test_a_checkpoint_belongs_to_where_the_data_came_from(tmp_path, monkeypatch):
     steps = ["posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
@@ -3489,7 +3473,7 @@ def test_a_checkpoint_belongs_to_where_the_data_came_from(tmp_path, monkeypatch)
     monkeypatch.setattr(CliToy, "on_create", None)
     status, _, err = run("toy", "--region", "us", *steps)
     assert status == 2
-    assert "checkpoint of this command against https://toy.test/api?region=eu" in err
+    assert "holds the checkpoint of a different query" in err
     status, _, err = run("toy", "--region", "eu", *steps)
     assert status == 0, err
     assert file_ids(tmp_path / "c.jsonl") == ALL_COMMENTS
@@ -3619,12 +3603,12 @@ def many(client):
     client._transport._handler = handle
 
 
-finish = cli.CsvWriter._finish
+make = cli.CsvWriter._make
 
 
-def finish_when_told(self, spool):
+def make_when_told(self):
     sys.stdin.readline()
-    finish(self, spool)
+    make(self)
 
 
 # A shell starts background jobs with Ctrl-C ignored, and nohup ignores a closed
@@ -3633,7 +3617,7 @@ signal.signal(signal.SIGINT, signal.default_int_handler)
 if hasattr(signal, "SIGHUP"):
     signal.signal(signal.SIGHUP, signal.SIG_DFL)
 CliToy.on_create = many
-cli.CsvWriter._finish = finish_when_told
+cli.CsvWriter._make = make_when_told
 raise SystemExit(cli.main(sys.argv[1:], platforms={"toy": CliToy}))
 """
 
@@ -3710,14 +3694,14 @@ def test_a_closed_terminal_does_not_stop_the_output_from_being_written(tmp_path)
 
 def test_a_signal_during_the_last_write_of_a_finished_run_is_ignored(tmp_path, monkeypatch):
     before = [signal.getsignal(number) for number in SIGNALS]
-    finish = cli.CsvWriter._finish
+    make = cli.CsvWriter._make
 
-    def stopped(self: Any, spool: Any) -> None:
+    def stopped(self: Any) -> None:
         for number in SIGNALS:
             signal.raise_signal(number)
-        finish(self, spool)
+        make(self)
 
-    monkeypatch.setattr(cli.CsvWriter, "_finish", stopped)
+    monkeypatch.setattr(cli.CsvWriter, "_make", stopped)
     status, _, err = run("toy", "posts", "-o", "p.csv", "--checkpoint", "state.json")
     assert (status, err) == (0, "wrote 5 items to p.csv\n")
     assert saved_ids(tmp_path / "p.csv") == ["p0", "p1", "p2", "p3", "p4"]
@@ -4001,20 +3985,24 @@ def test_a_file_that_cannot_be_written_stops_the_run_before_any_request(
     assert sorted(folder.rglob("*")) == before
 
 
-@pytest.mark.parametrize("rows_before", [0, 3000])
-def test_adding_to_a_csv_that_is_not_in_utf_8_stops_the_run_before_any_request(
-    tmp_path, temporary, rows_before
-):
+@pytest.mark.parametrize("options", [("--select", "id,title"), ("--common",)])
+def test_append_to_a_csv_needs_the_columns_and_the_same_header(tmp_path, temporary, options):
     path = tmp_path / "p.csv"
-    path.write_bytes(("id,title\n" + "p,plain\n" * rows_before + "p,\u00e9\n").encode("cp1252"))
+    command = ["talk", "told", "-o", "p.csv"]
+    assert run(*command, *options, platforms=TALKS)[0] == 0
+    once = path.read_text()
+    status, _, err = run(*command, *options, "--append", platforms=TALKS)
+    assert status == 0, err
+    assert path.read_text() == once + once.partition("\n")[2]
+
     before = path.read_bytes()
-    assert run("toy", "posts", "--append", "-o", "p.csv") == (
-        2,
-        "",
-        "socialreaper: p.csv is not in UTF-8, so no rows can be added to it; convert it to UTF-8, "
-        "or give -o another file\n",
-    )
-    assert SERVERS[-1].paths == []
+    for more, problem in (
+        ((), "--append to a CSV needs --select or --common"),
+        (("--select", "id"), "p.csv does not start with the header 'id'"),
+    ):
+        status, _, err = run(*command, *more, "--append", platforms=TALKS)
+        assert (status, SERVERS[-1].paths) == (2, [])
+        assert problem in err
     assert path.read_bytes() == before
     assert list(temporary.iterdir()) == []
 
@@ -4055,7 +4043,7 @@ def test_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, fmt):
     argv = ["toy", "posts", "comments", "-f", fmt, "-o", "/dev/full"]
     status, out, err = run(*argv)
     # The rows of a CSV are the only items that are not written as they come.
-    kept = [f" (the rows collected are in {path})" for path in temporary.iterdir()]
+    kept = [f" (the rows are in {path})" for path in temporary.iterdir()]
     assert len(kept) == (fmt == "csv")
     expected = f"socialreaper: cannot write /dev/full: No space left on device{''.join(kept)}\n"
     assert (status, out, err) == (2, "", expected)
@@ -4101,34 +4089,11 @@ def test_an_array_is_whole_after_the_disk_fills_up(tmp_path, small_disk):
     assert found == ALL_COMMENTS[: len(found)]
 
 
-def test_a_run_drops_an_item_that_the_last_one_did_not_finish_writing(
-    tmp_path, monkeypatch, caplog
-):
-    argv = ["toy", "posts", "comments", "-o", "c.jsonl", "--checkpoint", "state.json"]
-    path = tmp_path / "c.jsonl"
-    with monkeypatch.context() as patch:
-        patch.setattr(CliToy, "on_create", fail_on_request(4))
-        assert run(*argv)[0] == 3
-    with path.open("a") as file:
-        file.write('{"id": "p2')
-    caplog.clear()
-    assert run(*argv)[0] == 0
-    assert saved_ids(path) == ALL_COMMENTS
-    assert caplog.messages == [
-        "c.jsonl ended in the middle of a line, as after a crash; dropped its last 10 bytes"
-    ]
-
-
-def test_adding_to_a_file_that_is_not_json_lines_stops_the_run_before_any_request(tmp_path):
+def test_append_to_json_lines_only_starts_a_line(tmp_path):
     path = tmp_path / "notes.txt"
     path.write_text("Notes\n- one")
-    assert run("toy", "posts", "--append", "-o", "notes.txt") == (
-        2,
-        "",
-        "socialreaper: notes.txt ends in a line that is not JSON, so no items can be added to it; "
-        "correct or delete that line, or write to another file\n",
-    )
-    assert (SERVERS[-1].paths, path.read_text()) == ([], "Notes\n- one")
+    assert run("toy", "posts", "--append", "--limit", "1", "-o", "notes.txt")[0] == 0
+    assert path.read_text() == 'Notes\n- one\n{"id": "p0", "title": "Post 0"}\n'
 
 
 FULL_SCRIPT = """
@@ -4155,7 +4120,7 @@ def test_standard_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, 
             timeout=60,
             check=False,
         )
-    kept = [f" (the rows collected are in {path})" for path in temporary.iterdir()]
+    kept = [f" (the rows are in {path})" for path in temporary.iterdir()]
     assert len(kept) == ("csv" in argv)
     assert (result.returncode, result.stderr) == (
         2,
@@ -4163,7 +4128,7 @@ def test_standard_output_that_runs_out_of_room_is_one_line(tmp_path, temporary, 
     )
 
 
-def test_a_csv_that_cannot_be_written_is_collected_again(tmp_path, monkeypatch, temporary):
+def test_a_csv_that_cannot_be_written_is_made_by_the_next_run(tmp_path, monkeypatch, temporary):
     argv = ["toy", "posts", "comments", "-o", "c.csv", "--checkpoint", "state.json"]
 
     def no_room(*args: object, **options: object) -> None:
@@ -4172,29 +4137,43 @@ def test_a_csv_that_cannot_be_written_is_collected_again(tmp_path, monkeypatch, 
     with monkeypatch.context() as patch:
         patch.setattr(tools, "replacing", no_room)
         status, _, err = run(*argv)
-    [kept] = temporary.iterdir()
     assert (status, err) == (
         2,
         "socialreaper: cannot write c.csv: No space left on device "
-        f"(the rows collected are in {kept})\n",
+        "(the rows are in state.json.rows.jsonl)\n",
     )
-    assert not (tmp_path / "state.json").exists()
+    assert file_ids(tmp_path / "state.json.rows.jsonl") == ALL_COMMENTS
     assert run(*argv)[0] == 0
+    assert SERVERS[-1].paths == []
     assert saved_ids(tmp_path / "c.csv") == ALL_COMMENTS
+    assert list(temporary.iterdir()) == []
 
 
-def test_a_full_temporary_directory_is_named_and_the_run_can_go_on(tmp_path, small_temporary):
-    argv = ["toy", "posts", "-o", "p.csv", "--checkpoint", "state.json"]
-    status, _, err = run(*argv)
-    assert (status, err) == (
-        2,
-        "checkpoint saved to state.json\n"
-        f"socialreaper: cannot write {small_temporary}: No space left on device (the rows for "
-        "p.csv wait there until it is written; TMPDIR can name another directory)\n",
+def test_a_full_temporary_directory_is_named(tmp_path, small_temporary):
+    status, _, err = run("toy", "posts", "-o", "p.csv")
+    assert status == 2
+    assert re.fullmatch(
+        rf"socialreaper: cannot write {re.escape(str(small_temporary))}\S+\.jsonl: No space left on "
+        r"device \(the rows for p\.csv wait there until it is written; TMPDIR can name another "
+        r"directory\)\n",
+        err,
     )
     assert saved_ids(tmp_path / "p.csv") == ["p0", "p1"]
-    while run(*argv)[0] != 0:
-        pass
+
+
+def test_a_full_disk_is_named_and_the_run_can_go_on(tmp_path, small_disk):
+    argv = ["toy", "posts", "-o", "p.csv", "--checkpoint", "state.json"]
+    for room, ids in ((80, ["p0", "p1"]), (80, ["p0", "p1", "p2", "p3"])):
+        small_disk.room = room
+        status, _, err = run(*argv)
+        assert status == 2
+        assert err.endswith(
+            "checkpoint saved to state.json\nsocialreaper: cannot write state.json.rows.jsonl: "
+            "No space left on device (the rows for p.csv wait there until it is written)\n"
+        )
+        assert saved_ids(tmp_path / "p.csv") == ids
+    small_disk.room = 10**6
+    assert run(*argv)[0] == 0
     assert saved_ids(tmp_path / "p.csv") == [f"p{n}" for n in range(5)]
 
 
@@ -4206,27 +4185,26 @@ def test_an_array_holds_every_item_up_to_where_its_run_ended(tmp_path):
 
 
 @pytest.mark.parametrize("name", ["c.jsonl", "c.csv"])
-def test_a_checkpoint_that_cannot_be_saved_is_one_line(tmp_path, monkeypatch, name):
-    def full_from(number: int) -> Callable[..., None]:
-        def save(path: Path, **options: Any) -> Any:
+@pytest.mark.parametrize("number", [1, 3])
+def test_a_checkpoint_that_cannot_be_saved_is_one_line(tmp_path, monkeypatch, name, number):
+    def save(path: Path, **options: Any) -> Any:
+        if path.name == "state.json":
             saves.append(path)
             if len(saves) >= number:
                 raise OSError(28, "No space left on device")
-            return replacing(path, **options)
+        return replacing(path, **options)
 
-        saves: list[Path] = []
-        return save
-
-    replacing = cli.replacing
+    saves: list[Path] = []
+    replacing = query_module.replacing
     argv = ["toy", "posts", "comments", "-o", name, "--checkpoint", "state.json"]
-    monkeypatch.setattr(cli, "replacing", full_from(3 if name == "c.jsonl" else 1))
-    status, _, err = run(*argv)
-    assert (status, err) == (
-        2,
-        "socialreaper: cannot write state.json: No space left on device\n",
-    )
-    # What was collected by then is in the output.
-    assert saved_ids(tmp_path / name)
+    with monkeypatch.context() as patch:
+        patch.setattr(query_module, "replacing", save)
+        status, _, err = run(*argv)
+    assert status == 2
+    assert "socialreaper: cannot write state.json: No space left on device" in err
+    # The next run needs nothing that was not saved.
+    assert run(*argv)[0] == 0
+    assert saved_ids(tmp_path / name) == ALL_COMMENTS
 
 
 def test_a_checkpoint_that_cannot_be_read_or_written_is_one_line(tmp_path, monkeypatch):
@@ -4373,8 +4351,8 @@ def test_a_value_that_starts_with_a_dash_goes_after_a_double_dash(monkeypatch):
     assert status == 0, err
     assert clients[-1].searched["query"] == "-o"
     assert len(lines(out)) == 1
-    saved = json.loads(Path("state.json").read_text())
-    assert saved["command"] == ["toy", "search", "--", "-o", "--limit", "1"]
+    status, _, err = run(*argv)
+    assert (status, err.partition(" ")[0]) == (0, "state.json")
 
 
 def test_an_option_missing_its_value_does_not_take_the_next_option(monkeypatch):
@@ -4517,71 +4495,12 @@ def test_a_word_that_names_a_step_is_the_step_unless_it_follows_a_double_dash(mo
     assert clients[-1].searched == {"query": "comments", "sort": "top"}
 
 
-def test_a_checkpoint_keeps_no_credential_parameters(tmp_path, monkeypatch):
-    clients: list[CliToy] = []
-    for path in ("posts", "posts?access_token=SECRET-1"):
-        Path("state.json").unlink(missing_ok=True)
-        argv = [
-            "toy",
-            "paginate",
-            path,
-            "Key=SECRET-2",
-            "refresh_token=SECRET-3",
-            "-o",
-            "p.jsonl",
-            "--checkpoint",
-            "state.json",
-        ]
-
-        def failing(client: CliToy) -> None:
-            fail_on_request(2)(client)
-            clients.append(client)
-
-        monkeypatch.setattr(CliToy, "on_create", failing)
-        assert run(*argv)[0] == 3
-        assert "SECRET" not in (tmp_path / "state.json").read_text()
-
-        # A renewed credential is the same command.
-        monkeypatch.setattr(CliToy, "on_create", clients.append)
-        status, _, err = run(*[word.replace("SECRET", "RENEWED") for word in argv])
-        assert status == 0, err
-        assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
-        requests = clients[-1]._transport.requests
-        assert requests
-        assert all(request.params["Key"] == "RENEWED-2" for request in requests)
-        assert all(request.params["refresh_token"] == "RENEWED-3" for request in requests)
-        assert "SECRET" not in (tmp_path / "state.json").read_text()
-
-
 class Keyed(CliToy):
     """Toy API client with a step that takes a key of its own."""
 
     def keyed_posts(self, *, api_key: str = "", limit: int | None = None) -> Posts:
         """Posts that need a key."""
         return Posts(self, Limited(Paged(Request.get("posts", api_key=api_key), self._page), limit))
-
-
-@pytest.mark.parametrize("given", [("--api-key", "SECRET"), ("--api-key=SECRET",)])
-def test_a_checkpoint_keeps_no_credential_options(tmp_path, monkeypatch, given):
-    clients: list[CliToy] = []
-    keyed: dict[str, type[CliToy]] = {"toy": Keyed}
-    argv = ["toy", "keyed-posts", *given, "-o", "p.jsonl", "--checkpoint", "state.json"]
-
-    def failing(client: CliToy) -> None:
-        fail_on_request(2)(client)
-        clients.append(client)
-
-    monkeypatch.setattr(CliToy, "on_create", failing)
-    assert run(*argv, platforms=keyed)[0] == 3
-    assert "SECRET" not in (tmp_path / "state.json").read_text()
-
-    monkeypatch.setattr(CliToy, "on_create", clients.append)
-    status, _, err = run(*[word.replace("SECRET", "RENEWED") for word in argv], platforms=keyed)
-    assert status == 0, err
-    assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
-    requests = clients[-1]._transport.requests
-    assert requests
-    assert all(request.params["api_key"] == "RENEWED" for request in requests)
 
 
 def test_the_words_a_checkpoint_keeps_hide_credential_values():
@@ -4615,11 +4534,3 @@ def test_the_words_a_checkpoint_keeps_hide_credential_values():
     ]
     words = ["posts?page_token=a", "hide_secret=b", "--", "--"]
     assert BY_NAME.words(words) == words
-
-
-def test_a_checkpoint_does_not_keep_the_password_of_a_base_url(tmp_path, monkeypatch):
-    monkeypatch.setattr(CliToy, "_source", lambda self: "https://me:hunter2@toy.test/api")
-    assert run("toy", "posts", "--checkpoint", "state.json", "--total", "1")[0] == 0
-    saved = (tmp_path / "state.json").read_text()
-    assert "hunter2" not in saved
-    assert json.loads(saved)["source"] == "https://REDACTED@toy.test/api"

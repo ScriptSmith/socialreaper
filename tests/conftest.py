@@ -93,17 +93,19 @@ def small_temporary(temporary: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     class Small(io.FileIO):
         def write(self, data: Any) -> int:
-            room = 80 - self.tell()
+            room = 80 - self.seek(0, io.SEEK_END)
             if room <= 0:
                 raise OSError(errno.ENOSPC, "No space left on device")
             return super().write(bytes(data)[:room])
 
-    real = tempfile.TemporaryFile
+    real = Path.open
 
-    def temporary_file(dir: Path | None = None, **options: Any) -> Any:
-        return Small(temporary / "unnamed", "w+") if dir is None else real(dir=dir, **options)
+    def open_file(self: Path, mode: str = "r", buffering: int = -1, **options: Any) -> Any:
+        if buffering == 0 and self.parent == temporary:
+            return Small(self, mode)
+        return real(self, mode, buffering, **options)
 
-    monkeypatch.setattr(tempfile, "TemporaryFile", temporary_file)
+    monkeypatch.setattr(Path, "open", open_file)
     return temporary
 
 
