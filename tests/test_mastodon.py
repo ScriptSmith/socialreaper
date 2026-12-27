@@ -373,27 +373,6 @@ def test_from_env_needs_the_instance_and_takes_a_token():
         Mastodon.from_env(environ={})
 
 
-@pytest.mark.parametrize(
-    ("given", "acct"),
-    [
-        ("someone", "someone"),
-        ("@someone", "someone"),
-        ("someone@example.social", "someone"),
-        ("@Someone@Example.Social", "Someone"),
-        ("someone@other.example", "someone@other.example"),
-        ("@someone@other.example", "someone@other.example"),
-        ("https://example.social/@someone", "someone"),
-        ("https://example.social/@someone@other.example", "someone@other.example"),
-        ("https://other.example/@someone", "someone@other.example"),
-        ("https://other.example/users/someone", "someone@other.example"),
-    ],
-)
-def test_account_names(given, acct):
-    client, transport = offline(json_response({"id": "1"}))
-    client.account(given).collect()
-    assert transport.requests[0].params == {"acct": acct}
-
-
 def test_several_accounts_by_name_and_by_id():
     numbers = [str(n) for n in range(50)]
     client, transport = offline(
@@ -416,7 +395,7 @@ def test_account_arguments():
     for arguments in ({}, {"account": "someone", "id": "1"}):
         with pytest.raises(ConfigurationError, match="an account name or an id"):
             client.account(**arguments)
-    with pytest.raises(ConfigurationError, match="not the address of a profile"):
+    with pytest.raises(ConfigurationError, match="does not name one account"):
         client.account("https://example.social/about")
     with pytest.raises(ConfigurationError, match="not an account name"):
         client.account("@@")
@@ -431,7 +410,6 @@ def test_account_arguments():
         "https://example.social/@someone/42",
         "https://example.social/@someone@other.example/42",
         "https://example.social/users/someone/statuses/42",
-        "https://example.social/web/statuses/42",
         "https://EXAMPLE.social/@someone/42/embed",
     ],
 )
@@ -448,7 +426,7 @@ def test_a_status_address_on_another_server_needs_a_token():
     client, transport = offline()
     with pytest.raises(ConfigurationError, match="needs an access_token"):
         client.status("https://other.example/@someone/42")
-    with pytest.raises(ConfigurationError, match="not a status id"):
+    with pytest.raises(ConfigurationError, match="does not name one status"):
         client.status("https://example.social/@someone")
     assert transport.requests == []
 

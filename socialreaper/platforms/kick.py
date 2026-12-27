@@ -42,7 +42,7 @@ from ..query import (
     Query,
     Skippable,
 )
-from ..util import address, chunks, filled, filled_list, handle, split_list, unique
+from ..util import chunks, filled, filled_list, handle, named, split_list, unique
 
 __all__ = ["Kick"]
 
@@ -71,25 +71,13 @@ PAGE = 1000
 
 #: The host of Kick's website.
 SITE = "kick.com"
-# What the addresses of its other pages start with, where a channel's has the slug.
-_PAGES = frozenset(
-    {
-        "auth",
-        "browse",
-        "categories",
-        "category",
-        "community-guidelines",
-        "dashboard",
-        "following",
-        "login",
-        "privacy-policy",
-        "search",
-        "settings",
-        "signup",
-        "terms-of-service",
-        "video",
-    }
-)
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "channel": ("/{slug}",),
+    # No address has the id of one of these.
+    "user": (),
+    "category": (),
+}
 
 # A valid app token gets the same 401 on these as a bad token gets anywhere.
 _USER_TOKEN_ONLY = ("/v1/kicks/", "/v1/channels/rewards", "/v1/ads/")
@@ -180,31 +168,9 @@ class Categories(_Query):
 
 def _slug(value: Any) -> str:
     """The slug of a channel, from the slug or the address of the channel."""
-    found = address(value, SITE)
-    if found is None:
-        return handle(value)
-    parts = found.parts
-    # Up to one of its tabs, such as /videos. A video or a clip has more to it.
-    if len(parts) not in (1, 2) or parts[0].lower() in _PAGES or "clip" in found.query:
-        raise ConfigurationError(
-            f"{value!r} is not the address of a channel on Kick: "
-            f"give the channel's slug, or an address like https://{SITE}/slug"
-        )
-    return handle(parts[0])
-
-
-# What gets a user or a category whose address is all there is.
-_FROM_CHANNEL = "start from channel() and follow users()"
-_BY_NAME = "find the category by its name with categories()"
-
-
-def _number(value: Any, instead: str) -> Any:
-    """``value`` as it is, unless it is an address, which has no id in it."""
-    if address(value) is not None:
-        raise ConfigurationError(
-            f"{value!r} has no id in it, and Kick looks for ids here: {instead}"
-        )
-    return filled(value)
+    if "?clip=" in str(value):
+        raise ConfigurationError(f"{value!r} is the address of a clip: give the channel's slug")
+    return handle(named(value, "channel", _ADDRESSES, SITE))
 
 
 def _user_id(item: Item) -> Any:
@@ -422,7 +388,7 @@ class Kick(Client):
         :param id: The numeric user id.
         :raises NotFoundError: When iterated, if there is no such user.
         """
-        node = self._one(USERS, "user", {"id": _number(id, _FROM_CHANNEL), **params})
+        node = self._one(USERS, "user", {"id": named(id, "user", _ADDRESSES), **params})
         return Users(self, node, known=Fixed([{"user_id": id}]))
 
     def users(self, ids: Ids, /, **params: Any) -> Users:
@@ -430,7 +396,7 @@ class Kick(Client):
 
         :param ids: Numeric user ids.
         """
-        numbers = [_number(id, _FROM_CHANNEL) for id in split_list(ids)]
+        numbers = [named(id, "user", _ADDRESSES) for id in split_list(ids)]
         return Users(self, self._lookup(USERS, "id", numbers, USER_BATCH, params))
 
     def category(self, id: int | str, /, **params: Any) -> Categories:
@@ -440,7 +406,9 @@ class Kick(Client):
             name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
-        node = self._one(CATEGORIES, "category", {"id": _number(id, _BY_NAME), **params})
+        node = self._one(
+            CATEGORIES, "category", {"id": named(id, "category", _ADDRESSES), **params}
+        )
         return Categories(self, node, known=Fixed([{"id": id}]))
 
     def categories(

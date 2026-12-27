@@ -44,11 +44,10 @@ from ..query import (
 )
 from ..util import (
     When,
-    address,
     epoch,
-    filled,
     filled_list,
     handle,
+    named,
     refuse_empty,
     segment,
     split_list,
@@ -65,8 +64,11 @@ Ids = int | str | Iterable[int | str]
 
 #: The host of Hacker News itself.
 SITE = "news.ycombinator.com"
-# Its pages that have a username as their ``id``.
-_USER_PAGES = (("user",), ("submitted",), ("threads",), ("favorites",))
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "item": ("/item?id={id:d}",),
+    "user": ("/user?id={name}", "/submitted?id={name}", "/threads?id={name}"),
+}
 #: The search API.
 SEARCH_URL = "https://hn.algolia.com/api/v1"
 #: Most hits in one page of search results, and most hits one search returns in all.
@@ -273,29 +275,12 @@ def _item_id(item: Any) -> Any:
 
 def _typed_id(value: Any) -> Any:
     """The id of an item, from the id or the address of the item's page."""
-    found = address(value, SITE)
-    if found is None:
-        return filled(value)
-    id = found.query.get("id", "")
-    if found.parts != ("item",) or not id.isdigit():
-        raise ConfigurationError(
-            f"{value!r} is not the address of an item: "
-            f"give the item's id, or an address like https://{SITE}/item?id=8863"
-        )
-    return id
+    return named(value, "item", _ADDRESSES, SITE)
 
 
 def _username(value: Any) -> str:
     """A username, from the name or the address of one of the user's pages."""
-    found = address(value, SITE)
-    if found is None:
-        return handle(value)
-    if found.parts not in _USER_PAGES or not found.query.get("id"):
-        raise ConfigurationError(
-            f"{value!r} is not the address of a user: "
-            f"give a username, or an address like https://{SITE}/user?id=pg"
-        )
-    return found.query["id"]
+    return handle(named(value, "user", _ADDRESSES, SITE))
 
 
 def _author(item: Any) -> str | None:

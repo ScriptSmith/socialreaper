@@ -59,11 +59,11 @@ from ..ratelimit import RateLimit
 from ..util import (
     Order,
     When,
-    address,
     compact,
     filled,
     handle,
     listify,
+    named,
     own_words,
     split_list,
     split_url,
@@ -77,6 +77,8 @@ Fields = str | Iterable[str] | None
 
 #: The hosts of Threads itself.
 SITES = ("threads.com", "threads.net")
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {"profile": ("/@{username}",)}
 #: Most items the API returns in one page.
 PAGE = 100
 
@@ -436,17 +438,7 @@ def _fields(value: Fields, default: tuple[str, ...]) -> str:
 
 def _username(value: Any) -> str:
     """The username in ``name``, ``@name`` or the address of a profile."""
-    found = address(value, *SITES)
-    if found is None:
-        return handle(value)
-    parts = found.parts
-    # Up to one of its tabs, such as /replies. A post has more to it.
-    if len(parts) not in (1, 2) or not parts[0].startswith("@"):
-        raise ConfigurationError(
-            f"{value!r} is not the address of a profile on Threads: "
-            "give a username, or an address like https://www.threads.com/@username"
-        )
-    return handle(parts[0])
+    return handle(named(value, "profile", _ADDRESSES, *SITES))
 
 
 def _regain(response: Response) -> float | None:

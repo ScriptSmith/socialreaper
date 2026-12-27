@@ -51,10 +51,10 @@ from ..util import (
     filled,
     handle,
     listify,
+    named,
     own_words,
     segment,
     split_list,
-    split_url,
 )
 from ._several import several
 
@@ -65,6 +65,20 @@ TextFormat = Literal["text", "raw"]
 
 #: Most items Tumblr returns in one page. A larger ``limit`` is cut to this without an error.
 PAGE = 20
+
+#: The host of Tumblr's website.
+SITE = "tumblr.com"
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    # A blog can have a host of its own, which is a name for it too.
+    "blog": ("/{name}", "/blog/{name}", "/blog/view/{name}", "{name}"),
+    "post": (
+        "/{name}/{id:d}/*",
+        "/blog/view/{name}/{id:d}/*",
+        "{name}/post/{id:d}/*",
+        "{name}.tumblr.com/{id:d}/*",
+    ),
+}
 
 #: Where a response's list is, for the endpoints that return one.
 _LISTS = (
@@ -358,22 +372,7 @@ def _path(value: Any) -> str:
 
 def _blog_name(blog: str) -> str:
     """A blog identifier from a name, a hostname, a ``t:`` UUID or the blog's URL."""
-    text = handle(blog)
-    if "://" in text:
-        parts = split_url(text)
-        host = parts.netloc.lower()
-        if host in ("www.tumblr.com", "tumblr.com"):
-            # https://www.tumblr.com/staff, /@staff, /blog/staff and /blog/view/staff
-            segments = [segment for segment in parts.path.split("/") if segment]
-            if segments[:1] == ["blog"]:
-                segments = segments[2:] if segments[1:2] == ["view"] else segments[1:]
-            text = segments[0] if segments else ""
-        else:
-            text = host
-    text = text.split("/", 1)[0].lstrip("@")
-    if text in ("", ".", ".."):
-        raise ConfigurationError(f"{blog!r} does not name a blog")
-    return text
+    return handle(named(blog, "blog", _ADDRESSES, SITE))
 
 
 def _said(post: Item) -> Any:
@@ -672,7 +671,7 @@ class Tumblr(Client):
         :meth:`Blogs.posts` describes the two formats.
 
         :param blog: The blog, named as for :meth:`blog`.
-        :param id: The post's id, the number in its URL.
+        :param id: The post's id, or the URL that has it in it.
         :param npf: Return the post in the Neue Post Format rather than the
             legacy one.
         :param notes_info: Include the first 50 or so notes of the post under
@@ -684,8 +683,9 @@ class Tumblr(Client):
         :raises NotFoundError: When iterated, if there is no such post.
         """
         identifier = _blog_name(blog)
+        id = named(id, "post", _ADDRESSES, SITE)
         options = {
-            "id": filled(id),
+            "id": id,
             **_post_options(npf, notes_info, reblog_info, filter),
             **params,
         }

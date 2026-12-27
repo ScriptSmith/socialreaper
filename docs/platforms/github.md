@@ -133,11 +133,11 @@ comments = github.call("pulls/list-review-comments-for-repo", owner="cli", repo=
 | issues and pull requests | `comments()` |
 
 An account can also be given with an `@` in front or as the address of its
-page, and a repository as its address, also of a tab such as `/issues`:
-`github.repo("https://github.com/cli/cli")`. The address of one issue or file is
-refused. A client for a GitHub Enterprise Server, or for a company's
-`NAME.ghe.com`, takes the addresses of that site and refuses those of
-github.com.
+page, and a repository as its address:
+`github.repo("https://github.com/cli/cli")`. The address of a tab such as `/issues`,
+of one issue or of a file is refused. A client for a GitHub Enterprise Server, or
+for a company's `NAME.ghe.com`, takes the addresses of that site and refuses those
+of github.com.
 
 `user()`, `org()` and `repo()` do not look their item up when only an edge is
 used: `github.repo("cli/cli").releases()` is one request. `users()`, `orgs()` and

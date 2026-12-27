@@ -247,7 +247,6 @@ STARTS = {
     "stackexchange questions": lambda typed, **kw: StackExchange(**kw).questions([1, typed]),
     "stackexchange joined": lambda typed, **kw: StackExchange(**kw).questions(f"1;{typed}"),
     "tumblr blog": lambda typed, **kw: Tumblr("t", **kw).blog(typed).posts(),
-    "tumblr blog and more": lambda typed, **kw: Tumblr("t", **kw).blog(f"{typed}/x").posts(),
     "tumblr post": lambda typed, **kw: Tumblr("t", **kw).post(typed, 1).notes(),
     "x user": lambda typed, **kw: X("t", **kw).user(typed),
     "x user by id": lambda typed, **kw: X("t", **kw).user(id=typed).posts(limit=5),
@@ -396,7 +395,7 @@ NAMED = {
 def test_an_empty_name_is_refused_before_any_request(name, typed):
     # In a parameter it could get an empty list, or everything that the filter should have cut.
     transport = MockTransport([])
-    message = "is empty; check that the variable|is not a repository name like|does not name a blog"
+    message = "is empty; check that the variable|is not a repository name like"
     with pytest.raises(ConfigurationError, match=message):
         {**STARTS, **NAMED}[name](typed, transport=transport)
     assert transport.requests == []

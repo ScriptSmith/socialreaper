@@ -133,8 +133,11 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 
 An account name is `user` for an account of the instance and `user@host` for
 one on another server. A leading `@` and the address of a profile page work
-too. Ids belong to the instance: the same account or status has a different
-id on every server, so an id from one instance means nothing to another.
+too, and `status()` takes the address of a status. A tab of a profile, such as
+`/@user/media`, is refused.
+
+Ids belong to the instance: the same account or status has a different id on
+every server, so an id from one instance means nothing to another.
 `accounts()` leaves out those that the instance does not know. It takes a request
 for each name and one for every 40 ids. Looking up ids that way needs Mastodon 4.3
 or newer.

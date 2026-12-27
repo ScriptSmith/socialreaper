@@ -94,7 +94,7 @@ A positional string is a login or an exact game name; ids are passed by
 keyword. A user can also be given as `@login` or as the address of the channel,
 and a video, a clip and a team as their addresses:
 `twitch.clip("https://clips.twitch.tv/<id>")`. The address of a game does not
-have its exact name in it and is refused. `user(id=...)` and `game(id=...)` skip
+have its exact name in it, so it finds nothing. `user(id=...)` and `game(id=...)` skip
 the lookup request when only their edges are used.
 
 `clips()` on users and games takes `since`, which is inclusive, and `until`,

@@ -155,7 +155,7 @@ CASES = {
         github,
         lambda client, names: client.repos(names),
         lambda repos, limit: repos.issues(limit=limit),
-        ("o/{}", "https://github.com/o/{}", "github.com/o/{}/issues"),
+        ("o/{}", "https://github.com/o/{}", "github.com/o/{}.git"),
     ),
     "github users": Case(
         GitHub,

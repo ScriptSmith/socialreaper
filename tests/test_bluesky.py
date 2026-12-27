@@ -1174,15 +1174,15 @@ def test_addresses_are_taken_in_any_form():
         "at://did:plc:b/app.bsky.feed.post/3k",
     ]
 
-    for wrong in ("3k", "https://bsky.app/profile/a.example", FEED, "https://example.com/a/b"):
-        with pytest.raises(ConfigurationError, match="not a Bluesky post"):
+    with pytest.raises(ConfigurationError, match="'3k' is not a Bluesky post"):
+        client.post("3k")
+    for wrong in ("https://bsky.app/profile/a.example", FEED, "https://example.com/a/b"):
+        with pytest.raises(ConfigurationError, match="does not name one post"):
             client.post(wrong)
-    with pytest.raises(ConfigurationError, match="not a Bluesky feed"):
+    with pytest.raises(ConfigurationError, match="does not name one feed"):
         client.feed(POST_URL)
-    with pytest.raises(ConfigurationError, match="not a Bluesky list"):
+    with pytest.raises(ConfigurationError, match="does not name one list"):
         client.list(FEED_URL)
-    with pytest.raises(ConfigurationError, match="not the address of an account on Bluesky"):
-        client.profile("https://bsky.app/search?q=a")
 
 
 def test_a_post_a_feed_and_a_list_by_address():

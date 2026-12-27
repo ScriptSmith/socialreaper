@@ -30,7 +30,6 @@ and OAuth tokens 30 days. This client does not renew them.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Generator, Iterable, Mapping
 from typing import Any, ClassVar, Literal, Unpack
 
@@ -38,7 +37,6 @@ from ..auth import BearerAuth
 from ..client import Client, ClientOptions
 from ..exceptions import (
     ApiError,
-    ConfigurationError,
     ForbiddenError,
     QuotaExceededError,
     RateLimitError,
@@ -61,7 +59,7 @@ from ..query import (
     _check_limit,
 )
 from ..ratelimit import RateLimit
-from ..util import address, compact, filled, segment, split_list
+from ..util import compact, named, segment, split_list
 
 __all__ = ["Pinterest"]
 
@@ -74,8 +72,14 @@ TRENDS_LIMIT = 50
 
 SANDBOX_URL = "https://api-sandbox.pinterest.com/v5"
 
-# Pinterest has a host for each country: pinterest.co.uk, de.pinterest.com, pinterest.com.au.
-_SITE = re.compile(r"([a-z]{2}\.)?pinterest\.(com|info|[a-z]{2}|com?\.[a-z]{2})")
+#: Pinterest has a host for each country: pinterest.co.uk, de.pinterest.com, pinterest.com.au.
+SITES = ("pinterest.com", "pinterest.{country}", "{country}.pinterest.com")
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "pin": ("/pin/{id:d}/*", "/pin/{title}--{id:d}/*"),
+    # The address of a board has no id in it.
+    "board": (),
+}
 
 #: Pinterest's own error code for a request that went over a rate limit.
 RATE_LIMITED = 8
@@ -171,37 +175,6 @@ class Pins(_Query):
         title="title",
         text="description",
     )
-
-
-def _pin_id(value: Any) -> Any:
-    """The id of a pin, from the id or the address of the pin."""
-    found = address(value)
-    if found is None:
-        return filled(value)
-    if found.host == "pin.it":
-        raise ConfigurationError(
-            f"{value!r} is a short link, which has no id in it: "
-            "open it, and give the address of the page it leads to"
-        )
-    parts = found.parts
-    # /pin/<id> and /pin/<title>--<id>
-    id = parts[1].rsplit("--", 1)[-1] if parts[:1] == ("pin",) and len(parts) > 1 else ""
-    if not _SITE.fullmatch(found.host) or not id.isdigit():
-        raise ConfigurationError(
-            f"{value!r} is not the address of a pin: "
-            "give the pin's id, or an address like https://www.pinterest.com/pin/id"
-        )
-    return id
-
-
-def _board_id(value: Any) -> Any:
-    """``value`` as it is, unless it is an address, which has no id in it."""
-    if address(value) is not None:
-        raise ConfigurationError(
-            f"{value!r} is an address, and those of boards have no id in them: "
-            "give the board's id, which is in what boards() returns"
-        )
-    return filled(value)
 
 
 def _pin_options(creative_types: Many, metrics: bool) -> dict[str, Any]:
@@ -382,7 +355,7 @@ class Pinterest(Client):
         :raises NotFoundError: When iterated, if there is no such board or it
             belongs to another account.
         """
-        node = self._one(f"boards/{segment(_board_id(id))}", params)
+        node = self._one(f"boards/{segment(named(id, 'board', _ADDRESSES))}", params)
         return Boards(self, node, known=Fixed([{"id": str(id)}]))
 
     def pins(
@@ -427,7 +400,8 @@ class Pinterest(Client):
             belongs to another account.
         """
         options = _pin_options(None, metrics)
-        return Pins(self, self._one(f"pins/{segment(_pin_id(id))}", {**options, **params}))
+        path = f"pins/{segment(named(id, 'pin', _ADDRESSES, *SITES))}"
+        return Pins(self, self._one(path, {**options, **params}))
 
     def trending_keywords(
         self,

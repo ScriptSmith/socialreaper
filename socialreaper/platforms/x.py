@@ -55,11 +55,10 @@ from ..ratelimit import RateLimit
 from ..util import (
     ISO_TIME,
     When,
-    address,
-    filled,
     get,
     handle,
     listify,
+    named,
     own_words,
     refuse_empty,
     rfc3339,
@@ -120,31 +119,16 @@ ARCHIVE = "tweets/search/all"
 
 #: The hosts of X's website.
 SITES = ("x.com", "twitter.com")
-# What the addresses of its other pages start with, where a profile's has the username.
-_PAGES = frozenset(
-    {
-        "about",
-        "compose",
-        "explore",
-        "hashtag",
-        "home",
-        "i",
-        "intent",
-        "jobs",
-        "login",
-        "logout",
-        "messages",
-        "notifications",
-        "privacy",
-        "search",
-        "settings",
-        "share",
-        "signup",
-        "tos",
-    }
-)
-# What comes before the id in the address of a post.
-_STATUS = ("status", "statuses")
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "user": ("/{username}",),
+    "post": (
+        "/{username}/status/{id:d}/*",
+        "/{username}/statuses/{id:d}/*",
+        "/i/web/status/{id:d}",
+        "/statuses/{id:d}",
+    ),
+}
 
 # Problem types that mean a quota or the money ran out, not a busy moment.
 _QUOTA = frozenset({"credits-depleted", "usage-capped", "spend-cap-reached"})
@@ -382,32 +366,12 @@ def _username(value: Any) -> str:
             f"{value} is a number, which could be an id or a username: "
             "give an id as id= or ids=, and a username as text"
         )
-    found = address(value, *SITES)
-    if found is None:
-        return handle(value)
-    parts = found.parts
-    # Up to one of its tabs, such as /with_replies. A post has more to it.
-    if len(parts) not in (1, 2) or parts[0].lower() in _PAGES:
-        raise ConfigurationError(
-            f"{value!r} is not the address of a profile on X: "
-            "give a username, or an address like https://x.com/username"
-        )
-    return handle(parts[0])
+    return handle(named(value, "user", _ADDRESSES, *SITES))
 
 
 def _post_id(value: Any) -> Any:
     """The id of a post, from the id or the address of the post."""
-    found = address(value, *SITES)
-    if found is None:
-        return filled(value)
-    # /<username>/status/<id>, /i/web/status/<id>, /statuses/<id>
-    for word, id in zip(found.parts[:3], found.parts[1:], strict=False):
-        if word in _STATUS and id.isdigit():
-            return id
-    raise ConfigurationError(
-        f"{value!r} is not the address of a post on X: "
-        "give the post's id, or an address like https://x.com/username/status/id"
-    )
+    return named(value, "post", _ADDRESSES, *SITES)
 
 
 def _left(remaining: Any) -> bool:

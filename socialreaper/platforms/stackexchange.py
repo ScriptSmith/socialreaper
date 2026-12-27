@@ -53,11 +53,11 @@ from ..util import (
     UNIX_TIME,
     Order,
     When,
-    address,
     compact,
     epoch,
     filled,
     listify,
+    named,
     own_words,
     refuse_empty,
     segment,
@@ -117,11 +117,16 @@ _DATE_SORTS = frozenset({"activity", "creation", "modified", "awarded"})
 #: Parameters that leave out some of the objects asked for by id.
 _NARROWING = ("fromdate", "todate", "min", "max")
 
-_ID = re.compile(r"-?\d+")
 _IDS = re.compile(r"-?\d+(;-?\d+)*")
 _SECONDS = re.compile(r"(\d+) seconds?")
 #: The sites with a domain of their own. The others are at NAME.stackexchange.com.
 _OWN_DOMAINS = frozenset({"askubuntu", "serverfault", "stackapps", "stackoverflow", "superuser"})
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "question": ("/questions/{id:d}/*", "/q/{id:d}/*"),
+    "answer": ("/a/{id:d}/*", "/questions/{question}/{title}/{id:d}"),
+    "user": ("/users/{id:d}/*",),
+}
 
 
 class _Query(Query[Item]):
@@ -508,35 +513,11 @@ def _host(site: str) -> str:
 
 
 def _typed_id(value: Any, what: str, site: str) -> Any:
-    """The id of a ``question``, an ``answer`` or a ``user``, from the id or its address on ``site``.
+    """The id of a ``question``, an ``answer`` or a ``user``, from the id or its address.
 
-    :raises ConfigurationError: For an address of something else or on another
-        site, where the same id is something else.
+    An address on another site than ``site`` is refused, as the same id is something else there.
     """
-    found = address(value)
-    if found is None:
-        return value
-    parts = (*found.parts, "", "", "", "")
-    if what == "question":
-        id = parts[1] if parts[0] in ("questions", "q") else ""
-    elif what == "user":
-        id = parts[1] if parts[0] == "users" else ""
-    elif parts[0] == "a":
-        id = parts[1]
-    else:
-        # /questions/<question>/<title>/<answer>#<answer>
-        id = (parts[3] or found.fragment) if parts[0] == "questions" else ""
-    if not _ID.fullmatch(id):
-        path = {"question": "questions", "answer": "a", "user": "users"}[what]
-        raise ConfigurationError(
-            f"{value!r} does not name one {what}: "
-            f"give an id, or an address like https://stackoverflow.com/{path}/id"
-        )
-    if _site_name(found.host) != _site_name(site):
-        raise ConfigurationError(
-            f"{value!r} is on {found.host}, and this asks {site}: give site={found.host!r} too"
-        )
-    return id
+    return named(value, what, _ADDRESSES, _host(site))
 
 
 def _segment(ids: Any) -> str:

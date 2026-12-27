@@ -11,11 +11,10 @@ import sys
 import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from types import FunctionType
 from typing import Any, Literal, TypeVar
-from urllib.parse import SplitResult, parse_qsl, quote, unquote, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 from .exceptions import ConfigurationError
 from .http import split_query
@@ -27,7 +26,6 @@ if sys.version_info >= (3, 14):
 __all__ = [
     "ISO_TIME",
     "UNIX_TIME",
-    "Address",
     "Order",
     "When",
     "address",
@@ -41,6 +39,7 @@ __all__ = [
     "handle",
     "link_header",
     "listify",
+    "named",
     "own_words",
     "refuse_empty",
     "rfc3339",
@@ -75,8 +74,9 @@ _TIMESTAMP = re.compile(
 )
 # The start of an address without its https://, which no id and no name of an account looks like.
 _HOST = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+/", re.IGNORECASE)
-# What the hosts of a site's pages for phones and computers can start with.
-_SUBDOMAIN = re.compile(r"^(www|m|mobile)\.")
+# The names in the escaped pattern of an address, and those of numbers.
+_BRACES = re.compile(r"\\\{(\w+)\\\}")
+_NUMBER = re.compile(r"\\\{(\w+):d\\\}")
 _LINK = re.compile(r"<([^>]*)>((?:\s*;\s*[^,;]+)*)")
 _REL = re.compile(r'rel\s*=\s*"?([^";,]+)"?')
 
@@ -265,25 +265,28 @@ def split_url(url: str, what: str | None = None) -> SplitResult:
         raise ConfigurationError(f"{shown} is not a valid URL") from None
 
 
-@dataclass(frozen=True)
-class Address:
-    """The address of a web page, taken apart. See :func:`address`."""
+def address(
+    value: Any, kind: str, table: Mapping[str, Sequence[str]], *hosts: str
+) -> dict[str, str] | None:
+    """What the address of a web page names, or ``None`` if ``value`` is a name or an id.
 
-    #: In lower case, without ``www.``, ``m.`` or ``mobile.``.
-    host: str
-    #: The segments of the path, unquoted and without empty ones.
-    parts: tuple[str, ...]
-    query: Mapping[str, str]
-    fragment: str
+    ``table`` has the patterns of the addresses that are taken for each kind of thing::
 
+        {"user": ("/{name}",), "post": ("/{name}/status/{id:d}/*", "/post?id={id:d}")}
 
-def address(value: Any, *hosts: str) -> Address | None:
-    """``value`` taken apart if it is the address of a web page, and ``None`` for a name or an id.
+    ``{name}`` stands for one segment of the path, or for one value in the query
+    that has only letters, digits, ``_`` and ``-``. ``{id:d}`` stands for a
+    number, and ``/*`` at the end of a path for any more segments, or none. A
+    pattern that starts with a slash counts on each of ``hosts``, which can have
+    braces too, and any other pattern has its own host. The first one that fits
+    gives what its braces stand for, by name.
 
-    ``x.com/NASA`` counts as one too. With ``hosts``, an address anywhere else
-    has no ``parts``, so that it is found to name nothing.
+    An address can be without its ``https://``. A ``www.``, ``m.`` or
+    ``mobile.`` in front of the host, a fragment, and parameters that are not in
+    the pattern make no difference.
 
-    :raises ConfigurationError: As :func:`split_url` does.
+    :raises ConfigurationError: For an address that no pattern fits, and as
+        :func:`split_url` does.
     """
     text = str(value).strip()
     if "://" not in text:
@@ -291,13 +294,45 @@ def address(value: Any, *hosts: str) -> Address | None:
             return None
         text = f"https://{text}"
     url = split_url(text)
-    host = (url.hostname or "").lower()
-    if host not in hosts:
-        host = _SUBDOMAIN.sub("", host)
-    parts = tuple(unquote(part) for part in url.path.split("/") if part)
-    if url.scheme.lower() not in ("http", "https") or (hosts and host not in hosts):
-        parts = ()
-    return Address(host, parts, dict(parse_qsl(url.query)), url.fragment)
+    page = f"{url.scheme}://{url.netloc.lower()}{unquote(url.path)}".rstrip("/")
+    patterns = [
+        f"{host}{pattern}"
+        for pattern in table[kind]
+        for host in (hosts if pattern.startswith("/") else ("",))
+    ]
+    for pattern in patterns:
+        found = _address_pattern(pattern).match(f"{page}?{url.query}")
+        if found:
+            return found.groupdict()
+    wanted = "its id"
+    if patterns:
+        example = patterns[0].removesuffix("/*").replace(":d}", "}")
+        wanted = f"an address like https://{example}"
+    raise ConfigurationError(f"{value!r} does not name one {kind}: give {wanted}")
+
+
+def named(value: Any, kind: str, table: Mapping[str, Sequence[str]], *hosts: str) -> Any:
+    """What :func:`address` gives for the last braces of the pattern, or ``value`` if it is none.
+
+    That is the name or the id of the thing itself, as in ``/{name}/status/{id}``.
+
+    :raises ConfigurationError: As :func:`address` and :func:`filled` do.
+    """
+    found = address(value, kind, table, *hosts)
+    return filled(value) if found is None else list(found.values())[-1]
+
+
+@functools.cache
+def _address_pattern(pattern: str) -> re.Pattern[str]:
+    """A pattern for :func:`address` as a regular expression. A ``?`` ends the path."""
+    page, _, query = (re.escape(part) for part in pattern.partition("?"))
+    page = _BRACES.sub(r"(?P<\1>[^/?]+)", page.replace(r"/\*", "(/.*)?"))
+    if query:
+        query = _BRACES.sub(r"(?P<\1>[\\w-]+)", query.replace(r"\&", "&(.*&)?"))
+        query = f"(.*&)?{query}(&|$)"
+    # Lazy, as a www. can be part of what the braces of a host stand for.
+    start = "" if "://" in pattern else r"https?://((www|m|mobile)\.)??"
+    return re.compile(_NUMBER.sub(r"(?P<\1>-?[0-9]+)", rf"{start}{page}\?{query}"))
 
 
 def listify(value: Any) -> list[Any]:

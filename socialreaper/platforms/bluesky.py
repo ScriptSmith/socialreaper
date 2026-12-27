@@ -69,6 +69,7 @@ from ..util import (
     compact,
     filled,
     handle,
+    named,
     refuse_empty,
     rfc3339,
     split_list,
@@ -95,9 +96,18 @@ SESSION_ONLY = frozenset({"app.bsky.feed.getTimeline", "app.bsky.feed.getActorLi
 POST = "app.bsky.feed.post"
 FEED = "app.bsky.feed.generator"
 LIST = "app.bsky.graph.list"
-#: The record type behind each kind of bsky.app URL: ``/profile/<actor>/<kind>/<key>``.
-_KINDS = {"post": POST, "feed": FEED, "lists": LIST}
 _NOUNS = {POST: "post", FEED: "feed", LIST: "list"}
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "account": ("/profile/{handle}", "at://{handle}", "at://{handle}/app.bsky.actor.profile/self"),
+    "post": ("/profile/{handle}/post/{key}", f"at://{{handle}}/{POST}/{{key}}"),
+    "feed": ("/profile/{handle}/feed/{key}", f"at://{{handle}}/{FEED}/{{key}}"),
+    "list": ("/profile/{handle}/lists/{key}", f"at://{{handle}}/{LIST}/{{key}}"),
+}
+# Any site counts. Bluesky is an open network, and people use other apps for it, such as
+# deer.social, that have the same accounts and posts at the same paths. Nothing is ever sent
+# to the site, only a name and a key are read from the path.
+_SITES = ("bsky.app", "{site}")
 
 #: Error names that mean the thing asked for is not there, whatever the status.
 _MISSING_NAMES = frozenset(
@@ -306,62 +316,20 @@ class _Located(Node[Item]):
         yield Emit({"uri": f"at://{did}/{self.collection}/{self.rkey}"}, DONE)
 
 
-def _path(value: str) -> tuple[str, ...] | None:
-    """The path of a web address, or ``None`` for a handle, a DID or a record key."""
-    # The site is ignored on purpose. Bluesky is an open network, and people use other apps for
-    # it, such as deer.social, that have the same accounts and posts at the same paths. Nothing
-    # is ever sent to the site, only a name and a key are read from the path.
-    found = address(value)
-    return None if found is None else found.parts
-
-
 def _actor(value: str) -> str:
     """A handle or DID, from either, ``@handle``, the address of a profile or an ``at://`` URI."""
-    text = handle(value)
-    collection = ""
-    if text.startswith("at://"):
-        form = "URI"
-        who, *record = filled(text[5:]).split("/")
-        collection = record[0] if record else ""
-        # A profile is a record of its own.
-        if collection in ("", "app.bsky.actor.profile"):
-            return filled(who)
-    else:
-        form = "address"
-        path = _path(text)
-        if path is None:
-            return text
-        if path[:1] == ("profile",):
-            # Up to one of its tabs, such as /followers. A post, a feed or a list has more to it.
-            if len(path) in (2, 3):
-                return path[1]
-            collection = _KINDS.get("".join(path[2:3]), "")
-    noun = _NOUNS.get(collection)
-    if noun:
-        wrong = f"is the {form} of a {noun}, which {noun}() takes: for an account, give"
-    else:
-        wrong = "is not the address of an account on Bluesky: give"
-    raise ConfigurationError(
-        f"{value!r} {wrong} its handle or its DID, or an address like "
-        "https://bsky.app/profile/bsky.app"
-    )
+    return handle(named(value, "account", _ADDRESSES, *_SITES))
 
 
 def _record(value: str, collection: str) -> tuple[str, str]:
     """The account and record key of a record given as a bsky.app URL or an ``at://`` URI."""
-    text = filled(value).strip()
-    parts: list[str] = []
-    if text.startswith("at://"):
-        parts = text[5:].split("/")
-    else:
-        path = _path(text) or ()
-        if len(path) == 4 and path[0] == "profile":
-            parts = [path[1], _KINDS.get(path[2], ""), path[3]]
-    if len(parts) != 3 or parts[1] != collection or not parts[0] or not parts[2]:
+    noun = _NOUNS[collection]
+    found = address(filled(value), noun, _ADDRESSES, *_SITES)
+    if found is None:
         raise ConfigurationError(
-            f"{value!r} is not a Bluesky {_NOUNS[collection]}: give its bsky.app URL or at:// URI"
+            f"{value!r} is not a Bluesky {noun}: give its bsky.app URL or at:// URI"
         )
-    return parts[0], parts[2]
+    return found["handle"], found["key"]
 
 
 def _page_url(post: Item) -> str:

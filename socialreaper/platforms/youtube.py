@@ -27,10 +27,9 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any, ClassVar, Literal, Unpack
-from urllib.parse import urljoin
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..auth import HeaderAuth
@@ -67,13 +66,13 @@ from ..query import (
 )
 from ..util import (
     ISO_TIME,
-    Address,
     When,
     address,
     compact,
     filled,
     handle,
     listify,
+    named,
     own_words,
     refuse_empty,
     rfc3339,
@@ -108,7 +107,30 @@ except ZoneInfoNotFoundError:  # pragma: no cover - no time zone database, as on
 _CHANNEL_ID = re.compile(r"UC[\w-]{22}")
 #: YouTube's own sites: the main one, those for embedded videos, for children and for schools,
 #: and the one for short links.
-_SITE = re.compile(r"([\w-]+\.)*(youtube(-nocookie|kids|education)?\.com|youtu\.be)")
+SITES = (
+    "youtube.com",
+    "music.youtube.com",
+    "studio.youtube.com",
+    "youtube-nocookie.com",
+    "youtubekids.com",
+    "youtubeeducation.com",
+    "youtu.be",
+)
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "channel": ("/@{handle}/*", "/channel/{id}/*", "/user/{forUsername}/*"),
+    "video": (
+        "/watch?v={id}",
+        "/shorts/{id}",
+        "/live/{id}",
+        "/embed/{id}",
+        "/v/{id}",
+        "youtu.be/{id}",
+    ),
+    "playlist": ("/playlist?list={id}", "/*?list={id}"),
+    # That of a reply does not fit, as its id is the one of its thread, a dot and more.
+    "comment thread": ("/watch?v={video}&lc={id}",),
+}
 _TAG = re.compile(r"<[^>]+>")
 
 
@@ -636,88 +658,18 @@ def _until_reset(now: float) -> float:
     return max(0.0, midnight.timestamp() - now)
 
 
-def _address(value: Any) -> Address | None:
-    """``value`` taken apart if it is an address, and ``None`` for an id or a name.
-
-    One that is not on a site of YouTube's own has no ``parts`` and no ``query``.
-    """
-    text = str(filled(value)).strip()
-    found = address(urljoin("https://www.youtube.com", text) if text.startswith("/") else text)
-    if found is None:
-        return Address("", (), {}, "") if "/" in text else None
-    return found if _SITE.fullmatch(found.host) else replace(found, parts=(), query={})
-
-
 def _channel_selector(channel: str) -> dict[str, str]:
     """The ``channels.list`` filter for a channel given as an id, a handle or an address."""
-    found = _address(channel)
+    found = address(channel, "channel", _ADDRESSES, *SITES)
     if found is None:
         text = str(channel).strip()
-        if _CHANNEL_ID.fullmatch(text):
-            return {"id": text}
-        return {"forHandle": f"@{handle(text)}"}
-    kind, name = (*found.parts, "", "")[:2]
-    if kind == "channel" and name:
-        return {"id": name}
-    if kind == "user" and name:
-        return {"forUsername": name}
-    if kind.startswith("@"):
-        return {"forHandle": kind}
-    if kind == "c":
-        # Custom addresses have no lookup in the API.
-        raise ConfigurationError(
-            f"cannot tell which channel {channel!r} is: give its id, its @handle, "
-            "or a /channel/, /@handle or /user/ URL"
-        )
-    raise ConfigurationError(
-        f"{channel!r} is not the address of a channel on YouTube: "
-        "give its id, its @handle, or an address like https://www.youtube.com/@handle"
-    )
+        found = {"id": text} if _CHANNEL_ID.fullmatch(text) else {"handle": handle(text)}
+    return {"forHandle": f"@{found['handle']}"} if "handle" in found else found
 
 
-def _video_id(video: str) -> str:
-    """A video id, from the id itself or from a watch, short, live, embed or youtu.be URL."""
-    found = _address(video)
-    if found is None:
-        return str(video).strip()
-    if found.query.get("v"):
-        return found.query["v"]
-    if found.host == "youtu.be" and found.parts:
-        return found.parts[0]
-    if len(found.parts) >= 2 and found.parts[0] in ("shorts", "live", "embed", "v"):
-        return found.parts[1]
-    raise ConfigurationError(
-        f"{video!r} is not the address of a video on YouTube: "
-        "give its id, or an address like https://www.youtube.com/watch?v=id"
-    )
-
-
-def _playlist_id(playlist: str) -> str:
-    """A playlist id, from the id itself or from a URL with ``list=``."""
-    found = _address(playlist)
-    if found is None:
-        return str(playlist).strip()
-    if found.query.get("list"):
-        return found.query["list"]
-    raise ConfigurationError(
-        f"{playlist!r} is not the address of a playlist on YouTube: "
-        "give its id, or an address like https://www.youtube.com/playlist?list=id"
-    )
-
-
-def _thread_id(thread: str) -> str:
-    """The id of a comment thread, from the id itself or from the address of its first comment."""
-    found = _address(thread)
-    if found is None:
-        return str(thread).strip()
-    id = found.query.get("lc", "")
-    # The id of a reply is that of its thread, a dot and more.
-    if id and "." not in id:
-        return id
-    raise ConfigurationError(
-        f"{thread!r} is not the address of a comment thread on YouTube: "
-        "give its id, or an address like https://www.youtube.com/watch?v=id&lc=id"
-    )
+def _typed_id(value: str, kind: str) -> str:
+    """The id of a video, a playlist or a comment thread, from the id or the address."""
+    return str(named(value, kind, _ADDRESSES, *SITES)).strip()
 
 
 class YouTube(Client):
@@ -920,7 +872,7 @@ class YouTube(Client):
             ``recordingDetails``.
         :raises NotFoundError: When iterated, if there is no such video.
         """
-        found = _video_id(video)
+        found = _typed_id(video, "video")
         part = _parts(parts, VIDEO_PARTS)
         node = self._one("videos", "video", {"part": part, "id": found, **params})
         return Videos(self, node, known=Fixed([{"id": found}]))
@@ -931,7 +883,7 @@ class YouTube(Client):
         :param videos: Video ids or URLs.
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
-        ids = unique(_video_id(video) for video in split_list(videos))
+        ids = unique(_typed_id(video, "video") for video in split_list(videos))
         node = Lookup(Fixed(ids), self._videos(parts, params), BATCH)
         return Videos(self, node, known=Fixed([{"id": found} for found in ids]))
 
@@ -977,7 +929,7 @@ class YouTube(Client):
             ``localizations`` and ``player``.
         :raises NotFoundError: When iterated, if there is no such playlist.
         """
-        found = _playlist_id(playlist)
+        found = _typed_id(playlist, "playlist")
         part = _parts(parts, PLAYLIST_PARTS)
         node = self._one("playlists", "playlist", {"part": part, "id": found, **params})
         return Playlists(self, node, known=Fixed([{"id": found}]))
@@ -995,7 +947,7 @@ class YouTube(Client):
             each comment's ``textDisplay``.
         :raises NotFoundError: When iterated, if there is no such thread.
         """
-        found = _thread_id(thread)
+        found = _typed_id(thread, "comment thread")
         options = compact({"part": THREAD_PARTS, "id": found, "textFormat": text_format})
         node = self._one("commentThreads", "comment thread", {**options, **params})
         query = CommentThreads(self, node, known=Fixed([{"id": found}]))

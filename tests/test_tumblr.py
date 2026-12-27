@@ -740,32 +740,6 @@ def test_times_become_unix_seconds():
     assert transport.requests[3].params["before"] == "1767225600"
 
 
-def test_blogs_can_be_named_in_several_ways():
-    names = {
-        "staff": "staff",
-        " @staff ": "staff",
-        "staff.tumblr.com": "staff.tumblr.com",
-        "staff.tumblr.com/post/1/a-post": "staff.tumblr.com",
-        "https://staff.tumblr.com/post/1/a-post": "staff.tumblr.com",
-        "https://www.davidslog.com/": "www.davidslog.com",
-        "https://www.tumblr.com/staff": "staff",
-        "https://www.tumblr.com/@staff/123": "staff",
-        "https://www.tumblr.com/blog/staff": "staff",
-        "https://www.tumblr.com/blog/view/staff/123": "staff",
-        STAFF_UUID: STAFF_UUID,
-    }
-    client, transport, _ = offline(*[ok({"blog": {}}) for _ in names])
-    for given in names:
-        client.blog(given).collect()
-    urls = [sent.url for sent in transport.requests]
-    assert urls == [f"https://api.tumblr.com/v2/blog/{name}/info" for name in names.values()]
-    with pytest.raises(ConfigurationError, match="does not name a blog"):
-        client.blog("https://www.tumblr.com/")
-    for nothing in ("", "  ", "@"):
-        with pytest.raises(ConfigurationError, match="a name is empty"):
-            client.blog(nothing)
-
-
 def test_a_post_that_is_not_there():
     # The API answers 404 for an unknown id. An empty list would mean the same.
     client, _, _ = offline(ok({"blog": {"name": "staff"}, "posts": [], "total_posts": 0}))

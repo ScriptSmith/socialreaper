@@ -58,6 +58,7 @@ from ..util import (
     filled_list,
     handle,
     link_header,
+    named,
     own_words,
     refuse_empty,
     rfc3339,
@@ -96,48 +97,11 @@ SEARCH_CAP = 1000
 #: Most weeks of star history in one page.
 HISTORY_PAGE = 30
 
-# What the addresses of GitHub's other pages start with, where an account's has the login name.
-_PAGES = frozenset(
-    {
-        "about",
-        "account",
-        "apps",
-        "collections",
-        "contact",
-        "customer-stories",
-        "dashboard",
-        "enterprise",
-        "enterprises",
-        "events",
-        "explore",
-        "features",
-        "issues",
-        "join",
-        "login",
-        "logout",
-        "marketplace",
-        "new",
-        "notifications",
-        "organizations",
-        "orgs",
-        "pricing",
-        "pulls",
-        "readme",
-        "search",
-        "security",
-        "sessions",
-        "settings",
-        "signup",
-        "site",
-        "sponsors",
-        "stars",
-        "team",
-        "topics",
-        "trending",
-        "users",
-        "watching",
-    }
-)
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "account": ("/{login}", "/orgs/{login}/*"),
+    "repository": ("/{owner}/{name}",),
+}
 
 # The path of a list of commits, alone or in a whole URL.
 _COMMITS = re.compile(r"([^?#]*/)?(repos/[^/?#]+/[^/?#]+|repositories/\d+)/commits/?([?#]|$)")
@@ -963,36 +927,20 @@ class GitHub(Client):
 
     def _login(self, value: Any) -> str:
         """The login name in ``name``, ``@name`` or the address of an account."""
-        found = address(value, self._site)
-        if found is None:
-            return handle(value)
-        parts = found.parts
-        if len(parts) > 1 and parts[0] == "orgs":
-            return handle(parts[1])
-        if len(parts) != 1 or parts[0].lower() in _PAGES:
-            raise ConfigurationError(
-                f"{value!r} is not the address of an account on {self._site}: "
-                f"give a login name, or an address like https://{self._site}/login"
-            )
-        return handle(parts[0])
+        return handle(named(value, "account", _ADDRESSES, self._site))
 
     def _full_name(self, value: Any) -> str:
         """The ``owner/name`` of a repository, from that or from its address."""
-        found = address(value, self._site)
-        if found is None:
-            parts = tuple(str(filled(value)).strip("/").split("/"))
-            named = len(parts) == 2 and all(parts)
-        else:
-            # Up to one of its tabs, such as /issues. An issue or a file has a longer path.
-            parts = found.parts
-            named = len(parts) in (2, 3) and parts[0].lower() not in _PAGES
-        if not named:
+        found = address(value, "repository", _ADDRESSES, self._site)
+        if found:
+            return f"{found['owner']}/{found['name'].removesuffix('.git')}"
+        parts = str(filled(value)).strip("/").split("/")
+        if len(parts) != 2 or not all(parts):
             raise ConfigurationError(
                 f"{value!r} is not a repository name like 'owner/name', "
                 f"nor an address like https://{self._site}/owner/name"
             )
-        owner, name = parts[:2]
-        return f"{owner}/{name if found is None else name.removesuffix('.git')}"
+        return "/".join(parts)
 
     def _list(
         self,

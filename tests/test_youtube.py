@@ -489,9 +489,9 @@ def test_arguments_are_checked_before_any_request():
         client.channel()
     with pytest.raises(ConfigurationError):
         client.channel("@a", username="b")
-    with pytest.raises(ConfigurationError, match="cannot tell which channel"):
+    with pytest.raises(ConfigurationError, match="does not name one channel"):
         client.channel("https://www.youtube.com/c/SomeName")
-    with pytest.raises(ConfigurationError, match="not the address of a video"):
+    with pytest.raises(ConfigurationError, match="does not name one video"):
         client.video("https://www.youtube.com/feed/trending")
     with pytest.raises(ConfigurationError, match="relevance"):
         client.video("v1").comments(sort="relevance", search_terms="x")

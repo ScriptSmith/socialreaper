@@ -58,9 +58,11 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..util import (
+    address,
     filled,
     handle,
     link_header,
+    named,
     own_words,
     refuse_empty,
     segment,
@@ -84,6 +86,20 @@ ACCOUNT_BATCH = 40
 TRENDS = 20
 #: Most search results of one kind in one response.
 SEARCH = 40
+
+#: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
+_ADDRESSES = {
+    "account": ("/@{name}", "/users/{name}"),
+    "status": (
+        "/@{name}/{id:d}/*",
+        "/deck/@{name}/{id:d}/*",
+        "/users/{name}/statuses/{id}/*",
+        "/ap/users/{account}/statuses/{id}/*",
+        # GoToSocial, whose ids have letters in them.
+        "/@{name}/statuses/{id}",
+    ),
+    "server": ("{host}/*",),
+}
 
 # Lists that are paged with ``offset`` and send no ``Link`` header.
 _OFFSET_PATHS = ("api/v1/directory", "api/v1/accounts/search")
@@ -395,15 +411,6 @@ def _base_url(instance_url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
-def _status_id(path: str) -> str | None:
-    """The status id in the path of a status page: ``/@user/1`` or ``/users/user/statuses/1``."""
-    parts = [part for part in path.split("/") if part]
-    for position, part in enumerate(parts[:-1]):
-        if part.startswith("@") or part == "statuses":
-            return parts[position + 1]
-    return None
-
-
 class Mastodon(Client):
     """Client for one Mastodon instance.
 
@@ -587,20 +594,12 @@ class Mastodon(Client):
 
     def _acct(self, account: str) -> str:
         """The ``acct`` to look up for a name, an address or a profile URL."""
-        text = handle(account)
-        if text.startswith(("http://", "https://")):
-            parts = split_url(text)
-            segments = [segment for segment in parts.path.split("/") if segment]
-            if segments and segments[0].startswith("@"):
-                name = segments[0][1:]
-            elif len(segments) >= 2 and segments[0] == "users":
-                name = segments[1]
-            else:
-                raise ConfigurationError(f"{account!r} is not the address of a profile")
-            text = name if "@" in name else f"{name}@{parts.netloc}"
-        name, _, host = text.lstrip("@").partition("@")
+        found = address(account, "account", _ADDRESSES, "{host}")
+        name, _, host = handle(found["name"] if found else account).partition("@")
         if not name:
             raise ConfigurationError(f"{account!r} is not an account name")
+        if found:
+            host = host or found["host"]
         # Accounts of this instance are looked up by their bare name.
         return name if not host or host.lower() == self._host else f"{name}@{host}"
 
@@ -671,19 +670,16 @@ class Mastodon(Client):
             it is not public.
         """
         text = str(filled(status)).strip()
-        status_id: str | None = text
-        if text.startswith(("http://", "https://")):
-            parts = split_url(text)
-            if parts.netloc.lower() != self._host:
-                if not self._signed_in:
-                    raise _CredentialsError(
-                        f"{text} is on another server. Looking it up from {self._host} needs "
-                        f"an access_token; a client for {parts.netloc} can read it without one."
-                    )
-                return Statuses(self, self._resolve(text, params))
-            status_id = _status_id(parts.path)
-        if not status_id:
-            raise ConfigurationError(f"{status!r} is not a status id or the address of a status")
+        found = address(text, "server", _ADDRESSES)
+        if found and found["host"] != self._host:
+            if not self._signed_in:
+                raise _CredentialsError(
+                    f"{text} is on another server. Looking it up from {self._host} needs "
+                    f"an access_token; a client for {found['host']} can read it without one."
+                )
+            url = text if "://" in text else f"https://{text}"
+            return Statuses(self, self._resolve(url, params))
+        status_id = named(text, "status", _ADDRESSES, self._host)
         return Statuses(self, self._one(f"api/v1/statuses/{segment(status_id)}", params))
 
     def hashtag(

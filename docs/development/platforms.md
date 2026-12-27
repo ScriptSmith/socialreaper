@@ -171,19 +171,28 @@ twitch.top_games(limit=5).streams(limit=20).users()
 - Use `split_list(ids)` for ids, account names, codes and tags of which there
   can be several. It takes `"a,b"` as well as a list. Titles can have commas in
   them, so use `filled_list` for those.
-- Take the address of a page wherever a method takes what the page is about.
-  `address(value, "x.com")` returns `None` for a name or an id, and the parts of
-  an address otherwise. Refuse an address of something else with a
-  `ConfigurationError` that says what is expected.
+- Take the address of a page wherever a method takes what the page is about. The
+  module has a table, `_ADDRESSES`, with the patterns of the addresses that are
+  taken for each kind of thing, such as `"/{username}"` for a user and
+  `"/{username}/status/{id:d}"` for a post. `named(value, "post", _ADDRESSES,
+  "x.com")` returns the id in an address, and a value that is no address as it is.
+  `address()` returns everything that a pattern names, or `None`. Both refuse an
+  address that no pattern fits, and the first pattern is the example in the error.
+- Keep the table short. A pattern must not fit the address of another kind of
+  thing: with `"/{username}/*"` for a user, the address of a post would give its
+  author. Leave out the tabs of a profile, such as `/NASA/media`, unless they can be
+  nothing else, as after the `@` on YouTube. Don't list the site's own pages to
+  refuse them: `x.com/explore` asks X for a user called `explore`.
 - Take an address on the platform's own sites only, so that a wrong link is
   noticed. There are two exceptions. On an open network, other apps show the same
   accounts and posts at the same paths, as those for Bluesky do, and an address
   on any site counts. Where the site is part of the name, as for an account of
   another Mastodon instance or a Tumblr blog on a domain of its own, it goes into
-  the name. A client never sends anything to the site in an address, whichever
-  rule applies: it reads an id or a name from the address, or gives the address to
-  the API, as Mastodon's search needs it. The rule is about surprising results and
-  not about safety.
+  the name, and the host is in braces in the pattern, as in `"{host}/@{name}"`. A
+  client never sends anything to the site in an address, whichever rule applies: it
+  reads an id or a name from the address, or gives the address to the API, as
+  Mastodon's search needs it. The rule is about surprising results and not about
+  safety.
 - Take a URL that somebody typed apart with `split_url(url)`, which raises
   `ConfigurationError` for a malformed one. `urlsplit` alone is for the URLs of
   requests, which the client has checked.

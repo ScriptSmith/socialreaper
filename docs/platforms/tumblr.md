@@ -94,7 +94,11 @@ async for post in tumblr.tagged("landscape photography", limit=200):
 | posts | `notes(mode="all")` |
 
 A blog can be given as its name (`staff`), its hostname (`staff.tumblr.com`
-or a custom domain), its `t:...` UUID from a `uuid` field, or its URL.
+or a custom domain), its `t:...` UUID from a `uuid` field, or its URL. `post()`
+takes the blog and then the id of the post, which can be given as the post's URL:
+`tumblr.post("staff", "https://www.tumblr.com/staff/<id>")`. The URL of a post or
+of a page such as `/archive` is refused for a blog.
+
 `blog(...)` and `post(...)` skip their own request when only their edges are
 used: `tumblr.blog("staff").posts()` asks for the posts and nothing else.
 `blogs(...)` asks for each blog first, one request each, and leaves out those that

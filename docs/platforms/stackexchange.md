@@ -108,7 +108,8 @@ for answer in user.answers(sort="votes", limit=10):
 Questions, answers and users are named by their ids or their addresses, such as
 `se.question("https://stackoverflow.com/q/11227809")`. An id belongs to one
 site, so an address on another site than the one asked raises
-`ConfigurationError`, which says what to give as `site=`.
+`ConfigurationError`. Give `site="math.stackexchange.com"` too for a question on that
+site.
 
 Every starting point except `sites()` takes `site=` to ask a site other than
 the client's, and edges ask the site their parents came from. Times
