@@ -432,7 +432,7 @@ class Terminal:
 def terminal(request: pytest.FixtureRequest, tmp_path: Path) -> Any:
     if not hasattr(os, "login_tty"):
         pytest.skip("needs a terminal")
-    if not shutil.which(request.param):
+    if not shutil.which(request.param) or not hasattr(os, "openpty"):
         pytest.skip(f"{request.param} is not installed")
     (tmp_path / "shapes_tab.py").write_text(SHAPES)
     (tmp_path / "some file.csv").touch()
