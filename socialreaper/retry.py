@@ -47,9 +47,9 @@ class Retry:
 
     Throttling is waited out up to ``throttles`` times for one request, for as
     long as the API says (or 5 seconds, then 10, doubling up to 5 minutes, when
-    it does not say). A stated wait of a second or less is taken once, and
-    counts as not stated after that. The client's ``max_wait`` still caps any
-    one wait.
+    it does not say). When the request is throttled again after a stated wait,
+    the next one is at least as long as if none were stated. The client's
+    ``max_wait`` still caps any one wait.
     Exhausted quotas are never retried: waiting does not refill them.
 
     :param attempts: Retries after a failure of a type in ``on``. ``0`` never retries.

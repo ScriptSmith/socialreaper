@@ -678,8 +678,8 @@ class Client:
         :param cls: The class of the error, chosen by the status if not given.
         :param message: What went wrong, in the API's words where it has some.
         :param code: The API's own code for the error.
-        :param retry_after: Seconds to wait before the next request, if the
-            client is throttled. Read from the ``Retry-After`` header if not given.
+        :param retry_after: Seconds to wait before the next request, as the API
+            states them. Read from the ``Retry-After`` header if not given.
         """
         if cls is None:
             cls = _error_class(response.status)
@@ -851,12 +851,14 @@ class Client:
 
             if isinstance(error, RateLimitError) and not isinstance(error, QuotaExceededError):
                 throttles += 1
-                # A stated wait of next to nothing, such as Retry-After: 0 or a
-                # reset time that the local clock puts in the past, is taken
-                # once. After that the growing wait applies. Platforms round
-                # such waits up to a second, so a second counts as nothing.
-                if error.retry_after is None or (throttles > 1 and error.retry_after <= 1.0):
-                    error.retry_after = min(300.0, 5.0 * 2 ** (throttles - 1))
+                # A stated wait is believed once, whatever it is: it can be next
+                # to nothing, such as Retry-After: 0 or a reset time that the
+                # local clock puts in the past. If the request is throttled
+                # again, it was too short, and the growing wait is the least.
+                least = min(300.0, 5.0 * 2 ** (throttles - 1))
+                if throttles == 1 and error.retry_after is not None:
+                    least = 1.0
+                error.retry_after = max(error.retry_after or 0.0, least)
                 pause = self.retry(error, throttles)
                 hold = error.retry_after if pause is None else max(pause, error.retry_after)
                 # Blocking the limiter first means later requests wait, or fail

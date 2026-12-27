@@ -858,8 +858,7 @@ class GitHub(Client):
         """Seconds until the exhausted limit of a response refills."""
         if response.headers.get("x-ratelimit-remaining") != "0":
             return None
-        wait = self._until(response.headers.get("x-ratelimit-reset"))
-        return None if wait is None else wait + 1.0
+        return self._until(response.headers.get("x-ratelimit-reset"))
 
     def _secondary_wait(self, response: Response) -> float:
         # GitHub's rule: Retry-After if sent, else the reset time if the

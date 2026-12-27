@@ -495,12 +495,7 @@ class Mastodon(Client):
         if response.status == 429:
             # No Retry-After: the window ends at X-RateLimit-Reset.
             wait = self._reset_after(response)
-            return self._failure(
-                response,
-                RateLimitError,
-                message=message,
-                retry_after=None if wait is None else max(wait, 1.0),
-            )
+            return self._failure(response, RateLimitError, message=message, retry_after=wait)
         if response.status == 422 and "authenticated user" in message.lower():
             # How the API says "sign in first", for example on a public
             # timeline that the instance has closed to visitors.

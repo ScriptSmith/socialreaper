@@ -610,12 +610,7 @@ class Twitch(Client):
             wait = None
             if response.headers.get("ratelimit-remaining") == "0":
                 wait = self._until(response.headers.get("ratelimit-reset"))
-            return self._failure(
-                response,
-                RateLimitError,
-                message=message,
-                retry_after=None if wait is None else max(wait, 1.0),
-            )
+            return self._failure(response, RateLimitError, message=message, retry_after=wait)
         if response.status == 401 and message.lower().startswith("missing scope"):
             # A token that is valid but not allowed; a new app token would not help.
             return self._failure(response, ForbiddenError, message=message)

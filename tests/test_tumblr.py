@@ -496,6 +496,13 @@ def test_throttling_without_a_spent_window_waits_a_minute():
     assert clock.sleeps == [60.0, 60.0]
 
 
+def test_throttling_that_says_to_go_on_at_once_backs_off():
+    throttled = failure(429, "Limit Exceeded", [LIMIT_EXCEEDED], headers={"Retry-After": "0"})
+    client, _, clock = offline(throttled, throttled, ok({"blog": {"name": "staff"}}))
+    assert client.blog("staff").collect() == [{"name": "staff"}]
+    assert clock.sleeps == [1.0, 10.0]
+
+
 def test_an_empty_hourly_window_delays_the_next_request():
     client, _, clock = offline(
         ok({"blog": {"name": "a"}}, allowance(hour=(0, 30))), ok({"blog": {"name": "b"}})

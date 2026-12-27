@@ -584,19 +584,19 @@ def test_each_wait_for_a_rate_limit_is_logged_once(fetch, caplog):
     caplog.set_level(logging.INFO, logger="socialreaper")
     client, server, clock = toy()
     reset = {"x-remaining": "0", "x-reset": str(client._time() + 60)}
-    server.failures += [(429, {"Retry-After": "6"}), (429, {"Retry-After": "2"}), (429, reset)]
+    server.failures += [(429, {"Retry-After": "6"}), (429, {"Retry-After": "12"}), (429, reset)]
     fetch(client, "posts")
     # A window that a response closes without a throttle has its own line.
     client._limiter.block(90.0, client._clock())
     fetch(client, "posts")
     assert caplog.messages == [
         "toy: throttled; waiting 6s",
-        "toy: throttled; waiting 2s",
+        "toy: throttled; waiting 12s",
         # The API gave a longer wait in its headers than the client's own.
-        "toy: throttled; waiting 52s",
+        "toy: throttled; waiting 42s",
         "toy: waiting 90s for the rate limit",
     ]
-    assert clock.sleeps == [6.0, 2.0, 52.0, 90.0]
+    assert clock.sleeps == [6.0, 12.0, 42.0, 90.0]
 
 
 def test_a_throttle_that_ends_the_run_is_not_logged_as_a_wait(caplog):
@@ -705,27 +705,27 @@ def test_throttling_without_retry_after_backs_off():
     assert clock.sleeps == [5.0, 10.0]
 
 
-def test_a_throttle_that_asks_for_no_wait_backs_off_from_the_second_time():
+@pytest.mark.parametrize(
+    ("stated", "sleeps"),
+    [
+        ("0", [1.0, 10.0, 20.0, 40.0]),
+        ("Tue, 14 Nov 2023 22:14:20 GMT", [1.0, 10.0, 20.0, 40.0]),
+        ("0.5", [1.0, 10.0, 20.0, 40.0]),
+        ("1", [1.0, 10.0, 20.0, 40.0]),
+        # No wait is too long to count as one that did not help.
+        ("2", [2.0, 10.0, 20.0, 40.0]),
+        ("15", [15.0, 15.0, 20.0, 40.0]),
+        ("60", [60.0, 60.0, 60.0, 60.0]),
+    ],
+)
+def test_a_throttle_that_a_stated_wait_does_not_end_backs_off(stated, sleeps):
     client, server, clock = toy()
-    server.failures.extend([(429, {"Retry-After": "0"})] * 3)
-    client.fetch("posts")
-    assert clock.sleeps == [10.0, 20.0]
-
-    client, server, clock = toy()
-    server.failures.extend([(429, {"Retry-After": "0.5"})] * 5)
+    clock.now = 1_800_000_000.0
+    server.failures.extend([(429, {"Retry-After": stated})] * 5)
     with pytest.raises(RateLimitError):
         client.fetch("posts")
-    assert clock.sleeps == [0.5, 10.0, 20.0, 40.0]
+    assert clock.sleeps == sleeps
     assert len(server.paths) == 5
-
-
-def test_a_throttle_that_asks_for_a_second_backs_off_from_the_second_time():
-    # Platforms round a wait that has already passed up to a second.
-    client, server, clock = toy()
-    server.failures.extend([(429, {"Retry-After": "1"})] * 5)
-    with pytest.raises(RateLimitError):
-        client.fetch("posts")
-    assert clock.sleeps == [1.0, 10.0, 20.0, 40.0]
 
 
 def test_endless_throttling_gives_up():

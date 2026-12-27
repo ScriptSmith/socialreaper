@@ -598,7 +598,9 @@ class Tumblr(Client):
                 return self._failure(response, RateLimitError, message=message, retry_after=hour[1])
             # Neither allowance is used up: a limit per address or per endpoint,
             # which has no headers. They are counted by the minute.
-            wait = self._retry_after(response) or 60.0
+            wait = self._retry_after(response)
+            if wait is None:
+                wait = 60.0
             return self._failure(response, RateLimitError, message=message, retry_after=wait)
         if response.status == 401 and (code == _LOGIN_REQUIRED or windows):
             # Tumblr only reports the allowances of a key it accepted, so this

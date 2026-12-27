@@ -275,8 +275,8 @@ says whether to send the request again. See [](#identifiers-the-service-changes)
 `_failure(response, SomeError, message=..., code=...)` makes an error and returns
 it, so write `return` in `_error` and `raise` elsewhere. Without a class it
 chooses one by the status. When a response throttles the client, `retry_after`
-is how many seconds to wait. It is read from the `Retry-After` header unless you
-give it, which an API that says so in the body needs:
+is how many seconds the API says to wait. It is read from the `Retry-After` header
+unless you give it, which an API that says so in the body needs:
 
 ```python
 def _error(self, response):
@@ -285,6 +285,21 @@ def _error(self, response):
         return self._failure(response, RateLimitError, retry_after=body["seconds"])
     return super()._error(response)
 ```
+
+Give the wait as the API states it, or `None` if it states none, and do not round it
+or add to it. The client decides how long to wait:
+
+- The first time a request is throttled, it waits as long as the API states, and at
+  least a second. If the API states nothing, it waits 5 seconds.
+- When the same request is throttled again, it waits 10 seconds, then 20, doubling
+  up to 5 minutes, or as long as the API states if that is longer.
+
+So a wait of 0 is not the same as `None`. It says that the request can be sent
+again now, and so does a reset time that has passed, for which `_until` gives 0. The
+client believes it once. If the response states no wait but the API's documentation
+does, such as GitHub's "at least one minute", give that one. If an API has several
+limits, a reset time counts only when the limit that it belongs to is used up. With
+requests left, something else throttled the client, and the wait is `None`.
 
 An API can repeat a credential in the text of an error. `_failure` hides it, and so
 does the client for any error that `_error` returns or an auth's `acquire`

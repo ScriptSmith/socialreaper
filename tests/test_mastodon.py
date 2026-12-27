@@ -576,6 +576,14 @@ def test_throttling_without_a_date_header_uses_the_local_clock():
     assert sleeps(client) == [30.0]
 
 
+def test_throttling_by_a_window_that_has_ended_backs_off():
+    ended = {"X-RateLimit-Reset": "2026-12-16T07:55:00Z", "Date": "Wed, 16 Dec 2026 07:55:01 GMT"}
+    throttled = json_response({"error": "Too many requests"}, 429, ended)
+    client, _ = offline(throttled, throttled, json_response({"id": "1"}))
+    assert client.account("someone").collect() == [{"id": "1"}]
+    assert sleeps(client) == [1.0, 10.0]
+
+
 def test_throttling_without_any_headers_backs_off():
     # Akkoma and Pleroma answer like this.
     client, _ = offline(json_response({"error": "Throttled"}, 429), json_response({"id": "1"}))

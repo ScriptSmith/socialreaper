@@ -73,7 +73,7 @@ class ApiError(SocialReaperError):
     :ivar status: HTTP status code, or ``None`` if there was no response.
     :ivar code: The platform's own error code or reason, if it gave one.
     :ivar retry_after: Seconds until the API says to try again, if known.
-        When the API throttles without saying, the client's own backoff.
+        For a throttled request, the client's own backoff if that is longer.
     :ivar checkpoint: Where the query had got to, when raised during iteration.
     """
 

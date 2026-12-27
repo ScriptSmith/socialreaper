@@ -628,8 +628,15 @@ def test_a_used_up_window_waits_until_it_resets():
         ]
     )
     assert client.events().collect() == [{"id": "1"}]
-    # One second past the reset time, as GitHub's own clients do.
-    assert sleeps(client) == [31.0]
+    assert sleeps(client) == [30.0]
+
+
+def test_a_window_that_the_local_clock_puts_in_the_past_backs_off():
+    client, transport = offline()
+    spent = json_response(RATE_LIMIT_EXCEEDED, 403, limit_headers(client, 0, -30))
+    transport._queue.extend([spent, spent, json_response([{"id": "1"}])])
+    assert client.events().collect() == [{"id": "1"}]
+    assert sleeps(client) == [1.0, 10.0]
 
 
 def test_a_window_that_resets_too_far_off_raises_instead():
@@ -637,7 +644,7 @@ def test_a_window_that_resets_too_far_off_raises_instead():
     transport._queue.append(json_response(RATE_LIMIT_EXCEEDED, 429, limit_headers(client, 0, 3000)))
     with pytest.raises(RateLimitError, match="API rate limit exceeded") as caught:
         client.events().collect()
-    assert caught.value.retry_after == 3001.0
+    assert caught.value.retry_after == 3000.0
     assert sleeps(client) == []
     assert len(transport.requests) == 1
 
@@ -1249,7 +1256,7 @@ def test_a_graphql_rate_limit_arrives_as_200_and_is_waited_out():
     assert client.graphql("query { viewer { login } }").collect() == [
         {"viewer": {"login": "octocat"}}
     ]
-    assert sleeps(client) == [41.0]
+    assert sleeps(client) == [40.0]
 
 
 def test_the_other_shape_of_a_graphql_rate_limit_is_waited_out():
@@ -1273,7 +1280,7 @@ def test_the_other_shape_of_a_graphql_rate_limit_is_waited_out():
     assert client.graphql("query { viewer { login } }").collect() == [
         {"viewer": {"login": "octocat"}}
     ]
-    assert sleeps(client) == [41.0]
+    assert sleeps(client) == [40.0]
 
 
 def test_a_graphql_rate_limit_with_points_left_waits_a_minute():

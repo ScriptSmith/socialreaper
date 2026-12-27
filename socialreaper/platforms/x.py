@@ -556,7 +556,7 @@ class X(Client):
             prefix = "x-app-limit-24hour" if daily else "x-rate-limit"
             if not _left(response.headers.get(f"{prefix}-remaining")):
                 wait = self._until(response.headers.get(f"{prefix}-reset"))
-        return None if wait is None else max(wait, 1.0)
+        return wait
 
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]

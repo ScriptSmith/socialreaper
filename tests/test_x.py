@@ -467,6 +467,17 @@ def test_throttling_without_retry_after_waits_for_the_window():
     assert client._sleep.__self__.sleeps == [30.0]
 
 
+@pytest.mark.parametrize(
+    "headers",
+    [{"retry-after": "0"}, {"x-rate-limit-remaining": "0", "x-rate-limit-reset": "900000"}],
+)
+def test_throttling_that_says_to_go_on_at_once_backs_off(headers):
+    throttled = json_response(THROTTLED_OLD_STYLE, 429, headers)
+    client, _ = offline(throttled, throttled, json_response(page("1")))
+    assert client.search("python", limit=10).collect() == [{"id": "1"}]
+    assert client._sleep.__self__.sleeps == [1.0, 10.0]
+
+
 def test_a_daily_limit_is_waited_for_until_it_resets():
     client, transport = offline(max_wait=None)
     now = client._time()
