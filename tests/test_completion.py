@@ -335,8 +335,8 @@ def test_the_command_that_prints_the_scripts():
 @pytest.mark.parametrize(
     ("words", "message"),
     [
-        ("tcsh", "completion is for bash, zsh or fish, not 'tcsh'"),
-        ("bash zsh", "completion has no place for 'zsh'; it takes the name of one shell"),
+        ("tcsh", "SHELL is one of bash, zsh, fish, not 'tcsh'"),
+        ("bash zsh", "completion has no place for 'zsh'; it takes SHELL"),
         ("bash -o x", "completion has no --output; write > FILE after it"),
     ],
 )

@@ -451,7 +451,7 @@ def note_steps(cls: type) -> None:
 _NOTING: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
 
 
-def _signature(function: FunctionType) -> inspect.Signature:
+def _signature(function: Callable[..., Any]) -> inspect.Signature:
     """The signature of a method, also while the class it returns is still being made.
 
     From Python 3.14 on annotations are evaluated when they are asked for, and

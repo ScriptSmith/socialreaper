@@ -735,8 +735,12 @@ An argument that takes only `bool` is an option without a value, `--loud` and
 `--no-loud`, also when it has no default. One that can be `None` takes the word
 `none` for it, or only `None` if it takes text too. It makes no difference
 whether you write `int | None` or `Optional[int]`, use a type alias or
-`Annotated`, or import `annotations` from `__future__`. A type that only a type
-checker imports is unknown to the command, which then passes on the text.
+`Annotated`, or import `annotations` from `__future__`.
+
+A word is read as `str`, `int`, `float`, `bool`, a value of a `Literal`, `None`, or
+several of those, and a mapping is a JSON object on the line. A date stays
+text, and so does the word for an argument with any other type, or with one that
+only a type checker imports.
 
 Help prints the first paragraph of the class docstring, and as an example the
 first indented line in it that starts with `socialreaper`:

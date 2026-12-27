@@ -1435,6 +1435,30 @@ def test_the_command_reads_types_with_and_without_the_future_import(start, monke
     assert re.search(r"^  --n N +Default: 3.$", out, re.MULTILINE)
 
 
+@pytest.mark.parametrize("start", ["from __future__ import annotations", ""])
+@pytest.mark.parametrize("returned", ["Threads", "toy.Posts"])
+def test_a_step_can_return_a_query_class_that_has_another_name_in_its_module(
+    start, returned, monkeypatch
+):
+    text = f"""{start}
+import {Toy.__module__} as toy
+from {Toy.__module__} import Posts as Threads
+
+
+class Forum(toy.Toy):
+    def threads(self) -> {returned}:
+        return self.posts()
+"""
+    module = types.ModuleType("forum")
+    monkeypatch.setitem(sys.modules, "forum", module)
+    exec(compile(text, "forum.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
+    out, err = io.StringIO(), io.StringIO()
+    words = ["toy", "threads", "comments", "--help"]
+    status = main(words, platforms={"toy": module.Forum}, stdout=out, stderr=err)
+    assert status == 0, err.getvalue()
+    assert out.getvalue().startswith("usage: ... comments ")
+
+
 def test_flow_and_state_are_public_and_work_at_run_time():
     import socialreaper.query as query
 

@@ -406,7 +406,7 @@ def test_only_an_option_that_takes_several_values_can_be_repeated(monkeypatch):
     status, out, err = run(*argv, platforms=tagging)
     assert (status, out) == (2, "")
     assert "--since takes one value" in err
-    assert clients[-1].server.paths == []
+    assert len(clients) == 1
 
 
 class Several(CliToy):
@@ -483,7 +483,7 @@ def test_words_a_step_has_no_place_for_are_refused(words, message):
     status, out, err = run("toy", *words, platforms={"toy": Several})
     assert (status, out) == (2, "")
     assert message in err
-    assert SERVERS[-1].paths == []
+    assert SERVERS == []
 
 
 def test_help_shows_which_steps_take_several_values():
@@ -620,7 +620,7 @@ def test_an_argument_without_a_name_has_no_option(words, message):
     status, out, err = run("toy", *words, platforms={"toy": ByPosition})
     assert (status, out) == (2, "")
     assert message in err
-    assert SERVERS[-1].paths == []
+    assert SERVERS == []
 
 
 @pytest.mark.parametrize("words", [["--tags", "a"], ["a", "--tags=b"], ["--tags", "a", "comments"]])
@@ -628,7 +628,7 @@ def test_an_argument_for_more_words_has_no_option(words):
     status, out, err = run("toy", "search", "x", *words)
     assert (status, out) == (2, "")
     assert "search has no option --tags: TAGS is given as a word" in err
-    assert SERVERS[-1].paths == []
+    assert SERVERS == []
 
 
 def test_help_offers_no_option_for_an_argument_without_a_name():
@@ -851,7 +851,7 @@ TEXT, MAYBE_TEXT = ["5", "true", "a", "None"], ["5", "true", "a", None]
         ("Region", TEXT),
         ("Region | None", MAYBE_TEXT),
         ("Optional[Region]", MAYBE_TEXT),
-        ("'Region' | None", MAYBE_TEXT),
+        ("'Region' | None", TEXT),
         ("Annotated[int, Region(3)]", NUMBER),
         ("not a type", TEXT),
     ],
@@ -1691,6 +1691,38 @@ def test_missing_credentials_have_an_exit_status_of_their_own(monkeypatch):
         assert message in err.getvalue()
 
 
+@pytest.mark.parametrize(
+    ("words", "message"),
+    [
+        ("posts --limit x", "--limit needs a whole number, not 'x'"),
+        ("posts comments --nope", "comments has no option --nope"),
+        ("posts -P=a=b", "posts has no option -P"),
+        ("posts --append", "--append needs -o FILE"),
+        ("fetch", "fetch needs a value for PATH"),
+        ("operations --select id", "operations lists operations, so it has no --select"),
+    ],
+)
+def test_a_mistake_in_the_line_comes_before_missing_credentials(words, message):
+    locked: dict[str, type[CliToy]] = {"locked": Locked}
+    status, out, err = run("locked", *words.split(), platforms=locked)
+    assert (status, out) == (2, "")
+    assert message in err
+    assert SERVERS == []
+    assert run("locked", "posts", platforms=locked)[0] == 4
+
+
+def test_a_step_that_returns_another_class_than_it_says_is_an_error():
+    class Mixed(CliToy):
+        def mixed(self) -> Posts:
+            posts: Any = self.user_posts(1, limit=1)
+            return posts
+
+    platforms: dict[str, type[CliToy]] = {"toy": Mixed}
+    assert run("toy", "mixed", platforms=platforms)[0] == 0
+    status, out, err = run("toy", "mixed", "comments", platforms=platforms)
+    assert (status, out, err) == (2, "", "socialreaper: comments is not a step of Query\n")
+
+
 def test_help_at_every_level():
     status, out, _ = run()
     assert status == 0
@@ -1804,14 +1836,21 @@ def test_a_platform_called_platforms_comes_first():
     assert "platforms:\n  platforms  Toy\n" in run(platforms=listing)[1]
 
 
-@pytest.mark.parametrize("words", ["posts", "toy", "-v posts", "--nope", "posts --help", "-- toy"])
-def test_the_list_of_platforms_takes_no_words(words):
+@pytest.mark.parametrize(
+    ("words", "problem"),
+    [
+        ("posts", "place for 'posts'; it takes no words"),
+        ("toy", "place for 'toy'; it takes no words"),
+        ("-v posts", "place for 'posts'; it takes no words"),
+        ("--nope", "option --nope"),
+        ("posts --help", "place for 'posts'; it takes no words"),
+        ("-- toy", "place for 'toy'; it takes no words"),
+    ],
+)
+def test_the_list_of_platforms_takes_no_words(words, problem):
     status, out, err = run("platforms", *words.split())
-    word = next(word for word in words.split() if word != "-v")
     assert (status, out) == (2, "")
-    assert err == (
-        f"socialreaper: platforms has no place for {word!r}; it only prints the list of platforms\n"
-    )
+    assert err == f"socialreaper: platforms has no {problem}\n"
 
 
 @pytest.mark.parametrize("words", ["--help", "-h", "-v", "--color never", "-v --help"])
@@ -2004,7 +2043,7 @@ def test_usage_errors_exit_with_2():
         (("toy", "posts", "-f", "json", "--append"), "--append needs -o FILE"),
         (("toy", "paginate", "posts", "--append", "-o", "-"), "--append needs -o FILE"),
         (("toy", "--colour", "red", "posts"), "toy has no setting --colour"),
-        (("toy", "fetch"), "fetch needs a path"),
+        (("toy", "fetch"), "fetch needs a value for PATH"),
         (("toy", "call", "posts/list", "oops"), "expected name=value, got 'oops'"),
         (("toy", "call", "posts/create"), "only reads"),
     ]:
@@ -2411,7 +2450,7 @@ def test_any_endpoint_commands_take_a_limit():
     assert len(lines(out)) == 1
     status, _, err = run("toy", "fetch", "posts", "--limit", "2")
     assert status == 2
-    assert "no --limit" in err
+    assert "fetch has no option --limit" in err
 
 
 @pytest.mark.parametrize(
@@ -2424,10 +2463,10 @@ def test_any_endpoint_commands_take_a_limit():
         (("fetch", "posts", "--q=a b"), "fetch has no option --q; write q=VALUE for an API"),
         (("fetch", "posts", "--access_token=SECRET"), "write access_token=VALUE for an API"),
         (("call", "posts/list", "-x"), "call has no option -x; write name=value for an API"),
-        (("operations", "--limit", "2"), "operations has no option --limit; put -- before"),
+        (("operations", "--limit", "2"), "operations has no option --limit"),
         (("operations", "--", "comments", "extra"), "operations has no place for 'extra'"),
-        (("fetch", "--limit", "2", "posts"), "fetch makes one request, so it has no --limit"),
-        (("paginate", "--limit", "2"), "paginate needs a path"),
+        (("fetch", "--limit", "2", "posts"), "fetch has no option --limit; write limit=VALUE for"),
+        (("paginate", "--limit", "2"), "paginate needs a value for PATH"),
         (("paginate", "posts", "--limit"), "--limit needs a value"),
         (("paginate", "posts", "--limit", "-o", "x.jsonl"), "--limit needs a value; write"),
         (("paginate", "posts", "--"), "-- needs a value after it"),
@@ -2438,7 +2477,7 @@ def test_any_endpoint_commands_refuse_options_they_do_not_have(argv, message):
     assert (status, out) == (2, ""), argv
     assert message in err
     assert "SECRET" not in err
-    assert SERVERS[-1].paths == []
+    assert SERVERS == []
 
 
 def test_any_endpoint_commands_take_words_that_start_with_a_dash_after_a_double_dash(monkeypatch):
@@ -2489,7 +2528,7 @@ def test_a_step_option_that_needs_a_number():
         status, out, err = run(*argv)
         assert (status, out) == (2, ""), argv
         assert f"needs a whole number, not '{argv[-1].rpartition('=')[2]}'" in err, (argv, err)
-        assert SERVERS[-1].paths == [], argv
+        assert SERVERS == [], argv
 
 
 def test_an_option_that_takes_a_fraction_refuses_what_is_not_finite():
@@ -2543,7 +2582,7 @@ def test_a_mapping_refuses_what_is_not_a_json_object(text):
         status, out, err = run("toy", "ask", "q", *words, platforms={"toy": Asking})
         assert (status, out) == (2, ""), words
         assert '--variables needs a JSON object, such as \'{"name": "value"}\', not ' in err
-        assert SERVERS[-1].paths == []
+        assert SERVERS == []
 
 
 def test_a_mapping_can_be_given_once():
@@ -3161,7 +3200,7 @@ def test_append_does_not_go_with_a_checkpoint(tmp_path):
         2,
         "socialreaper: --append cannot go with --checkpoint",
     )
-    assert SERVERS[-1].paths == []
+    assert SERVERS == []
     assert [file.name for file in tmp_path.iterdir()] == ["all.jsonl"]
 
 
@@ -3830,7 +3869,7 @@ def test_a_name_that_asks_for_another_format_is_refused(tmp_path, name):
         status, out, err = run("toy", *command.split(), "-o", name)
         assert (status, out) == (2, "")
         assert f"-o {name}: there is no {suffix} output, only jsonl, json and csv" in err
-        assert SERVERS[-1].paths == []
+        assert SERVERS == []
     assert list(tmp_path.iterdir()) == []
     # With -f nothing is taken from the name.
     assert run("toy", "posts", "--total=2", "-f", "csv", "-o", name)[0] == 0
@@ -3893,12 +3932,13 @@ def test_append_to_a_csv_needs_the_columns_and_the_same_header(tmp_path, tempora
     assert path.read_text() == once + once.partition("\n")[2]
 
     before = path.read_bytes()
+    SERVERS.clear()
     for more, problem in (
         ((), "--append to a CSV needs --select or --common"),
         (("--select", "id"), "p.csv does not start with the header 'id'"),
     ):
         status, _, err = run(*command, *more, "--append", platforms=TALKS)
-        assert (status, SERVERS[-1].paths) == (2, [])
+        assert (status, [server.paths for server in SERVERS if server.paths]) == (2, [])
         assert problem in err
     assert path.read_bytes() == before
     assert list(temporary.iterdir()) == []
@@ -4265,7 +4305,7 @@ def test_an_option_missing_its_value_does_not_take_the_next_option(monkeypatch):
         status, out, err = run(*argv)
         assert (status, out) == (2, ""), argv
         assert "--sort needs a value; write --sort=VALUE for one that starts with -" in err
-        assert clients[-1].server.paths == [], argv
+        assert clients == [], argv
     assert not Path("x.jsonl").exists()
     # A value that starts with a dash but names no option is still a value.
     for argv, sort in (
@@ -4377,7 +4417,7 @@ def test_a_first_word_that_could_be_a_search_or_a_step_is_refused(monkeypatch, b
     argv = ["toy", "search", *before, "comments", "--limit", "1"]
     status, out, err = run(*argv, platforms=searching)
     assert (status, out) == (2, "")
-    assert clients[-1].server.paths == []
+    assert clients == []
     assert "search: 'comments' is a step, and could also be the words to search for" in err
     # Both ways to write it that the message gives work.
     for words, searched, first in (

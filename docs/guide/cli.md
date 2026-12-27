@@ -359,7 +359,7 @@ Scripts can depend on these:
 | 1 | It failed and would fail again: something does not exist or is not allowed, the API refused the request, or `--skip-errors` skipped something and there was nothing to write. |
 | 2 | The command line is wrong, an argument or a setting has a value it cannot have, or the output or the checkpoint cannot be written. |
 | 3 | It stopped, and the same command can go on later: a quota or a spending cap is used up, a rate limit lasts longer than `--max-wait`, the network failed, or the API answered with a 5xx error after every retry. |
-| 4 | Credentials are missing, or the API did not accept them. |
+| 4 | Credentials are missing, or the API did not accept them. A mistake in the line is found first, and gives 2. |
 | 130 | Interrupted, by Ctrl-C, `kill` or a closed terminal. |
 | 141 | Whatever read the output stopped early, as `head` does. Nothing is printed, and with `--checkpoint` the items written before it are recorded. The rows of a CSV come all at once, so none of them are. |
 

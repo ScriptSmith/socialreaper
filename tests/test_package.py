@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import inspect
-import io
 import json
 import re
 import shlex
@@ -195,9 +194,9 @@ def test_help_of_a_platform_has_a_command_that_works_and_a_page_that_exists(name
     assert f"\nexample:\n  {example}\n" in out
     program, platform, *words = shlex.split(example)
     assert (program, platform) == ("socialreaper", name)
-    with pytest.raises(cli._Help) as shown:
-        cli._build(object.__new__(cls), cli._Words(words), io.StringIO(), dry=True)
-    assert isinstance(shown.value.target, Query)
+    line = cli._Line()
+    cli._Reader([platform, *words], {name: cls}, line).read()
+    assert line.steps[-1].query_class is not None
     assert f"https://socialreaper.readthedocs.io/en/latest/platforms/{name}.html" in out
     assert (ROOT / "docs" / "platforms" / f"{name}.md").is_file()
 
@@ -215,10 +214,8 @@ def test_steps_that_take_several_values_take_them_as_words():
                 ]
                 if not positional:
                     continue
-                calls = []
 
-                def record(*args, calls=calls, **kwargs):
-                    calls.append((args, kwargs))
+                def record(): ...
 
                 record.__module__ = method.__module__
                 record.__signature__ = signature.replace(parameters=parameters)  # ty: ignore[unresolved-attribute]
@@ -228,18 +225,18 @@ def test_steps_that_take_several_values_take_them_as_words():
                     if argument.takes_object:
                         words[place] = "{}"
                     words[place] = next(iter(argument.choices), words[place])
-                line, last = cli._Words(words), positional[-1]
+                read, last = cli._Step(step, cli._parameters(record), record), positional[-1]
+                reader = cli._Reader(words, {}, cli._Line())
                 kinds = eval(last.annotation, vars(module))  # noqa: S307 - the platform's own code
                 if any(get_origin(kind) is Iterable for kind in get_args(kinds)):
                     several.add(f"{name} {step}")
-                    cli._call_step(step, record, line)
-                    [(args, kwargs)] = calls
-                    assert (args[-1], kwargs) == (words[-3:], {}), step
+                    reader.read_arguments(read)
+                    assert (read.args[-1], read.kwargs) == (words[-3:], {}), step
                     usage = cli._method_help(step, record)[0]
                     assert f"{last.name.upper()} ..." in usage, step
                 else:
                     with pytest.raises(cli.UsageError, match="has no place for"):
-                        cli._call_step(step, record, line)
+                        reader.read_arguments(read)
     assert several >= {
         "bluesky posts",
         "bluesky profiles",

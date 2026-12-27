@@ -14,8 +14,7 @@ whatever the Python API has, the command has too.
 
 from __future__ import annotations
 
-import ast
-import builtins
+import collections.abc
 import contextlib
 import difflib
 import errno
@@ -23,6 +22,7 @@ import importlib
 import importlib.util
 import inspect
 import io
+import itertools
 import json
 import logging
 import math
@@ -37,6 +37,7 @@ import textwrap
 import threading
 import time
 import types
+import typing
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -45,9 +46,7 @@ from typing import (
     IO,
     Annotated,
     Any,
-    ForwardRef,
     Literal,
-    Optional,
     Union,
     cast,
     get_args,
@@ -77,17 +76,6 @@ from .query import (
 )
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 from .util import _is_async, _signature, get
-
-if sys.version_info >= (3, 12):
-    from typing import TypeAliasType as _TypeAlias
-else:
-
-    class _TypeAlias:
-        """No alias is one before ``type`` makes them."""
-
-
-if sys.version_info >= (3, 14):
-    from annotationlib import Format
 
 __all__ = ["main"]
 
@@ -246,11 +234,16 @@ def _status(error: SocialReaperError) -> int:
 
 
 class _Help(Exception):
-    """Help was asked for at this point of the command line."""
+    """Help was asked for, about the last thing that has been read."""
 
-    def __init__(self, target: object = None, name: str = "") -> None:
-        self.target = target
-        self.name = name
+
+class _Unfinished(UsageError):
+    """The line ends where a value has to come. Completion offers those that are listed."""
+
+    def __init__(self, message: str, choices: Collection[str] = (), *, is_file: bool = False):
+        super().__init__(message)
+        self.choices = choices
+        self.is_file = is_file
 
 
 @dataclass
@@ -273,138 +266,11 @@ class _Settings:
     env_file: str | None = None
     max_wait: float | None = None
     page_size: int | None = None
-    load: tuple[str, ...] = ()
+    #: These two are looked up before the line is read. See :func:`_ahead`.
+    load: str | None = None
+    version: bool = False
     verbose: int = 0
     quiet: bool = False
-    version: bool = False
-
-
-class _Words:
-    """The command line, consumed from the left, with the run-wide options picked out."""
-
-    def __init__(self, words: Sequence[str]) -> None:
-        self._words = list(words)
-        self.settings = _Settings()
-        #: The run-wide options with a value that have been read.
-        self._given: set[str] = set()
-        self._names = {name: (names, value) for names, value, _ in OPTIONS for name in names}
-
-    def __bool__(self) -> bool:
-        return bool(self._words)
-
-    def peek(self) -> str | None:
-        return self._words[0] if self._words else None
-
-    def take(self) -> str:
-        return self._words.pop(0)
-
-    def remaining(self) -> list[str]:
-        return list(self._words)
-
-    def turn_into_help(self) -> None:
-        """Read ``help WORDS``, which comes next, as ``WORDS --help``."""
-        self._words = [*self._words[1:], "--help"]
-
-    def value(self, option: str, options: Collection[str] | None = None) -> str:
-        """Consume the value that follows ``option``.
-
-        With ``options``, a word that names one of them, a run-wide option
-        or ``--`` is refused: the value is missing, and the word is meant as
-        what it names.
-        """
-        if not self._words:
-            raise UsageError(f"{option} needs a value")
-        word = self._words[0]
-        name = word.partition("=")[0]
-        if options is not None and (
-            name in self._names or name in options or re.fullmatch(r"--|-v{2,}", word)
-        ):
-            raise UsageError(
-                f"{option} needs a value; write {option}=VALUE for one that starts with -"
-            )
-        return self._words.pop(0)
-
-    def take_global(self, options: Collection[str] = ()) -> bool:
-        """Consume the next word if it is a run-wide option other than help.
-
-        ``options`` names the other options that could come next, which
-        cannot be the value of a run-wide option.
-        """
-        word = self.peek()
-        if word is None:
-            return False
-        if re.fullmatch(r"-v{2,}", word):
-            self.take()
-            self.settings.verbose += len(word) - 1
-            return True
-        name, separator, inline = word.partition("=")
-        known = self._names.get(name)
-        if known is None or name in ("-h", "--help"):
-            return False
-        names, placeholder = known
-        self.take()
-        field = names[-1].lstrip("-").replace("-", "_")
-        if placeholder is None and separator:
-            if field in ("verbose", "version"):
-                raise UsageError(f"{name} takes no value")
-            if inline.lower() not in _TRUE + _FALSE:
-                raise UsageError(f"{name} is true or false, not {inline!r}")
-            setattr(self.settings, field, inline.lower() in _TRUE)
-            return True
-        if placeholder is None:
-            current = getattr(self.settings, field)
-            setattr(
-                self.settings,
-                field,
-                current + 1 if isinstance(current, int) and not isinstance(current, bool) else True,
-            )
-            return True
-        if not separator and self.peek() in ("-h", "--help"):
-            # Help for this part of the line comes before the missing value.
-            return True
-        text = inline if separator else self.value(name, options)
-        if field == "load":
-            self.settings.load = (*self.settings.load, text)
-            return True
-        if field == "select":
-            _selection(text)
-            if self.settings.select is not None:
-                text = f"{self.settings.select},{text}"
-                _selection(text)
-            self.settings.select = text
-            return True
-        if field in self._given:
-            raise UsageError(f"{name} takes one value")
-        self._given.add(field)
-        value: Any = text
-        try:
-            if field in ("total", "page_size"):
-                value = int(text)
-            elif field == "max_wait":
-                value = float(text)
-        except ValueError:
-            raise UsageError(f"{name} needs a number, not {text!r}") from None
-        if field == "total" and value < 0:
-            raise _negative(name, text)
-        if field == "page_size" and value < 1:
-            raise UsageError(f"{name} needs a number of 1 or more, not {text!r}")
-        setattr(self.settings, field, value)
-        if field == "format" and text not in FORMATS:
-            raise UsageError(f"--format is one of {', '.join(FORMATS)}, not {text!r}")
-        if field in ("pretty", "color", "progress") and text not in WHEN:
-            raise UsageError(f"{name} is one of {', '.join(WHEN)}, not {text!r}")
-        return True
-
-    def skip_globals(self) -> None:
-        while self.take_global():
-            pass
-
-    def value_of(self, parameter: _Parameter, option: str, options: Collection[str]) -> Any:
-        """Consume and convert the value that follows ``option``, which gives ``parameter``."""
-        return self.convert(parameter, self.value(option, options))
-
-    def convert(self, parameter: _Parameter, text: str) -> Any:
-        return parameter.convert(text)
 
 
 # -- reading the Python API ---------------------------------------------------------
@@ -435,28 +301,10 @@ def _module(function: Callable[..., Any]) -> types.ModuleType | None:
     return sys.modules.get(getattr(function, "__module__", "") or "")
 
 
-def _signature_of(function: Callable[..., Any]) -> inspect.Signature:
-    """The signature of a method, with its annotations as types or as text.
-
-    From Python 3.14 on annotations are evaluated when they are asked for, and
-    they can name what is only imported for a type checker. They are all text
-    then, as they are in a module that imports ``annotations`` from ``__future__``.
-    """
-    if sys.version_info >= (3, 14):
-        try:
-            return inspect.signature(function)
-        except Exception:
-            return inspect.signature(function, annotation_format=Format.STRING)
-    return inspect.signature(function)
-
-
 def _query_class(function: Callable[..., Any]) -> type[Query[Any]] | None:
     """The query class a method returns, read from its return annotation."""
-    module = _module(function)
-    annotation = _signature_of(function).return_annotation
-    name = annotation if isinstance(annotation, str) else getattr(annotation, "__name__", "")
-    name = str(name).split("[", 1)[0].rsplit(".", 1)[-1]
-    cls = getattr(module, name, None) if module else None
+    hint = _hint(_signature(function).return_annotation, _module(function))
+    cls = get_origin(hint) or hint
     return cls if isinstance(cls, type) and issubclass(cls, Query) else None
 
 
@@ -537,12 +385,6 @@ def _explain_missing_steps(
     stderr.write(f"socialreaper: {', '.join(missing)} {text} say so, as in -> Query[Item]\n")
 
 
-def _next_steps(method: Callable[..., Any]) -> list[str]:
-    """Names of the steps that can follow ``method``."""
-    cls = _query_class(method)
-    return [_command(step) for step in _step_names(cls)] if cls is not None else []
-
-
 def _on_the_line(match: re.Match[str]) -> str:
     """What the line calls the method that ``match`` names: an option or a step."""
     name = _command(match[match.lastindex or 0])
@@ -607,156 +449,86 @@ def _param_docs(obj: object) -> dict[str, str]:
 
 
 #: The types that a parameter that takes a single value can be annotated with.
-_SINGLE: dict[str, type] = {
-    "int": int,
-    "float": float,
-    "bool": bool,
-    "str": str,
-    "None": type(None),
-    "datetime": datetime,
-    "date": date,
-}
+_SINGLE = {int, float, bool, str, type(None), datetime, date}
 
 #: The types that a parameter that takes any number of values can be annotated with.
-_SEVERAL: dict[str, type] = {
-    kind.__name__: kind for kind in (Iterable, Collection, Sequence, list, tuple, set, frozenset)
-}
+_SEVERAL = {Iterable, Collection, Sequence, list, tuple, set, frozenset}
 
 #: The types that a parameter that takes a JSON object can be annotated with.
-_OBJECTS: dict[str, type] = {kind.__name__: kind for kind in (Mapping, dict)}
+_OBJECTS = {Mapping, dict}
 
 #: What an annotation can name although its module does not have it, as when it
 #: is imported for a type checker only.
 _KNOWN: dict[str, Any] = {
-    **_SINGLE,
-    **_SEVERAL,
-    **_OBJECTS,
-    "Annotated": Annotated,
-    "Any": Any,
-    "Literal": Literal,
-    "Optional": Optional,
-    "Union": Union,
+    **vars(typing),
+    **vars(collections.abc),
+    "collections": collections,
+    "date": date,
+    "datetime": datetime,
+    "typing": typing,
 }
-
-
-class _Missing(type):
-    """Lets :class:`_Unresolved` stand wherever a name can in an annotation."""
-
-    def __getattr__(cls, name: str) -> Any:
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return _KNOWN.get(name, cls)
-
-    def __getitem__(cls, item: Any) -> Any:
-        return types.GenericAlias(cls, item)
-
-    def __call__(cls, *args: Any, **kwargs: Any) -> Any:
-        return cls
-
-
-class _Unresolved(metaclass=_Missing):
-    """In place of a type that is not there when the code runs."""
-
 
 #: Marks a union that an annotation has by its name, as ``When`` is one.
 _ALIAS = object()
 
 
-class _Names(dict[str, Any]):
-    """The names in the module of an annotation, and something for each that it does not have."""
+class _Unknown:
+    """In place of a type that is not there when the code runs, or of what is no class."""
 
-    def __getitem__(self, name: str) -> Any:
-        value = super().__getitem__(name)
+    def __init__(self, *args: Any) -> None:
+        """What it is made with is for the type checker too, as in ``Annotated[int, Over(3)]``."""
+
+
+def _hint(annotation: Any, module: object) -> Any:
+    """The type that an annotation of a method in ``module`` stands for."""
+    names = {**_KNOWN, **(vars(module) if module is not None else {})}
+    for name, value in names.items():
         if get_origin(value) in (Union, types.UnionType):
-            return cast("Any", Annotated)[value, _ALIAS]
-        return value
-
-    def __missing__(self, name: str) -> Any:
-        return _KNOWN.get(name) or getattr(builtins, name, _Unresolved)
-
-
-def _evaluated(text: str, module: object) -> list[Any]:
-    """The type that an annotation in text stands for, or the parts of a union, which can be text."""
-    names = _Names(vars(module) if module is not None else {})
-    with contextlib.suppress(Exception):
-        return [eval(text, {}, names)]  # noqa: S307 - the module's own code
-    try:
-        tree = ast.parse(text, mode="eval").body
-    except SyntaxError:
-        return [_Unresolved]
-    if isinstance(tree, ast.BinOp):
-        # Python cannot evaluate "Region" | None with the quotes.
-        return [ast.unparse(tree.left), ast.unparse(tree.right)]
-    return [_Unresolved]
+            names[name] = cast("Any", Annotated)[value, _ALIAS]
+    holder = types.SimpleNamespace(__annotations__={"it": annotation})
+    while True:
+        try:
+            return typing.get_type_hints(holder, names, include_extras=True)["it"]
+        except NameError as exc:
+            if exc.name in names:
+                return _Unknown
+            names[exc.name] = _Unknown
+        except Exception:
+            return _Unknown
 
 
-def _value(alias: Any) -> Any:
-    """What an alias made with ``type`` stands for, which Python evaluates when it is asked for."""
-    try:
-        return alias.__value__
-    except Exception:
-        return _Unresolved
+def _kinds(hint: Any, within: tuple[Any, ...] = ()) -> Iterator[tuple[Any, bool]]:
+    """The types that ``hint`` is made of, each with whether a word is turned into it.
 
+    One that an alias has next to ``str`` is not: the methods that take a
+    ``When`` or several ids read the text themselves.
 
-@dataclass
-class _Takes:
-    """What an annotation says that a parameter takes."""
-
-    #: What a value can be, apart from a listed one or a mapping. ``object`` is
-    #: for what is no class.
-    types: set[Any] = field(default_factory=set)
-    #: Those that a word is turned into. One that an alias has next to ``str`` is
-    #: not: the methods that take a ``When`` or several ids read the text themselves.
-    reads: set[Any] = field(default_factory=set)
-    choices: dict[str, Any] = field(default_factory=dict)
-    several: bool = False
-    mapping: bool = False
-
-
-def _takes(annotation: Any, module: object, within: Collection[Any] = ()) -> _Takes:
-    """Read an annotation, given as a type or as text from ``module``.
-
-    :param within: The names being read already. A type alias can name itself.
+    :param within: The aliases being read already. One can name itself.
     """
-    takes, named = _Takes(), {*within}
-    waiting = [(annotation, False)]
-    while waiting:
-        kind, as_text = waiting.pop(0)
-        if isinstance(kind, ForwardRef):
-            kind = kind.__forward_arg__
-        origin, args = get_origin(kind), get_args(kind)
-        is_alias = origin is Annotated and any(note is _ALIAS for note in args[1:])
-        if isinstance(kind, (str, _TypeAlias)):
-            if kind in named:
-                continue
-            named.add(kind)
-            if isinstance(kind, str):
-                waiting += [(part, as_text) for part in _evaluated(kind, module)]
-                continue
-            is_alias, origin, args = True, Annotated, (_value(kind),)
-        if origin is Annotated:
-            as_text = as_text or (is_alias and str in _takes(args[0], module, named).types)
-            waiting.append((args[0], as_text))
-        elif origin is Literal:
-            takes.choices.update((str(value), value) for value in args)
-        elif origin in (Union, types.UnionType):
-            waiting += [(part, as_text) for part in args]
-        elif (origin or kind) in _SEVERAL.values():
-            takes.several = True
-            waiting += [(part, as_text) for part in args]
-        elif (origin or kind) in _OBJECTS.values():
-            takes.mapping = True
-        elif kind is not ...:
-            one = type(None) if kind is None else origin or kind
-            one = one if isinstance(one, type) else object
-            takes.types.add(one)
-            if not as_text:
-                takes.reads.add(one)
-            waiting += [(part, as_text) for part in args]
-    if str in takes.types and {date, datetime} & takes.types:
-        # 20260101 is a date, and as a number a time in 1970.
-        takes.reads -= {int, float}
-    return takes
+    if hasattr(type(hint), "__value__"):
+        value: Any = _Unknown
+        with contextlib.suppress(Exception):
+            # Made with ``type``, which evaluates it when it is asked for.
+            value = hint.__value__
+        if hint not in within:
+            yield from _kinds(cast("Any", Annotated)[value, _ALIAS], (*within, hint))
+        return
+    origin, args = get_origin(hint), get_args(hint)
+    if origin is Annotated:
+        kinds = [*_kinds(args[0], within)]
+        is_text = _ALIAS in args and any(kind is str for kind, _ in kinds)
+        yield from ((kind, read and not is_text) for kind, read in kinds)
+    elif origin is Literal:
+        yield hint, True
+    elif origin in (Union, types.UnionType):
+        for part in args:
+            yield from _kinds(part, within)
+    else:
+        kind = origin or hint
+        yield kind if isinstance(kind, type) else _Unknown, True
+        if kind in _SEVERAL:
+            for part in args:
+                yield from _kinds(part, within)
 
 
 @dataclass(frozen=True, eq=False)
@@ -769,45 +541,62 @@ class _Parameter:
     name: str
     default: Any
     kind: Any
-    #: What a value can be: see :class:`_Takes`.
+    #: What a value can be, apart from a listed one or a mapping.
     types: frozenset[Any]
+    #: Those that a word is turned into. See :func:`_kinds`.
     reads: frozenset[Any]
     #: The values that its type lists, by how each is written. They are in a
     #: ``Literal``, which can be behind an alias or be what it takes several of.
     choices: Mapping[str, Any]
-    #: Whether those are all it takes, apart from ``None``.
-    fixed: bool
     #: Whether it takes a mapping, which is a JSON object on the command line.
     takes_object: bool
     #: Whether its type is for any number of values.
     several: bool
-    #: Whether it takes a single value, so that giving it twice is a mistake. One
-    #: not known to may take several.
-    takes_one: bool
-    #: Whether it takes nothing but true or false (or ``None``).
-    only_bool: bool
 
     @classmethod
     def of(cls, parameter: inspect.Parameter, module: object = None) -> _Parameter:
         """The record of a parameter. ``module`` is where its method was written."""
-        takes = _takes(parameter.annotation, module)
-        kinds, others = takes.types, takes.types - {type(None)}
-        choices = {} if _Unresolved in kinds else takes.choices
-        plain = not (takes.several or takes.mapping or takes.choices)
-        unannotated = parameter.annotation is parameter.empty
+        kinds = [*_kinds(_hint(parameter.annotation, module))]
+        listed = [kind for kind, _ in kinds if get_origin(kind) is Literal]
+        found = {kind for kind, _ in kinds}
+        types = found - {*listed} - _SEVERAL - _OBJECTS
+        reads = {kind for kind, is_read in kinds if is_read}
+        choices = {str(value): value for kind in listed for value in get_args(kind)}
+        if str in types and {date, datetime} & types:
+            # 20260101 is a date, and as a number a time in 1970.
+            reads -= {int, float}
         return cls(
             name=parameter.name,
             default=parameter.default,
             kind=parameter.kind,
-            types=frozenset(kinds),
-            reads=frozenset(takes.reads),
-            choices=choices,
-            fixed=bool(choices) and not others and not takes.mapping,
-            takes_object=takes.mapping,
-            several=takes.several,
-            takes_one=not takes.several and kinds <= {*_SINGLE.values()},
-            only_bool=(plain and others == {bool})
-            or (unannotated and isinstance(parameter.default, bool)),
+            types=frozenset(types),
+            reads=frozenset(reads),
+            choices={} if _Unknown in types else choices,
+            takes_object=not found.isdisjoint(_OBJECTS),
+            several=not found.isdisjoint(_SEVERAL),
+        )
+
+    @property
+    def fixed(self) -> bool:
+        """Whether the choices are all it takes, apart from ``None``."""
+        return bool(self.choices) and self.types <= {type(None)} and not self.takes_object
+
+    @property
+    def takes_one(self) -> bool:
+        """Whether it takes a single value, so that giving it twice is a mistake.
+
+        One not known to may take several.
+        """
+        return not self.several and self.types <= _SINGLE
+
+    @property
+    def only_bool(self) -> bool:
+        """Whether it takes nothing but true or false (or ``None``)."""
+        if self.several or self.takes_object or self.choices:
+            return False
+        kinds = self.types - {type(None)}
+        return kinds == {bool} or (
+            kinds == {inspect.Parameter.empty} and isinstance(self.default, bool)
         )
 
     @property
@@ -913,7 +702,7 @@ class _Parameter:
                 number = float(text)
                 if math.isfinite(number):
                     return number
-        if self.types <= {int, float, bool, type(None), _Unresolved, inspect.Parameter.empty}:
+        if self.types <= {int, float, bool, type(None), _Unknown, inspect.Parameter.empty}:
             kind = "a number" if fraction else "a whole number"
             raise UsageError(f"{self.called} needs {kind}, not {text!r}")
         return text
@@ -922,7 +711,7 @@ class _Parameter:
 def _parameters(function: Callable[..., Any]) -> list[_Parameter]:
     """The parameters of a method, as the command line has them."""
     module = _module(function)
-    return [_Parameter.of(p, module) for p in _signature_of(function).parameters.values()]
+    return [_Parameter.of(p, module) for p in _signature(function).parameters.values()]
 
 
 def _by_option(parameters: Iterable[_Parameter]) -> dict[str, _Parameter]:
@@ -944,178 +733,6 @@ def _collect(into: dict[str, Any], name: str, value: Any) -> None:
         into[name] = [*earlier, value] if isinstance(earlier, list) else [earlier, value]
     else:
         into[name] = value
-
-
-def _call_step(
-    name: str,
-    method: Callable[..., Any],
-    words: _Words,
-    *,
-    dry: bool = False,
-    cls: type[Client] | None = None,
-) -> Any:
-    """Read one step's arguments from the command line and call it.
-
-    ``cls`` is the platform's client class, for errors to say what is a
-    setting of it.
-
-    With ``dry``, the arguments are read and checked but the method is not
-    called: a blank object of the query class it returns stands in for its
-    result, which is all that help needs.
-    """
-    parameters = {p.name: p for p in _parameters(method)}
-    positional = [p for p in parameters.values() if p.has_place]
-    variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
-    takes_rest = bool(positional) and positional[-1].takes_rest
-    by_option = _by_option(parameters.values())
-    takes_extra = any(p.is_params for p in parameters.values())
-    known = {"-P", "--param", *_option_names(parameters.values())}
-    following = _next_steps(method)
-    args: list[Any] = []
-    kwargs: dict[str, Any] = {}
-    # The words behind args. Each positional parameter got its first value from one.
-    given: list[str] = []
-
-    while words:
-        word = words.peek() or ""
-        forced = False
-        if word in ("-h", "--help"):
-            raise _Help(method, name)
-        if word in ("-P", "--param"):
-            words.take()
-            key, value = _pair(words.value(word))
-            if not takes_extra:
-                raise UsageError(f"{name} takes no extra parameters")
-            _collect(kwargs.setdefault("params", {}), key, value)
-            continue
-        if word == "--":
-            # The word after -- is a value, even if it starts with a dash.
-            words.take()
-            if not words:
-                raise UsageError("-- needs a value after it")
-            word = words.peek() or ""
-            forced = True
-        elif word.startswith("-") and len(word) > 1 and not _looks_negative(word):
-            option, separator, inline = word.lstrip("-").partition("=")
-            negated = option.startswith("no-") and option[3:] in by_option
-            parameter = (
-                by_option.get(option[3:] if negated else option) if word.startswith("--") else None
-            )
-            if parameter is None or (negated and not parameter.is_flag):
-                if words.take_global(known):
-                    continue
-                if parameter is not None:
-                    raise UsageError(
-                        f"{name} has no option --{option}: --{option[3:]} is not a yes-or-no option"
-                    )
-                if word.startswith("--") and option in (_command(p.name) for p in positional):
-                    label = option.replace("-", "_").upper()
-                    raise UsageError(f"{name} has no option --{option}: {label} is given as a word")
-                given_as = word.partition("=")[0]
-                hint = _option_hint(given_as, known, cls, _query_class(method), words.remaining())
-                if not hint and takes_extra:
-                    hint = " (use -P name=value for raw API parameters)"
-                if positional and not word.startswith("--"):
-                    hint += "; put -- before a value that starts with -"
-                raise UsageError(f"{name} has no option {given_as}{hint}")
-            words.take()
-            if parameter.name in kwargs and parameter.takes_one:
-                raise UsageError(f"{parameter.option} takes one value")
-            if parameter in positional[: len(given)]:
-                word = given[positional.index(parameter)]
-                raise _given_twice(name, positional, parameter, word, after=False)
-            if negated:
-                if separator:
-                    raise UsageError(f"--{option} takes no value")
-                _collect(kwargs, parameter.name, False)
-            elif separator:
-                value = words.convert(parameter, inline)
-                _collect(kwargs, parameter.name, value)
-            elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
-                _collect(kwargs, parameter.name, True)
-            else:
-                if words.peek() in ("-h", "--help"):
-                    raise _Help(method, name)
-                value = words.value_of(parameter, word, known)
-                _collect(kwargs, parameter.name, value)
-            continue
-        filled = len(args)
-        if (
-            not forced
-            and _command(word) in following
-            and not _lacks_a_word(positional, filled, kwargs)
-        ):
-            if not (dry or args or kwargs) and _takes_search_words(positional):
-                raise UsageError(
-                    f"{name}: {word!r} is a step, and could also be the words to search for; "
-                    f'write "{name} -- {word}" to search for it, or "{name} --query \'\' {word}" '
-                    "for that step on everything"
-                )
-            break
-        if filled >= len(positional) and not takes_rest:
-            choices = f"; a step would be one of: {', '.join(following)}" if following else ""
-            choices += _did_you_mean(word, following)
-            raise UsageError(f"{name} has no place for {word!r}{choices}")
-        parameter = positional[min(filled, len(positional) - 1)]
-        if parameter.name in kwargs:
-            raise _given_twice(name, positional, parameter, word, after=True)
-        value = words.convert(parameter, words.take())
-        given.append(word)
-        if filled < len(positional) or variadic:
-            args.append(value)
-        else:
-            args[-1] = [*args[-1], value] if isinstance(args[-1], list) else [args[-1], value]
-    if isinstance(words, _Unfinished):
-        if not words:
-            raise _after_step(method, positional, len(args), kwargs)
-        return object.__new__(_query_class(method) or Query)
-    missing = [
-        p.name.upper() if p in positional else p.called
-        for p in parameters.values()
-        if p.required and p not in positional[: len(args)] and p.name not in kwargs
-    ]
-    if missing:
-        raise UsageError(f"{name} needs a value for {' and '.join(missing)}")
-    try:
-        _signature_of(method).bind(*args, **kwargs)
-    except TypeError as exc:
-        raise UsageError(f"{name}: {exc}") from exc
-    if dry:
-        return object.__new__(_query_class(method) or Query)
-    return method(*args, **kwargs)
-
-
-def _lacks_a_word(positional: Sequence[_Parameter], filled: int, given: Collection[str]) -> bool:
-    """Whether a step still needs a word, so that the next one is not read as another step.
-
-    :param filled: How many of ``positional`` have one.
-    :param given: The names of those given as options.
-    """
-    return any(p.required for p in positional[filled:] if p.name not in given)
-
-
-def _takes_search_words(positional: Sequence[_Parameter]) -> bool:
-    """Whether a step's first word is free text to search for, which could be any word."""
-    return bool(positional) and positional[0].name == "query" and str in positional[0].types
-
-
-def _given_twice(
-    step: str, positional: Sequence[_Parameter], parameter: _Parameter, word: str, *, after: bool
-) -> UsageError:
-    """The error for an argument given both as a word and as an option.
-
-    :param after: Whether the word came after the option.
-    """
-    label, option = parameter.name.upper(), parameter.option
-    several = parameter is positional[-1] and parameter.takes_rest
-    if after:
-        verb = "add to" if several else "be"
-        text = f"{word!r} would {verb} the {label} that {option} already gives"
-    else:
-        text = f"{word!r} already gives the {label}, so {option} cannot"
-    if several:
-        text += f"; give them all as words, or each with {option}"
-    return UsageError(f"{step}: {text}")
 
 
 def _option_names(parameters: Iterable[_Parameter]) -> set[str]:
@@ -1193,11 +810,462 @@ def _option_hint(
     known = {names[-1] for names, _, _ in OPTIONS} | set(here)
     if option in elsewhere and option not in known:
         return f"; it is {elsewhere[option]}"
-    near = _near(option.lstrip("-"), [name.lstrip("-") for name in {*known, *elsewhere}])
+    near = _near(option.lstrip("-"), [n[2:] for n in {*known, *elsewhere} if n.startswith("--")])
     if near is None:
         return ""
     where = "" if f"--{near}" in known else f" It is {elsewhere[f'--{near}']}."
     return f"; did you mean --{near}?{where}"
+
+
+# -- reading the line --------------------------------------------------------------
+
+#: The run-wide options, by each of their names: the long one, and what stands for the value.
+_RUN_WIDE = {name: (names[-1], value) for names, value, _ in OPTIONS for name in names}
+
+#: The values that some of them take, by what stands for them in the help.
+_LISTED = {"FORMAT": FORMATS, "WHEN": WHEN}
+
+
+def _taking(name: str, kind: Any = inspect.Parameter.POSITIONAL_ONLY, **rest: Any) -> _Parameter:
+    return _Parameter.of(inspect.Parameter(name, kind, **rest))
+
+
+#: The name=value words of the commands for any endpoint.
+_PAIRS = _taking("parameters", inspect.Parameter.VAR_POSITIONAL)
+_LIMIT = _taking("limit", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=int)
+#: The commands that are no steps, with what each takes. They are read as steps are.
+_COMMANDS = {
+    "platforms": [],
+    "completion": [
+        _taking("shell", default=None, annotation=Literal["bash", "zsh", "fish"]),
+    ],
+    "fetch": [_taking("path"), _PAIRS],
+    "paginate": [_taking("path"), _PAIRS, _LIMIT],
+    "operations": [_taking("search", default="")],
+    "call": [_taking("operation"), _PAIRS, _LIMIT],
+}
+
+
+@dataclass
+class _Step:
+    """A step of a query, or a command that is none, with the arguments that the line gives it."""
+
+    name: str
+    parameters: Sequence[_Parameter]
+    #: What it calls, unless it is a command.
+    method: Callable[..., Any] | None = None
+    args: list[Any] = field(default_factory=list)
+    kwargs: dict[str, Any] = field(default_factory=dict)
+    #: The words behind ``args``. Each place got its first value from one.
+    typed: list[str] = field(default_factory=list)
+
+    @property
+    def query_class(self) -> type[Query[Any]] | None:
+        """The class of the query it returns, which has the steps that can follow."""
+        return _query_class(self.method) if self.method is not None else None
+
+    @property
+    def options(self) -> set[str]:
+        """Its options, as they are on the line."""
+        extra = {"-P", "--param"} if self.method is not None else set()
+        return _option_names(self.parameters) | extra
+
+    @property
+    def takes_params(self) -> bool:
+        """Whether it takes any other parameter of the API with ``-P``."""
+        return any(p.is_params for p in self.parameters)
+
+    @property
+    def places(self) -> list[_Parameter]:
+        """The parameters that take a word that is no option."""
+        return [p for p in self.parameters if p.has_place]
+
+    @property
+    def place(self) -> _Parameter | None:
+        """The one that takes the next word. The last can take every word that is left."""
+        places = self.places
+        if len(self.args) < len(places):
+            return places[len(self.args)]
+        return places[-1] if places and places[-1].takes_rest else None
+
+    @property
+    def lacks_a_word(self) -> bool:
+        """Whether it still needs a word, so that the next one is not read as another step."""
+        return any(p.required for p in self.places[len(self.args) :] if p.name not in self.kwargs)
+
+    @property
+    def could_search(self) -> bool:
+        """Whether a step right after it could also be the words to search for."""
+        if self.args or self.kwargs or not self.places:
+            return False
+        return self.places[0].name == "query" and str in self.places[0].types
+
+    def given_twice(self, parameter: _Parameter, word: str | None = None) -> UsageError:
+        """The error for an argument given both as a word and as an option.
+
+        :param word: The word, if it came after the option.
+        """
+        label, option = parameter.name.upper(), parameter.option
+        several = parameter is self.places[-1] and parameter.takes_rest
+        if word is not None:
+            verb = "add to" if several else "be"
+            text = f"{word!r} would {verb} the {label} that {option} already gives"
+        else:
+            first = self.typed[self.places.index(parameter)]
+            text = f"{first!r} already gives the {label}, so {option} cannot"
+        if several:
+            text += f"; give them all as words, or each with {option}"
+        return UsageError(f"{self.name}: {text}")
+
+
+@dataclass
+class _Line:
+    """What a command line says. The run, the help and completion are made from this."""
+
+    settings: _Settings = field(default_factory=_Settings)
+    #: The run-wide options with a value that can be given once and have been.
+    given: set[str] = field(default_factory=set)
+    cls: type[Client] | None = None
+    #: The settings after the platform name, as arguments for its class.
+    arguments: dict[str, Any] = field(default_factory=dict)
+    #: The steps, or a single command.
+    steps: list[_Step] = field(default_factory=list)
+
+
+class _Reader:
+    """Reads a command line into a :class:`_Line`, once and from left to right.
+
+    It goes by the classes and the signatures of their methods. No step is
+    called and no client is made, so it needs no credentials.
+
+    :param lenient: Go past what is wrong with a value, such as a variable where
+        a number should be. Completion leaves that for the run to report.
+    """
+
+    def __init__(
+        self,
+        words: Iterable[str],
+        platforms: Mapping[str, type[Client]],
+        line: _Line,
+        *,
+        lenient: bool = False,
+    ) -> None:
+        self._words = list(words)
+        self._platforms = platforms
+        self._line = line
+        self._lenient = lenient
+        self._wants_help = False
+
+    def read(self) -> None:
+        """Read the whole line.
+
+        :raises _Help: Where the line has ``--help``, and at its end if it has the word ``help``.
+        """
+        self._skip_run_wide()
+        while self._next() == "help" and not _find_platform("help", self._platforms):
+            self._take_help()
+            self._skip_run_wide()
+        if self._next() is None:
+            return
+        name = self._words.pop(0)
+        platform = _find_platform(name, self._platforms)
+        if platform is not None:
+            self._line.cls = self._platforms[platform]
+            self._read_platform(self._line.cls)
+        elif name in ("platforms", "completion"):
+            self.read_arguments(_Step(name, _COMMANDS[name]))
+        elif name.startswith("-"):
+            raise _before_platform(name.partition("=")[0], self._words, self._platforms)
+        else:
+            meant = _did_you_mean(name, self._platforms)
+            raise UsageError(
+                f"no platform called {name!r}; choose from: {', '.join(self._platforms)}{meant}"
+            )
+
+    def _next(self) -> str | None:
+        """The next word, which stays where it is, or ``None`` at the end of the line."""
+        word = self._words[0] if self._words else None
+        if word in ("-h", "--help") or (word is None and self._wants_help):
+            raise _Help
+        return word
+
+    def _take_help(self) -> None:
+        """Consume the word ``help``, which asks for help about what comes after it."""
+        self._words.pop(0)
+        self._wants_help = not self._lenient
+
+    def _after(self, sign: str) -> str:
+        """Consume ``--`` or ``-P`` and the word after it, which is a value whatever it looks like."""
+        self._words.pop(0)
+        if not self._words:
+            raise _Unfinished(f"{sign} needs a value after it")
+        return self._words.pop(0)
+
+    def _value(
+        self,
+        option: str,
+        options: Collection[str],
+        choices: Collection[str] = (),
+        *,
+        is_file: bool = False,
+    ) -> str:
+        """Consume the value that follows ``option``.
+
+        A word that names one of ``options``, a run-wide option or ``--`` is
+        refused: the value is missing, and the word is meant as what it names.
+        """
+        word = self._next()
+        if word is None:
+            raise _Unfinished(f"{option} needs a value", choices, is_file=is_file)
+        name = word.partition("=")[0]
+        if name in _RUN_WIDE or name in options or re.fullmatch(r"--|-v{2,}", word):
+            raise UsageError(
+                f"{option} needs a value; write {option}=VALUE for one that starts with -"
+            )
+        return self._words.pop(0)
+
+    def _skip_run_wide(self) -> None:
+        while self._read_run_wide():
+            pass
+
+    def _read_run_wide(self, options: Collection[str] = ()) -> bool:
+        """Consume the next word if it is a run-wide option, and its value.
+
+        ``options`` names the other options that could come next, which
+        cannot be the value.
+        """
+        word = self._next() or ""
+        name, separator, text = word.partition("=")
+        if re.fullmatch(r"-v{2,}", word):
+            self._line.settings.verbose += len(self._words.pop(0)) - 1
+            return True
+        if name not in _RUN_WIDE or name in ("-h", "--help"):
+            return False
+        self._words.pop(0)
+        option, placeholder = _RUN_WIDE[name]
+        try:
+            if placeholder is None:
+                self._set_flag(name, option, text if separator else None)
+            else:
+                if not separator:
+                    listed = _LISTED.get(placeholder, ())
+                    text = self._value(name, options, listed, is_file=placeholder == "FILE")
+                self._set(name, option, placeholder, text)
+        except UsageError as exc:
+            if isinstance(exc, _Unfinished) or not self._lenient:
+                raise
+        return True
+
+    def _set_flag(self, name: str, option: str, text: str | None) -> None:
+        """Set a run-wide option that needs no value. ``name`` is what the line calls it."""
+        settings, setting = self._line.settings, _setting(option)
+        if text is not None and setting in ("verbose", "version"):
+            raise UsageError(f"{name} takes no value")
+        if text is not None and text.lower() not in _TRUE + _FALSE:
+            raise UsageError(f"{name} is true or false, not {text!r}")
+        if setting == "verbose":
+            settings.verbose += 1
+        else:
+            setattr(settings, setting, text is None or text.lower() in _TRUE)
+
+    def _set(self, name: str, option: str, placeholder: str, text: str) -> None:
+        """Set a run-wide option that has a value. ``name`` is what the line calls it."""
+        settings, setting = self._line.settings, _setting(option)
+        value: Any = text
+        if setting == "select":
+            _selection(text)
+            if settings.select is not None:
+                value = f"{settings.select},{text}"
+                _selection(value)
+        elif setting != "load":
+            if setting in self._line.given:
+                raise UsageError(f"{name} takes one value")
+            self._line.given.add(setting)
+        try:
+            if placeholder == "N":
+                value = int(text)
+            elif placeholder == "SECONDS":
+                value = float(text)
+        except ValueError:
+            raise UsageError(f"{name} needs a number, not {text!r}") from None
+        if setting == "total" and int(text) < 0:
+            raise _negative(name, text)
+        if setting == "page_size" and int(text) < 1:
+            raise UsageError(f"{name} needs a number of 1 or more, not {text!r}")
+        if text not in _LISTED.get(placeholder, (text,)):
+            raise UsageError(f"{option} is one of {', '.join(_LISTED[placeholder])}, not {text!r}")
+        setattr(settings, setting, value)
+
+    def _read_platform(self, cls: type[Client]) -> None:
+        """Read what follows the name of a platform."""
+        self._read_settings(cls)
+        if self._next() == "help" and "help" not in _step_names(cls):
+            self._take_help()
+            self._read_settings(cls)
+        word = self._next()
+        if word in _ENDPOINT_HELP:
+            self.read_arguments(_Step(self._words.pop(0), _COMMANDS[word]))
+            return
+        target: type = cls
+        while (word := self._next()) is not None:
+            steps, name = _steps(object.__new__(target)), _command(word)
+            if name not in steps:
+                meant = _did_you_mean(word, [*steps, *_ENDPOINT_HELP])
+                raise UsageError(
+                    f"{word!r} is not a starting point; choose from: "
+                    f"{', '.join(steps) or 'nothing'}{meant}"
+                )
+            self._words.pop(0)
+            step = _Step(name, _parameters(steps[name]), steps[name])
+            self.read_arguments(step)
+            target = step.query_class or Query
+        for step, following in itertools.pairwise(self._line.steps):
+            if step.could_search and not self._lenient:
+                raise UsageError(
+                    f"{step.name}: {following.name!r} is a step, and could also be the words to "
+                    f'search for; write "{step.name} -- {following.name}" to search for it, or '
+                    f"\"{step.name} --query '' {following.name}\" for that step on everything"
+                )
+
+    def _read_settings(self, cls: type[Client]) -> None:
+        """Read the settings after the platform name."""
+        settings = _settings_of(cls)
+        known = _option_names(settings)
+        while (word := self._next() or "").startswith("-"):
+            setting = _given_by(word, settings)
+            if setting is not None:
+                self._line.arguments[setting.name] = self._read_option(setting, known)
+            elif not self._read_run_wide(known):
+                given = word.partition("=")[0]
+                hint = _option_hint(given, known, cls, cls, self._words)
+                raise UsageError(f"{cls.name} has no setting {given}{hint}")
+
+    def _read_option(self, parameter: _Parameter, known: Collection[str]) -> Any:
+        """Consume the option that gives ``parameter``, and return the value."""
+        option, separator, text = self._words.pop(0).partition("=")
+        if option.lstrip("-") != _command(parameter.name):
+            if separator:
+                raise UsageError(f"{option} takes no value")
+            return False
+        if not separator:
+            if parameter.is_flag and (self._next() or "").lower() not in _TRUE + _FALSE:
+                return True
+            text = self._value(option, known, parameter.choices)
+        return self._convert(parameter, text)
+
+    def _convert(self, parameter: _Parameter, text: str) -> Any:
+        try:
+            return parameter.convert(text)
+        except UsageError:
+            if not self._lenient:
+                raise
+            return text
+
+    def read_arguments(self, step: _Step) -> None:
+        """Read the arguments of a step, up to the next one or the end of the line."""
+        self._line.steps.append(step)
+        known = step.options if step.method is not None else {"--limit"}
+        following = [_command(name) for name in _step_names(step.query_class or Query)]
+        while (word := self._next()) is not None:
+            option = _given_by(word, step.parameters)
+            if option is not None:
+                if option.name in step.kwargs and option.takes_one:
+                    raise UsageError(f"{option.option} takes one value")
+                if option in step.places[: len(step.args)]:
+                    raise step.given_twice(option)
+                _collect(step.kwargs, option.name, self._read_option(option, known))
+            elif word in ("-P", "--param") and step.method is not None:
+                pair = _pair(self._after(word))
+                if not step.takes_params:
+                    raise UsageError(f"{step.name} takes no extra parameters")
+                _collect(step.kwargs.setdefault("params", {}), *pair)
+            elif word == "--":
+                self._place(step, self._after(word), following)
+            elif word.startswith("-") and len(word) > 1 and not _looks_negative(word):
+                if not self._read_run_wide(known):
+                    raise self._no_option(step, word.partition("=")[0])
+            elif _command(word) in following and not step.lacks_a_word:
+                break
+            else:
+                self._place(step, self._words.pop(0), following)
+        missing = [
+            p.name.upper() if p.has_place else p.option
+            for p in step.parameters
+            if p.required and p not in step.places[: len(step.args)] and p.name not in step.kwargs
+        ]
+        if missing and not self._lenient:
+            raise UsageError(f"{step.name} needs a value for {' and '.join(missing)}")
+
+    def _place(self, step: _Step, word: str, following: Collection[str]) -> None:
+        """Take a word that is no option as the next argument of a step."""
+        parameter = step.place
+        if parameter is None:
+            takes = " and ".join(p.name.upper() for p in step.places) or "no words"
+            choices = f"a step would be one of: {', '.join(following)}" if following else ""
+            meant = _did_you_mean(word, following)
+            raise UsageError(
+                f"{step.name} has no place for {word!r}; {choices or f'it takes {takes}'}{meant}"
+            )
+        if parameter is _PAIRS:
+            _collect(step.kwargs.setdefault("params", {}), *_pair(word))
+            return
+        if parameter.name in step.kwargs:
+            raise step.given_twice(parameter, word)
+        value = self._convert(parameter, word)
+        step.typed.append(word)
+        if len(step.args) < len(step.places) or parameter.kind == parameter.kind.VAR_POSITIONAL:
+            step.args.append(value)
+        else:
+            earlier = step.args[-1]
+            step.args[-1] = [*(earlier if isinstance(earlier, list) else [earlier]), value]
+
+    def _no_option(self, step: _Step, option: str) -> UsageError:
+        """The error for an option that a step does not have.
+
+        It does not show the value, which can be a credential given in the wrong place.
+        """
+        text, name = f"{step.name} has no option {option}", option.lstrip("-")
+        is_long = option.startswith("--")
+        if is_long and name.startswith("no-") and name[3:] in _by_option(step.parameters):
+            return UsageError(f"{text}: --{name[3:]} is not a yes-or-no option")
+        if is_long and name in (_command(p.name) for p in step.places):
+            return UsageError(f"{text}: {name.replace('-', '_').upper()} is given as a word")
+        hint = _option_hint(option, step.options, self._line.cls, step.query_class, self._words)
+        if _PAIRS in step.parameters and "did you mean" not in hint:
+            # The API can have a parameter with the name of a setting.
+            hint += f"; write {f'{name}=VALUE' if is_long else 'name=value'} for an API parameter"
+        elif step.takes_params and not hint:
+            hint = " (use -P name=value for raw API parameters)"
+        if step.places and not is_long:
+            hint += "; put -- before a value that starts with -"
+        return UsageError(f"{text}{hint}")
+
+
+def _setting(option: str) -> str:
+    """The name in :class:`_Settings` of a run-wide option."""
+    return option.lstrip("-").replace("-", "_")
+
+
+def _given_by(word: str, parameters: Iterable[_Parameter]) -> _Parameter | None:
+    """The parameter that a word gives as an option, which can be its ``--no-`` form."""
+    if not word.startswith("--"):
+        return None
+    option, options = word.lstrip("-").partition("=")[0], _by_option(parameters)
+    if option.startswith("no-") and option[3:] in options:
+        return options[option[3:]] if options[option[3:]].is_flag else None
+    return options.get(option)
+
+
+def _before_platform(
+    option: str, words: Sequence[str], platforms: Mapping[str, type[Client]]
+) -> UsageError:
+    """The error for an option before the platform that is not a run-wide one."""
+    found = ((place, _find_platform(word, platforms)) for place, word in enumerate(words))
+    place, name = next(((place, name) for place, name in found if name), (len(words), None))
+    cls = platforms[name] if name else None
+    hint = _option_hint(option, (), cls, cls, words[place + 1 :])
+    listed = f"; {_program()} --help lists the options that can"
+    return UsageError(f"{option} cannot come before the platform{hint or listed}")
 
 
 # -- help ------------------------------------------------------------------------
@@ -1803,222 +1871,50 @@ def _naming(path: str | Path | None, doing: str = "write") -> Generator[None, No
 # -- running ------------------------------------------------------------------------
 
 
-def _read_settings(cls: type[Client], words: _Words) -> dict[str, Any]:
-    """Read the settings after the platform name, as arguments for the client class."""
-    settings = _by_option(_settings_of(cls))
-    known = _option_names(settings.values())
-    arguments: dict[str, Any] = {}
-    while words:
-        word = words.peek() or ""
-        if word in ("-h", "--help"):
-            raise _Help(cls)
-        if not word.startswith("-"):
-            break
-        option, separator, inline = word.lstrip("-").partition("=")
-        negated = option.startswith("no-") and option[3:] in settings
-        parameter = (
-            settings.get(option[3:] if negated else option) if word.startswith("--") else None
-        )
-        if parameter is None or (negated and not parameter.is_flag):
-            if words.take_global(known):
-                continue
-            given = word.partition("=")[0]
-            hint = _option_hint(given, known, cls, cls, words.remaining())
-            raise UsageError(f"{cls.name} has no setting {given}{hint}")
-        words.take()
-        if negated:
-            if separator:
-                raise UsageError(f"--{option} takes no value")
-            arguments[parameter.name] = False
-        elif separator:
-            arguments[parameter.name] = words.convert(parameter, inline)
-        elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
-            arguments[parameter.name] = True
-        else:
-            if words.peek() in ("-h", "--help"):
-                raise _Help(cls)
-            arguments[parameter.name] = words.value_of(parameter, word, known)
-    if not words:
-        raise _Help(cls)
-    return arguments
-
-
-def _endpoint_words(
-    words: _Words, cls: type[Client], command: str
-) -> tuple[str | None, dict[str, Any]]:
-    """What follows fetch, paginate, call or operations: its target, if any, and the parameters."""
-    target: str | None = None
-    params: dict[str, Any] = {}
-    while words:
-        if words.take_global({"--limit"}):
-            continue
-        word = words.take()
-        if word in ("-h", "--help"):
-            raise _Help((cls, command))
-        if word == "--":
-            # The word after -- is a value, even if it starts with a dash.
-            if not words:
-                raise UsageError("-- needs a value after it")
-            word = words.take()
-        elif word.startswith("-") and len(word) > 1 and not _looks_negative(word):
-            option, separator, inline = word.partition("=")
-            if option != "--limit" or command == "operations":
-                raise _no_endpoint_option(command, option, cls)
-            if command == "fetch":
-                raise UsageError("fetch makes one request, so it has no --limit")
-            if words.settings.limit is not None:
-                raise UsageError("--limit takes one value")
-            if not separator and words.peek() in ("-h", "--help"):
-                continue
-            text = inline if separator else words.value(option, {"--limit"})
-            try:
-                words.settings.limit = int(text)
-            except ValueError:
-                raise UsageError(f"--limit needs a number, not {text!r}") from None
-            if words.settings.limit < 0:
-                raise _negative("--limit", text)
-            continue
-        if target is None:
-            target = word
-        elif command == "operations":
-            raise UsageError(f"operations has no place for {word!r}; it takes one SEARCH")
-        else:
-            _collect(params, *_pair(word))
-    return target, params
-
-
-def _no_endpoint_option(command: str, option: str, cls: type[Client]) -> UsageError:
-    """The error for a word that looks like an option that an endpoint command does not have."""
-    limit = {"--limit"} if command in ("paginate", "call") else ()
-    meant = _option_hint(option, limit, cls, None, ())
-    # The API can have a parameter with the name of a setting.
-    if meant and (command == "operations" or "did you mean" in meant):
-        return UsageError(f"{command} has no option {option}{meant}")
-    if command == "operations":
-        hint = "put -- before a SEARCH that starts with -"
-    elif option.startswith("--"):
-        # The value can be a credential, given in the wrong place.
-        hint = f"write {option.lstrip('-')}=VALUE for an API parameter"
-    else:
-        hint = "write name=value for an API parameter; put -- before a path that starts with -"
-    return UsageError(f"{command} has no option {option}{meant}; {hint}")
-
-
-def _build(
-    client: Client,
-    words: _Words,
-    stdout: IO[str],
-    *,
-    dry: bool = False,
-) -> Query[Any] | Callable[[], None]:
-    """Turn the rest of the command line into a query, or into something to run instead.
-
-    With ``dry``, for help, ``client`` is a blank one and nothing is called:
-    the line is read up to its ``--help``, and help is shown for the last
-    step if it has none.
-    """
-    first = words.peek()
-    if first in ("fetch", "paginate", "call", "operations"):
-        words.take()
-        target, params = _endpoint_words(words, type(client), first)
-        if dry:
-            raise _Help((type(client), first))
-        _refuse_unused(first, words.settings)
-        if first == "operations":
-
-            def in_a_row(text: str) -> str:
-                """Text of the API's description, which can come from the network, on one line."""
-                line = " ".join(text.split())
-                return _escaped(line) if _is_terminal(stdout) else line
-
-            def list_operations() -> None:
-                found = client.operations(target or "")
-                rows = [
-                    (in_a_row(op.id), f"{op.method} {in_a_row(op.path)}  {in_a_row(op.summary)}")
-                    for op in found
-                ]
-                stdout.write("\n".join(_table(rows, indent="")) + "\n")
-
-            return list_operations
-        if target is None:
-            raise UsageError(f"{first} needs {'an operation id' if first == 'call' else 'a path'}")
-        if first == "fetch":
-            settings = words.settings
-
-            def fetch() -> None:
-                stream: IO[str] | LateFile = stdout
-                with _naming(settings.output):
-                    if settings.output is not None:
-                        stream = LateFile(Path(settings.output), append=False, encoding="utf-8")
-                indent, color = _style(settings, stream)
-                shown = _Stream(
-                    stream, array=False, close=stream is not stdout, indent=indent, color=color
-                )
-                try:
-                    result = client.fetch(target, params=params)
-                except BaseException:
-                    shown._end(failed=True)
-                    raise
-                with _naming(settings.output):
-                    try:
-                        shown.write(result)
-                    finally:
-                        shown._end(failed=False)
-
-            return fetch
-        if first == "paginate":
-            return client.paginate(target, params=params)
-        # call() has limit and params arguments of its own, so the API's
-        # parameters go through the mapping.
-        return client.call(target, params=params)
-
+def _query(client: Client, steps: Iterable[_Step]) -> Query[Any]:
+    """Call the steps of a line one after another."""
     current: Any = client
-    while words:
-        if words.take_global():
-            continue
-        word = words.take()
-        steps = _steps(current)
-        if word in ("-h", "--help"):
-            raise _Help(current)
-        method = steps.get(_command(word))
+    for step in steps:
+        method = getattr(current, step.name.replace("-", "_"), None)
         if method is None:
-            kind = "a starting point" if current is client else "a step that can follow"
-            meant = _did_you_mean(word, [*steps, *(_ENDPOINT_HELP if current is client else ())])
-            raise UsageError(
-                f"{word!r} is not {kind}; choose from: {', '.join(steps) or 'nothing'}{meant}"
-            )
-        current = _call_step(_command(word), method, words, dry=dry, cls=type(client))
+            # The step before it returned another class than its annotation says.
+            raise UsageError(f"{step.name} is not a step of {type(current).__name__}")
+        current = method(*step.args, **step.kwargs)
         if not isinstance(current, Query):
-            raise UsageError(f"{word} does not return a query")
-    if dry:
-        raise _Help(current)
+            raise UsageError(f"{step.name} does not return a query")
     return current
 
 
-def _prescan(command: Sequence[str]) -> tuple[_Settings, bool]:
-    """The run-wide options given anywhere on the command line, and whether help was asked for.
+def _list_operations(client: Client, command: _Step, stdout: IO[str]) -> None:
+    def in_a_row(text: str) -> str:
+        """Text of the API's description, which can come from the network, on one line."""
+        line = " ".join(text.split())
+        return _escaped(line) if _is_terminal(stdout) else line
 
-    Some are needed before the line is read in order: the client is built
-    from ``--env-file`` before any step, starting points build their first
-    request with ``--page-size`` as soon as they are called, and help needs
-    no client at all. Mistakes are left for the full reading of the line,
-    which reports them in order.
-    """
-    words = _Words(command)
-    wants_help = False
-    while words:
+    rows = [
+        (in_a_row(op.id), f"{op.method} {in_a_row(op.path)}  {in_a_row(op.summary)}")
+        for op in client.operations(*command.args)
+    ]
+    stdout.write("\n".join(_table(rows, indent="")) + "\n")
+
+
+def _fetch(client: Client, command: _Step, settings: _Settings, stdout: IO[str]) -> None:
+    stream: IO[str] | LateFile = stdout
+    with _naming(settings.output):
+        if settings.output is not None:
+            stream = LateFile(Path(settings.output), append=False, encoding="utf-8")
+    indent, color = _style(settings, stream)
+    shown = _Stream(stream, array=False, close=stream is not stdout, indent=indent, color=color)
+    try:
+        result = client.fetch(*command.args, **command.kwargs)
+    except BaseException:
+        shown._end(failed=True)
+        raise
+    with _naming(settings.output):
         try:
-            taken = words.take_global()
-        except UsageError:
-            taken = True
-        if taken:
-            continue
-        word = words.take()
-        if word in ("--", "-P", "--param") and words:
-            words.take()
-        elif word in ("-h", "--help"):
-            wants_help = True
-    return words.settings, wants_help
+            shown.write(result)
+        finally:
+            shown._end(failed=False)
 
 
 def _selection(text: str) -> dict[str, str]:
@@ -2839,68 +2735,6 @@ complete -c socialreaper -f -a '(__socialreaper_complete)'
 }
 
 
-@dataclass(eq=False)
-class _Here(Exception):
-    """The line has been read up to the word to complete, and this is what it can be.
-
-    Each candidate comes with what it does.
-    """
-
-    words: list[tuple[str, str]] = field(default_factory=list)
-    options: list[tuple[str, str]] = field(default_factory=list)
-    #: The run-wide options that have a use here, by their long names, or ``None`` for all.
-    run_wide: Collection[str] | None = None
-    #: Whether something has to come here that only the person who types can know.
-    is_open: bool = False
-    #: Whether this is the value of an option.
-    is_value: bool = False
-    #: Whether it is the name of a file.
-    is_file: bool = False
-
-
-class _Unfinished(_Words):
-    """The words before the one to complete.
-
-    What is wrong with them, such as a variable where a number should be, is
-    left for the run to report.
-    """
-
-    def take_global(self, options: Collection[str] = ()) -> bool:
-        try:
-            return super().take_global(options)
-        except UsageError:
-            return True
-
-    def value(self, option: str, options: Collection[str] | None = None) -> str:
-        if self:
-            return super().value(option, options)
-        _, placeholder = self._names.get(option, ((), None))
-        listed = {"FORMAT": FORMATS, "WHEN": WHEN}.get(placeholder or "", ())
-        words = [(value, "") for value in listed]
-        raise _Here(words, is_value=True, is_file=placeholder == "FILE")
-
-    def value_of(self, parameter: _Parameter, option: str, options: Collection[str]) -> Any:
-        if not self:
-            raise _Here([(choice, "") for choice in parameter.choices], is_value=True)
-        return super().value_of(parameter, option, options)
-
-    def convert(self, parameter: _Parameter, text: str) -> Any:
-        try:
-            return super().convert(parameter, text)
-        except UsageError:
-            return text
-
-    def run_wide(self, useful: Collection[str] | None) -> list[tuple[str, str]]:
-        """The run-wide options that can still be given, out of the ``useful`` ones."""
-        found = []
-        for names, _, text in OPTIONS:
-            setting = names[-1].lstrip("-").replace("-", "_")
-            given = setting in self._given or getattr(self.settings, setting, None) is True
-            if not given and (useful is None or names[-1] in useful):
-                found += [(name, _brief(text)) for name in names]
-        return found
-
-
 def _brief(text: str) -> str:
     """The first sentence of a description, for a list where each has one line."""
     return textwrap.shorten(re.split(r"(?<=\.)\s", text, maxsplit=1)[0], 100, placeholder=" ...")
@@ -2919,102 +2753,63 @@ def _option_candidates(
     return found
 
 
-def _after_step(
-    method: Callable[..., Any],
-    positional: Sequence[_Parameter],
-    filled: int,
-    given: Collection[str],
-) -> _Here:
-    """What can come after the words of a step that have been read. See :func:`_lacks_a_word`."""
-    # A step right after one that searches could be the words to search for, so it is refused.
-    is_open = _lacks_a_word(positional, filled, given) or (
-        _takes_search_words(positional) and not filled and not given
-    )
-    words: list[tuple[str, str]] = []
-    if filled < len(positional) or (positional and positional[-1].takes_rest):
-        place = positional[min(filled, len(positional) - 1)]
-        if place.name not in given:
-            words += [(choice, "") for choice in place.choices]
-    cls = _query_class(method)
-    if cls is not None and not is_open:
-        words += _summaries(cls)
-    parameters = _parameters(method)
-    by_word = {p.name for p in positional[:filled]}
-    left = [
-        p for p in parameters if p.name not in by_word and not (p.name in given and p.takes_one)
+def _run_wide_candidates(line: _Line) -> list[tuple[str, str]]:
+    """The run-wide options that have a use on the line and can still be given."""
+    useful = {names[-1] for names, _, _ in OPTIONS}
+    command = line.steps[-1] if line.steps and line.steps[-1].method is None else None
+    if command is not None and line.cls is None:
+        useful = {"--load", "--help"}
+    elif command is not None and command.name in _RUN_ONCE:
+        useful = {*_RUN_ONCE[command.name], *_ANY_COMMAND}
+    elif command is not None:
+        useful -= {"--page-size", "--common"}
+    return [
+        (name, _brief(text))
+        for names, _, text in OPTIONS
+        for name in names
+        if names[-1] in useful
+        and _setting(names[-1]) not in line.given
+        and getattr(line.settings, _setting(names[-1]), None) is not True
     ]
-    options = _option_candidates(left, _param_docs(method))
-    if any(p.is_params for p in parameters):
-        options += [(name, "Any other API parameter, as name=value.") for name in ("-P", "--param")]
-    return _Here(words, options, is_open=is_open)
 
 
-def _after_platform(cls: type[Client]) -> _Here:
-    """What can come after a platform and its settings."""
+def _after_platform(cls: type[Client]) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The words and the options that can come after a platform and its settings."""
     commands = [
         (name, _brief(text))
         for name, (_, text) in _ENDPOINT_HELP.items()
         if cls.openapi_url or name in ("fetch", "paginate")
     ]
     options = _option_candidates(_settings_of(cls), _param_docs(cls))
-    return _Here([*_summaries(cls), *commands], options)
+    return [*_summaries(cls), *commands], options
 
 
-def _read_up_to(words: _Unfinished, platforms: Mapping[str, type[Client]] | None) -> _Here:
-    """Read the words before the one to complete as a run would, and say what can come next."""
-    load = _prescan(words.remaining())[0].load
-    known: Mapping[str, type[Client]] = platforms or {}
-    with contextlib.suppress(Exception, SystemExit):
-        # A module that cannot be loaded leaves the other platforms.
-        known = _with_loaded(known, load)
-    words.skip_globals()
-    while words.peek() == "help" and not _find_platform("help", known):
-        words.take()
-        words.skip_globals()
-    if not words:
-        found = {
-            "platforms": "Print the list of platforms.",
-            "completion": "Print a script that completes these commands in a shell.",
-            "help": "Show help, as --help does.",
-        }
-        if platforms is None:
-            # Their titles are in modules that take a while to import.
-            from .platforms import BUILT_IN
+def _after_step(step: _Step) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The words and the options that can come after what the line has of a step."""
+    place, cls = step.place, step.query_class
+    words: list[tuple[str, str]] = []
+    if place is not None and place.name not in step.kwargs:
+        words += [(choice, "") for choice in place.choices]
+    if cls is not None and not _is_open(step):
+        words += _summaries(cls)
+    left = [
+        p
+        for p in step.parameters
+        if p not in step.places[: len(step.args)] and not (p.name in step.kwargs and p.takes_one)
+    ]
+    docs = _param_docs(step.method) if step.method else {"limit": "Stop after N items."}
+    options = _option_candidates(left, docs)
+    if step.takes_params:
+        options += [(name, "Any other API parameter, as name=value.") for name in ("-P", "--param")]
+    return words, options
 
-            found |= {name: "" for name in sorted(BUILT_IN) if not _find_platform(name, known)}
-        return _Here([*{**found, **{name: cls.title for name, cls in known.items()}}.items()])
-    name = words.take()
-    if platforms is None and not _find_platform(name, known):
-        from .platforms import one_platform
 
-        known = one_platform(name)
-    platform = _find_platform(name, known)
-    if platform is None:
-        words.skip_globals()
-        shells = _COMPLETION_SCRIPTS if name == "completion" and not words else ()
-        is_command = name in ("completion", "platforms")
-        return _Here(
-            [(shell, "") for shell in shells], run_wide=("--load", "--help") if is_command else ()
-        )
-    cls = known[platform]
-    try:
-        _read_settings(cls, words)
-        if words.peek() == "help" and "help" not in _step_names(cls):
-            words.take()
-            _read_settings(cls, words)
-        _build(object.__new__(cls), words, sys.stdout, dry=True)
-    except _Help as request:
-        if request.target is cls:
-            return _after_platform(cls)
-        if isinstance(request.target, tuple):
-            command = request.target[1]
-            if command in _RUN_ONCE:
-                useful = (*_RUN_ONCE[command], *_ANY_COMMAND)
-                return _Here(run_wide=useful, is_open=command == "fetch")
-            limit = [("--limit", "Stop after N items.")] if words.settings.limit is None else []
-            useful = {names[-1] for names, _, _ in OPTIONS} - {"--page-size", "--common"}
-            return _Here(options=limit, run_wide=useful, is_open=True)
-    return _Here(run_wide=())
+def _is_open(step: _Step) -> bool:
+    """Whether something has to come next that only the person who types can know.
+
+    A step right after one that searches could be the words to search for, so it is refused.
+    """
+    return step.lacks_a_word or step.could_search or step.place is _PAIRS
 
 
 def _candidates(
@@ -3027,23 +2822,52 @@ def _candidates(
     :param before: The words before it on the line.
     :param word: What has been typed of it.
     """
+    from .platforms import BUILT_IN, one_platform
+
     option, separator, _ = word.partition("=")
     if not (word.startswith("-") and separator):
         option = ""
-    words = _Unfinished([*before, option] if option else before)
+    words = [*before, option] if option else before
+    known = platforms
+    if known is None:
+        # The modules of the others take a while to import.
+        known = {name: cls for one in before for name, cls in one_platform(one).items()}
+    with contextlib.suppress(Exception, SystemExit):
+        # A module that cannot be loaded leaves the other platforms.
+        known = _with_loaded(known, _ahead(words)[0])
+    line = _Line()
+    found: list[tuple[str, str]] = []
+    options: list[tuple[str, str]] = []
     try:
-        here = _read_up_to(words, platforms)
-    except _Here as reached:
-        here = reached
+        _Reader(words, known, line, lenient=True).read()
+    except _Unfinished as missing:
+        if missing.is_file:
+            return None
+        start = f"{option}=" if option else ""
+        return [(f"{start}{choice}", "") for choice in missing.choices]
+    except _Help:
+        if line.cls is None or line.steps:
+            return []
     except UsageError:
         return []
-    if here.is_file:
-        return None
     if option:
-        return [(f"{option}={text}", about) for text, about in here.words] if here.is_value else []
-    found = here.words
-    if not here.is_value and (word.startswith("-") or not (word or found or here.is_open)):
-        found = [*here.options, *words.run_wide(here.run_wide)]
+        return []
+    if line.steps:
+        found, options = _after_step(line.steps[-1])
+    elif line.cls is not None:
+        found, options = _after_platform(line.cls)
+    else:
+        names = {
+            "platforms": "Print the list of platforms.",
+            "completion": "Print a script that completes these commands in a shell.",
+            "help": "Show help, as --help does.",
+        }
+        built_in = sorted(BUILT_IN) if platforms is None else ()
+        names |= {name: "" for name in built_in if not _find_platform(name, known)}
+        found = [*{**names, **{name: cls.title for name, cls in known.items()}}.items()]
+    is_open = bool(line.steps) and _is_open(line.steps[-1])
+    if word.startswith("-") or not (word or found or is_open):
+        found = [*options, *_run_wide_candidates(line)]
     return [
         (text, _escaped(" ".join(about.split())))
         for text, about in found
@@ -3139,24 +2963,6 @@ def _complete(
     return 0
 
 
-def _completion_script(words: _Words) -> str:
-    """The script that the words after ``completion`` ask for."""
-    words.skip_globals()
-    shell = words.take() if words else "--help"
-    words.skip_globals()
-    if "--help" in (shell, words.peek()) or "-h" in (shell, words.peek()):
-        raise _Help("completion")
-    if shell not in _COMPLETION_SCRIPTS:
-        raise UsageError(f"completion is for bash, zsh or fish, not {shell!r}")
-    if words:
-        raise UsageError(
-            f"completion has no place for {words.take()!r}; it takes the name of one shell"
-        )
-    if words.settings.output is not None:
-        raise UsageError("completion has no --output; write > FILE after it")
-    return _COMPLETION_SCRIPTS[shell]
-
-
 def _completion_help(width: int = WIDTH) -> list[str]:
     return [
         *_usage(f"{_program()} completion bash|zsh|fish", width),
@@ -3179,16 +2985,40 @@ def _completion_help(width: int = WIDTH) -> list[str]:
     ]
 
 
-def _before_platform(
-    option: str, words: Sequence[str], platforms: Mapping[str, type[Client]]
-) -> UsageError:
-    """The error for an option before the platform that is not a run-wide one."""
-    found = ((place, _find_platform(word, platforms)) for place, word in enumerate(words))
-    place, name = next(((place, name) for place, name in found if name), (len(words), None))
-    cls = platforms[name] if name else None
-    hint = _option_hint(option, (), cls, cls, words[place + 1 :])
-    listed = f"; {_program()} --help lists the options that can"
-    return UsageError(f"{option} cannot come before the platform{hint or listed}")
+def _ahead(command: Sequence[str]) -> tuple[list[str], bool]:
+    """The modules that ``--load`` names, and whether ``--version`` is on the line.
+
+    They come before anything else. A module can define the platform that is
+    named before it, and the version is printed whatever else the line says.
+    """
+    modules: list[str] = []
+    wants_version = is_value = False
+    for word, after in zip(command, [*command[1:], "--"], strict=False):
+        if is_value:
+            is_value = False
+            continue
+        is_value = word in ("--", "-P", "--param")
+        wants_version = wants_version or word == "--version"
+        name, separator, module = word.partition("=")
+        if name == "--load" and separator:
+            modules.append(module)
+        elif name == "--load" and after.partition("=")[0] not in {*_RUN_WIDE, "--"}:
+            modules.append(after)
+    return modules, wants_version
+
+
+def _page(line: _Line, platforms: Mapping[str, type[Client]], width: int) -> list[str]:
+    """Help about the last thing on a line."""
+    step = line.steps[-1] if line.steps else None
+    if line.cls is None and step is not None and step.name == "platforms":
+        return _table([(name, cls.title) for name, cls in platforms.items()], indent="")
+    if line.cls is None:
+        return _completion_help(width) if step is not None else _general_help(platforms, width)
+    if step is None:
+        return _platform_help(line.cls, width)
+    if step.method is None:
+        return _endpoint_help(line.cls, step.name, width)
+    return _method_help(step.name, step.method, width)
 
 
 def _main(
@@ -3198,72 +3028,44 @@ def _main(
     err: IO[str],
     signals: _Signals,
 ) -> int:
-    words = _Words(command)
+    line = _Line()
     client: Client | None = None
-    cls: type[Client] | None = None
-    wants_help = False
     handler: logging.StreamHandler[Any] | None = None
     log = logging.getLogger("socialreaper")
     level = log.level
     try:
-        early, wants_help = _prescan(command)
-        if early.version:
+        modules, wants_version = _ahead(command)
+        if wants_version:
             out.write(f"socialreaper {__version__}\n")
             return 0
         if platforms is None:
             from .platforms import all_platforms
 
             platforms = all_platforms()
-        platforms = _with_loaded(platforms, early.load)
-        words.skip_globals()
-        while words.peek() == "help" and not _find_platform("help", platforms):
-            words.turn_into_help()
-            words.skip_globals()
-            wants_help = True
-        if not words or words.peek() in ("-h", "--help"):
-            raise _Help()
-        name = words.take()
-        platform = _find_platform(name, platforms)
-        if platform is None and name == "platforms":
-            words.skip_globals()
-            if words and words.peek() not in ("-h", "--help"):
-                raise UsageError(
-                    f"platforms has no place for {words.take()!r}; it only prints the list "
-                    "of platforms"
-                )
-            out.write(
-                "\n".join(_table([(n, c.title) for n, c in platforms.items()], indent="")) + "\n"
-            )
+        platforms = _with_loaded(platforms, modules)
+        _Reader(command, platforms, line).read()
+        settings, steps = line.settings, line.steps
+        if line.cls is None and steps and steps[0].args:
+            if settings.output is not None:
+                raise UsageError("completion has no --output; write > FILE after it")
+            out.write(_COMPLETION_SCRIPTS[steps[0].args[0]])
             return 0
-        if platform is None and name == "completion":
-            out.write(_completion_script(words))
-            return 0
-        if platform is None and name.startswith("-"):
-            raise _before_platform(name.partition("=")[0], words.remaining(), platforms)
-        if platform is None:
-            meant = _did_you_mean(name, platforms)
-            raise UsageError(
-                f"no platform called {name!r}; choose from: {', '.join(platforms)}{meant}"
-            )
-        cls = platforms[platform]
-        arguments = _read_settings(cls, words)
-        if words.peek() == "help" and "help" not in _step_names(cls):
-            words.turn_into_help()
-            wants_help = True
-            # Shows the help of the platform if the line has no step.
-            _read_settings(cls, words)
-        if wants_help:
-            # Help reads the line without calling anything, so it needs no credentials.
-            _build(object.__new__(cls), words, out, dry=True)
-        client = cls.from_env(env_file=early.env_file, **arguments)
-        # Starting points build their first request as soon as they are
-        # called, so the client needs the page size before any step is read.
-        if early.page_size is not None:
-            client.page_size = early.page_size
-        query = _build(client, words, out)
-        settings = words.settings
+        if line.cls is None or not steps:
+            raise _Help
+        first, is_command = steps[0], steps[0].method is None
+        if is_command:
+            settings.limit = first.kwargs.pop("limit", None)
+            _refuse_unused(first.name, settings)
         if settings.output in STANDARD_OUTPUT:
             settings.output = None
+        runs_once = is_command and first.name in _RUN_ONCE
+        if not runs_once:
+            _check_output(settings)
+        client = line.cls.from_env(env_file=settings.env_file, **line.arguments)
+        # Starting points build their first request as soon as they are called.
+        if settings.page_size is not None:
+            client.page_size = settings.page_size
+        query = None if runs_once else _query(client, steps)
         if settings.verbose or not log.hasHandlers():
             # Without one, Python writes warnings to standard error itself, past err.
             handler = logging.StreamHandler(err)
@@ -3276,40 +3078,26 @@ def _main(
             log.addFilter(_is_no_retry)
         if settings.max_wait is not None:
             client.max_wait = None if settings.max_wait < 0 else settings.max_wait
-        if not isinstance(query, Query):
-            if not settings.verbose and not settings.quiet:
-                _announce_waits(client, err)
-            query()
-            return 0
-        _check_output(settings)
-        return _run(query, settings, out, err, client, signals, handler)
-    except _Help as request:
-        target, width = request.target, _width(out)
-        if target is None:
-            lines = _general_help(platforms or {}, width)
-        elif target == "completion":
-            lines = _completion_help(width)
-        elif isinstance(target, tuple):
-            lines = _endpoint_help(*target, width)
-        elif isinstance(target, type) and issubclass(target, Client):
-            lines = _platform_help(target, width)
-        elif inspect.ismethod(target) or inspect.isfunction(target):
-            lines = _method_help(request.name, target, width)
+        if query is not None:
+            return _run(query, settings, out, err, client, signals, handler)
+        if not settings.verbose and not settings.quiet:
+            _announce_waits(client, err)
+        if first.name == "fetch":
+            _fetch(client, first, settings, out)
         else:
-            rows = [(step, _summary(method)) for step, method in _steps(target).items()]
-            lines = (
-                ["steps that can follow:", *_table(rows, width=width)]
-                if rows
-                else ["nothing can follow this step"]
-            )
-        if cls is not None:
-            _explain_missing_steps(cls, command, err, shows_help=True)
+            _list_operations(client, first, out)
+        return 0
+    except _Help:
+        lines = _page(line, platforms or {}, _width(out))
+        if line.cls is not None:
+            _explain_missing_steps(line.cls, command, err, shows_help=True)
         out.write("\n".join(lines) + "\n")
         return 0
     except (UsageError, ConfigurationError) as exc:
         err.write(f"socialreaper: {exc}\n")
-        if cls is not None and isinstance(exc, UsageError):
-            _explain_missing_steps(cls, command, err, shows_help=wants_help)
+        if line.cls is not None and isinstance(exc, UsageError):
+            shows_help = not {"-h", "--help", "help"}.isdisjoint(command)
+            _explain_missing_steps(line.cls, command, err, shows_help=shows_help)
         return _status(exc)
     except ApiError as exc:
         err.write(f"error: {exc}\n")
