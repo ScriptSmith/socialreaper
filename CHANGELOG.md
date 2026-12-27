@@ -99,7 +99,8 @@ code and commands written for 2.0.0b1.
   Facebook and Threads.
 - The exit status is 3 when a run stopped at something temporary, such as a quota, a
   long rate limit or a network failure, and 4 when credentials are missing or refused.
-  Both used to be 1, or 2 for most missing credentials. The
+  Both used to be 1, or 2 for most missing credentials. A mistake in the line is found
+  before missing credentials are, and gives 2. The
   [guide](https://socialreaper.readthedocs.io/en/latest/guide/cli.html#exit-status)
   lists them all.
 - What a step starts from is always given as words, as in `youtube video ID`, unless
@@ -174,8 +175,8 @@ code and commands written for 2.0.0b1.
   offers them. Any value still goes to the API.
 - `similar()` and `users().tags()` on Stack Exchange take `since` and `until`.
 - `BasicAuth`, for servers that ask for a user name and a password.
-- JSON output works with `--checkpoint`. A checkpoint file made by `.resumable()` can
-  be continued with `--checkpoint`, and the other way round.
+- A checkpoint file made by `.resumable()` can be continued with `--checkpoint`, and the
+  other way round.
 - `python -m socialreaper` runs the command, and `socialreaper help` shows its help.
 - `socialreaper completion bash`, `zsh` or `fish` prints a script that completes
   platforms, steps, options and their values. `socialreaper completion --help` says
@@ -279,6 +280,8 @@ code and commands written for 2.0.0b1.
 - `--variables` of `socialreaper github graphql` takes a JSON object. `--select` works
   together with `--flatten`, and `--pretty always` and `--color always` apply to
   files.
+- A step of a platform of your own can return a query class that its module imports
+  under another name. The command did not offer such a step.
 - Python 3.14 and later: a client can be made whose methods name the class they are
   in, and the command works for one whose types are only imported under
   `if TYPE_CHECKING:`.
