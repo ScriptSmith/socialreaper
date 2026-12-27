@@ -170,10 +170,10 @@ class LateFile:
     def _open(self) -> IO[bytes]:
         if self._file is None:
             Path(os.path.realpath(self.path)).parent.mkdir(parents=True, exist_ok=True)
-            encoding, self.size = self._encoding, 0
+            encoding, size = self._encoding, 0
             if self._append and not self.special and self.path.exists():
-                self.size = self.path.stat().st_size
-                if self.size:
+                size = self.path.stat().st_size
+                if size:
                     # A byte order mark belongs at the start of a file only.
                     encoding = encoding.removesuffix("-sig")
                     self._start = "" if ends_line(self.path) else "\n"
@@ -181,6 +181,7 @@ class LateFile:
             # Without a buffer, text is in the file or its write has failed. A
             # buffer would keep the rest of it and write that when it is closed.
             self._file = self.path.open("ab" if self._append else "wb", buffering=0)
+            self.size = size
         return self._file
 
     def write(self, text: str) -> None:
@@ -194,13 +195,13 @@ class LateFile:
             rest = memoryview(data)
             while rest:
                 rest = rest[file.write(rest) :]
+            self.size = size + len(data)
         except BaseException:
             self._encoder.setstate(state)
             with contextlib.suppress(OSError):
                 self.cut(size)
             raise
         self._start = ""
-        self.size = size + len(data)
 
     def cut(self, size: int) -> None:
         """Take off what follows the first ``size`` bytes of the file."""

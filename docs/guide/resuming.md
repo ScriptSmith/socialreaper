@@ -59,7 +59,11 @@ seconds. The writers of socialreaper take those off their files again (see
 [below](#the-output-of-several-runs)).
 
 That holds as long as `save` has stored each item by the time the loop asks
-for the next.
+for the next. `collect()` gives you the items only at the end, so a run of it that
+fails counts for nothing, and the next one starts where that one did.
+
+`resumable()` goes after the last step of the query. Another step after it raises
+`ConfigurationError`.
 
 (the-output-of-several-runs)=
 ### The output of several runs

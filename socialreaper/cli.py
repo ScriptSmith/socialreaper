@@ -2095,7 +2095,7 @@ def _run(
     file = iterator._file
     before = file.before if file else 0
     skipped_before = iterator.skipped
-    if file is not None and (file.written.get("output") or {}).get("size", 0) is not None:
+    if file is not None and file.output_is_made:
         if _reaches(iterator.checkpoint, total):
             tell(
                 f"{checkpoint_path} records {_plural(before, 'item', 'items')}, which "

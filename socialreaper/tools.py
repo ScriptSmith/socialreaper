@@ -191,8 +191,9 @@ class _Writer:
         self.count = 0
         self._closed = False
         self._checkpoint = checkpoint
-        # The size of the lines and the number of items as of the last checkpoint.
-        self._marked: tuple[int | None, int] = (None, 0)
+        # As of the last checkpoint, the size of the lines, the number of items in them and
+        # the number that the iterator counted.
+        self._marked: tuple[int | None, int, int] = (None, 0, 0)
 
     def _tie(self) -> None:
         """Have the checkpoint file say how far the files go, from now on."""
@@ -209,7 +210,8 @@ class _Writer:
             self._checkpoint.iterator._output = None
 
     def _mark(self) -> None:
-        self._marked = (self._lines.size, self.count)
+        items = 0 if self._checkpoint is None else self._checkpoint.iterator._handled[1]
+        self._marked = (self._lines.size, self.count, items)
 
     def _written(self) -> dict[str, Any]:
         raise NotImplementedError
@@ -217,17 +219,20 @@ class _Writer:
     def _settle(self, *, failed: bool) -> None:
         """Bring the lines and the checkpoint together when the loop is over.
 
-        After a failure in the loop, the item that it was on comes again in the
-        next run, so its lines are taken off.
+        After a failure in the loop, the item that it was on comes again, so its
+        lines are taken off.
         """
-        size, count = self._marked
-        if self._checkpoint is None or count == self.count:
+        if self._checkpoint is None:
             return
+        iterator = self._checkpoint.iterator
+        size, count, items = self._marked
         if failed:
-            self._lines.cut(size or 0)
-            self.count = count
-        else:
-            iterator = self._checkpoint.iterator
+            # An interrupt can come when the iterator has counted an item and this has not.
+            if iterator._handled[1] == items:
+                self._lines.cut(size or 0)
+                self.count = count
+            iterator._go_back()
+        elif count != self.count:
             iterator._handle(iterator.checkpoint, iterator._items)
 
     def _end(self, *, failed: bool) -> bool:
@@ -306,7 +311,11 @@ class JsonlWriter(_Writer):
         self._tie()
 
     def _written(self) -> dict[str, Any]:
-        return {"output": {"path": os.path.realpath(self.path), "size": self._marked[0]}}
+        size = self._marked[0]
+        if size is None and self._checkpoint is not None and self._checkpoint.continues:
+            # Nothing is here yet, and what the earlier runs wrote may be somewhere else.
+            return self._checkpoint.file.written
+        return {"output": {"path": os.path.realpath(self.path), "size": size}}
 
     def write(self, item: Any) -> None:
         """Write one item.
@@ -376,7 +385,11 @@ class _MadeAtEnd(_Writer):
             # Nothing is in the output before the end.
             checkpoint.file.every = math.inf
         elif checkpoint is not None:
-            self._done = checkpoint.iterator._finished and checkpoint.size is not None
+            self._done = (
+                checkpoint.iterator._finished
+                and checkpoint.size is not None
+                and checkpoint.file.output_is_made
+            )
         self._temporary = checkpoint is None or self._done or self._special is not None
         if self._done:
             self._checkpoint = None

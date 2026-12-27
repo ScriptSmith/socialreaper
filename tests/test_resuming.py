@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import inspect
 import io
 import itertools
@@ -38,6 +40,7 @@ from socialreaper.platforms import all_platforms
 from socialreaper.platforms import hackernews as hackernews_module
 from socialreaper.query import Concat, Fixed, Limited, Lookup, Nested, Node, Page, Paged, TakeWhile
 from socialreaper.testing import MockTransport, instant, json_response
+from socialreaper.tools import CsvWriter, JsonlWriter, write_json, write_jsonl
 from socialreaper.util import listify
 
 
@@ -1331,3 +1334,116 @@ def test_posts_on_bluesky_resume_when_a_handle_no_longer_resolves():
     client = Bluesky(transport=MockTransport(answer))
     rest = [post["uri"] for post in client.posts(urls).resume(iterator.checkpoint)]
     assert first + rest == want
+
+
+def failing_from(library: Library, request: int) -> None:
+    library.requests.clear()
+    library.quota = request - 1
+
+
+def test_a_list_that_failed_is_collected_again(tmp_path):
+    library = Library()
+    query = reader(library).posts().resumable(tmp_path / "state", every=0)
+    failing_from(library, 3)
+    with pytest.raises(ApiError):
+        query.collect()
+    failing_from(library, 3)
+    with pytest.raises(ApiError):
+        asyncio.run(query.acollect())
+    library.quota = None
+    assert names(query.collect()) == names(library.posts)
+    assert query.collect() == []
+
+
+def test_no_step_follows_a_checkpoint(tmp_path):
+    posts = reader(Library()).posts()
+    _, checkpoint = stopped(posts, 2)
+    for query in (posts.resumable(tmp_path / "state"), posts.resume(checkpoint)):
+        with pytest.raises(ConfigurationError, match="go after the last step"):
+            query.comments()
+
+
+def test_a_run_without_an_output_keeps_what_the_file_says_of_the_earlier_one(tmp_path):
+    library = Library()
+    query = reader(library).posts().resumable(tmp_path / "state")
+    output, elsewhere = tmp_path / "posts.jsonl", tmp_path / "mistyped.jsonl"
+    failing_from(library, 3)
+    with pytest.raises(ApiError):
+        write_jsonl(query, output)
+    failing_from(library, 1)
+    with pytest.raises(ApiError):
+        write_jsonl(query, elsewhere)
+    library.quota = None
+    write_jsonl(query, output)
+    assert names(map(json.loads, output.read_text().splitlines())) == names(library.posts)
+    assert not elsewhere.exists()
+
+
+@pytest.mark.parametrize("writer", [JsonlWriter, CsvWriter])
+def test_an_iterator_goes_back_to_the_item_that_was_not_written(tmp_path, writer):
+    library = Library()
+    iterator = iter(reader(library).posts().resumable(tmp_path / "state"))
+    path = tmp_path / "output"
+    for fails in (True, False):
+        with contextlib.suppress(RuntimeError), writer(path, iterator=iterator) as out:
+            for post in iterator:
+                out.write(post)
+                if fails and post["id"] == "p5":
+                    raise RuntimeError
+    text = path.read_text()
+    assert [text.count(f"{post['id']}") for post in library.posts] == [1] * len(library.posts)
+
+
+def test_an_interrupt_between_the_iterator_and_its_writer_loses_nothing(tmp_path, monkeypatch):
+    library = Library()
+    query = reader(library).posts().resumable(tmp_path / "state")
+    mark, marks = JsonlWriter._mark, itertools.count()
+
+    def interrupted(self: JsonlWriter) -> None:
+        if next(marks) == 3:
+            raise KeyboardInterrupt
+        mark(self)
+
+    monkeypatch.setattr(JsonlWriter, "_mark", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        write_jsonl(query, tmp_path / "posts.jsonl")
+    write_jsonl(query, tmp_path / "posts.jsonl")
+    written = (tmp_path / "posts.jsonl").read_text().splitlines()
+    assert names(map(json.loads, written)) == names(library.posts)
+
+
+@pytest.mark.parametrize("command", [False, True])
+def test_a_run_killed_before_it_made_its_output_is_not_finished(tmp_path, monkeypatch, command):
+    library = Library()
+    state, output = tmp_path / "state", tmp_path / "posts.json"
+
+    def go() -> None:
+        if not command:
+            write_json(reader(library).posts().resumable(state, every=0), output)
+            return
+        monkeypatch.setattr(Reader, "from_env", lambda **options: reader(library))
+        argv = ["reader", "posts", "-o", str(output.with_suffix(".csv"))]
+        found = main(
+            [*argv, "--checkpoint", str(state)],
+            platforms={"reader": Reader},
+            stdout=io.StringIO(),
+            stderr=io.StringIO(),
+        )
+        assert found in (0, 1, 3, 4)
+
+    failing_from(library, 3)
+    with contextlib.suppress(ApiError):
+        go()
+    library.quota = None
+    # The last save of a run that was killed then says that it was still going on.
+    before = {path.name: path.read_bytes() for path in tmp_path.iterdir() if "posts" in path.name}
+    go()
+    saved = json.loads(state.read_text())
+    saved["ended"] = saved["finished"] = None
+    saved["written"]["output"]["size"] = len(next(iter(before.values())))
+    state.write_text(json.dumps(saved))
+    for name, content in before.items():
+        (tmp_path / name).write_bytes(content)
+    go()
+    made = next(tmp_path.glob("posts.*")).read_text()
+    assert all(post["id"] in made for post in library.posts)

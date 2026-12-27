@@ -29,6 +29,7 @@ import inspect
 import itertools
 import json
 import logging
+import math
 import operator
 import os
 import re
@@ -1509,6 +1510,16 @@ class _CheckpointFile:
         )
         return data["checkpoint"]
 
+    @property
+    def output_is_made(self) -> bool:
+        """Whether the output has every item that the checkpoint has gone past.
+
+        One that is made from rows is not if the last run was killed. That run may have
+        saved the checkpoint after its last item, and had the output still to make.
+        """
+        size = (self.written.get("output") or {}).get("size", 0)
+        return size is not None and ("rows" not in self.written or self.ended is not None)
+
     def save(
         self,
         checkpoint: State | None,
@@ -1789,6 +1800,24 @@ class _Cursor(Generic[T]):
         """Save the place that this run started from, for the next to try all of it again."""
         self._handled, self.ended = self._began, "error"
         self._save_at_end()
+
+    @contextlib.contextmanager
+    def _all_or_nothing(self) -> Generator[None]:
+        """Save no place until the block ends, for items that the caller gets only then."""
+        if self._file is not None:
+            self._file.every = math.inf
+        try:
+            yield
+        except BaseException:
+            self._take_back()
+            raise
+
+    def _go_back(self) -> None:
+        """Have the next item be the one after the last that the caller has finished with."""
+        if self._items != self._handled[1]:
+            self.close()
+            self.checkpoint, self._items, self._left_out = self._handled
+            self._noted = self._left_out
 
     def _save_at_end(self) -> None:
         if self._output is None:
@@ -2092,12 +2121,20 @@ class Query(Generic[T]):
             return False
 
     def collect(self) -> list[T]:
-        """Collect every item into a list."""
-        return list(self)
+        """Collect every item into a list.
+
+        If that fails, you get none of them, so a :meth:`resumable` query starts
+        the next run where this one did.
+        """
+        iterator = iter(self)
+        with iterator._all_or_nothing():
+            return list(iterator)
 
     async def acollect(self) -> list[T]:
-        """Collect every item into a list, asynchronously."""
-        return [item async for item in self]
+        """Collect every item into a list, asynchronously. See :meth:`collect`."""
+        iterator = aiter(self)
+        with iterator._all_or_nothing():
+            return [item async for item in iterator]
 
     def first(self) -> T | None:
         """The first item, or ``None`` if there are none."""
@@ -2213,7 +2250,8 @@ class Query(Generic[T]):
 
         The file only records items that the loop asked past, so nothing is
         skipped: the item the loop was on when it stopped comes again, and
-        after a hard crash so may the items of the last few seconds. It also
+        after a hard crash so may the items of the last few seconds. With
+        :meth:`collect` a run that fails counts for nothing. The file also
         has what :attr:`QueryIterator.ended` and :attr:`~QueryIterator.skipped`
         say, for the runs so far together. The functions in
         :mod:`socialreaper.tools` add to their file when they are given the
@@ -2625,6 +2663,11 @@ class Query(Generic[T]):
             raise ConfigurationError(
                 "with_parent() goes after the last step: the items of a step that follows it "
                 "would not have the key it adds"
+            )
+        if self._file is not None or self._start is not None:
+            raise ConfigurationError(
+                "resumable() and resume() go after the last step: a checkpoint is of the whole "
+                "query, and a step that follows would leave it out"
             )
         query = cls(self._client, node)
         query._skip = self._skip

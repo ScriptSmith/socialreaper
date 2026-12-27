@@ -47,7 +47,9 @@ code and commands written for 2.0.0b1.
   item has already.
 - `clips(until=...)` on Twitch without `since`, and `local` together with `remote` on
   Mastodon, raise `ConfigurationError`, since the API ignores them.
-- `resume()` raises `ConfigurationError` for a path. `resumable()` takes one.
+- `resume()` raises `ConfigurationError` for a path. `resumable()` takes one. A step
+  after either of them, as in `posts().resumable("posts.checkpoint").comments()`, is an
+  error. The checkpoint was dropped without a word.
 
 #### Addresses of web pages
 
@@ -244,6 +246,8 @@ code and commands written for 2.0.0b1.
   the ids still to come when the list, a limit or the page size has changed.
 - With a checkpoint file, a run that is killed outright neither loses an item nor
   writes it twice, also into a CSV.
+- `collect()` on a resumable query no longer loses the items of a run that fails. The
+  next run gives them again.
 - The checkpoint is saved while no items come, so a query with a rare `where()`
   finishes under a daily quota. Closing an old iterator no longer overwrites a newer
   checkpoint.
