@@ -32,8 +32,10 @@ from socialreaper import (
     ServerError,
 )
 from socialreaper.platforms.stackexchange import Answers, Questions, StackExchange, Users
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import AsyncHttpxTransport, HttpxTransport
+
+from .anonymiser import Anonymiser, Rule
 
 # Stack Apps is the network's small site about the API itself. Questions 1 and
 # 7 are its FAQ, written by Stack Exchange staff.

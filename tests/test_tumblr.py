@@ -29,13 +29,13 @@ from socialreaper import (
 )
 from socialreaper.platforms.tumblr import Blogs, Posts, Tumblr
 from socialreaper.testing import (
-    Anonymiser,
     FakeClock,
     MockTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 STAFF_UUID = "t:0aY0xL2Fi1OFJg4YxpmegQ"
 CHANGES_UUID = "t:WX5xItRbCiJH_GJDsIdhAQ"

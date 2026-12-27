@@ -251,11 +251,13 @@ passwords in URLs inside any text.
 Record from the platform's own official or brand accounts and keep limits
 small (2 to 5 items per page). Responses still name members of the public
 (comments, replies, followers, search results), so each test module defines
-an `Anonymiser` and passes it to `make_client`. Its rules describe the
-platform's accounts and posts, and a new recording goes through it before it
-is saved:
+an `Anonymiser`, from `tests/anonymiser.py`, and passes it to `make_client`. Its
+rules describe the platform's accounts and posts, and a new recording goes
+through it before it is saved:
 
 ```python
+from .anonymiser import Anonymiser, Rule
+
 ANONYMISE = Anonymiser(
     Rule(
         lambda item: "acct" in item and "username" in item,  # an account

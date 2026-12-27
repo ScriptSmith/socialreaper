@@ -56,7 +56,9 @@ from socialreaper.platforms.facebook import (
     Posts,
     Videos,
 )
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 GRAPH = "https://graph.facebook.com/v27.0"
 

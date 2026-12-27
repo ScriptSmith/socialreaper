@@ -25,7 +25,9 @@ from socialreaper import (
 )
 from socialreaper.auth import BearerAuth, ClientCredentialsAuth
 from socialreaper.platforms.kick import Categories, Channels, Kick, Livestreams, Users
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 # Kick's own accounts, by user id. Their channels have the slugs "kick" and "kickesports".
 KICK = 6937907

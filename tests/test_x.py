@@ -34,7 +34,9 @@ from socialreaper.platforms.x import (
     Users,
     X,
 )
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 XDEVELOPERS = "2244994945"
 #: The post pinned to @XDevelopers' profile in December 2026.

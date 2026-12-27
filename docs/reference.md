@@ -152,6 +152,6 @@ of, for platforms of your own:
    :member-order: bysource
 
 .. automodule:: socialreaper.testing
-   :members: MockTransport, json_response, instant, Cassette, RecordingTransport, ReplayTransport, Scrubber, Anonymiser, Rule
+   :members: MockTransport, json_response, instant, Cassette, RecordingTransport, ReplayTransport, Scrubber
    :member-order: bysource
 ```

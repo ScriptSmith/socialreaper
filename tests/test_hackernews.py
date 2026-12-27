@@ -28,8 +28,10 @@ from socialreaper.platforms.hackernews import (
     _Walk,
 )
 from socialreaper.query import Limited
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import HttpxTransport
+
+from .anonymiser import Anonymiser, Rule
 
 FIREBASE = "https://hacker-news.firebaseio.com/v0"
 SEARCH = "https://hn.algolia.com/api/v1"

@@ -48,7 +48,9 @@ from socialreaper.platforms.threads import (
     Threads,
     Users,
 )
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 API = "https://graph.threads.com/v1.0"
 META_POST = "https://www.threads.com/@meta/post/DDzbnVKx57R"

@@ -19,18 +19,26 @@ from socialreaper import Client, Request
 from socialreaper.auth import ClientCredentialsAuth
 from socialreaper.testing import (
     REDACTED,
-    Anonymiser,
     Cassette,
     CassetteMismatch,
     MockTransport,
     RecordingTransport,
     ReplayTransport,
-    Rule,
     Scrubber,
     instant,
     json_response,
 )
 from socialreaper.transport import TransportError
+
+from .anonymiser import (
+    Anonymiser,
+    Recording,
+    Rule,
+    _each_string,
+    _fake_handle,
+    _fake_url,
+    _scrub_emails,
+)
 
 SECRET = "sk-live-0123456789"
 
@@ -340,7 +348,7 @@ def person(id, handle, **more):
 
 
 def anonymised(*interactions, anonymiser=PEOPLE):
-    cassette = Cassette("unused.json", json.loads(json.dumps(interactions)))
+    cassette = Recording("unused.json", json.loads(json.dumps(interactions)))
     anonymiser.cassette(cassette)
     assert cassette.anonymised
     return cassette.interactions
@@ -466,8 +474,6 @@ def test_anonymiser_swaps_an_id_whether_it_is_a_number_or_a_string():
     ],
 )
 def test_stand_in_handles_keep_the_server_and_none_of_the_name(handle, kept):
-    from socialreaper.testing import _fake_handle
-
     fake = _fake_handle(handle)
     assert fake.endswith(kept)
     assert "dana" not in fake
@@ -475,8 +481,6 @@ def test_stand_in_handles_keep_the_server_and_none_of_the_name(handle, kept):
 
 
 def test_anonymiser_details():
-    from socialreaper.testing import _each_string, _fake_url, _scrub_emails
-
     assert _fake_url("https://dana-smith.example/me.jpg").startswith("https://example.com/")
     assert _fake_url("https://dana-smith.example/me.jpg").endswith(".jpg")
     assert _each_string(["https://a.test/1", 2], _fake_url)[0].startswith("https://example.com/")
@@ -489,11 +493,13 @@ def test_anonymiser_details():
 SUITE = """
 import os
 
-import conftest
 import pytest
 
 from socialreaper import HackerNews
-from socialreaper.testing import Anonymiser, MockTransport, Rule, json_response
+from socialreaper.testing import MockTransport, json_response
+
+from . import conftest
+from .anonymiser import Anonymiser, Rule
 
 ANONYMISE = Anonymiser(Rule(lambda item: "by" in item, names=["by"]))
 
@@ -523,7 +529,8 @@ def suite(tmp_path):
     """Runs pytest on two tests that need a cassette, with this suite's conftest.py."""
     tests = tmp_path / "tests"
     tests.mkdir()
-    shutil.copy(Path(__file__).with_name("conftest.py"), tests)
+    for name in ("__init__.py", "anonymiser.py", "conftest.py"):
+        shutil.copy(Path(__file__).with_name(name), tests)
     (tests / "test_suite.py").write_text(SUITE, encoding="utf-8")
     environ = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
 
@@ -568,6 +575,6 @@ def test_a_recording_goes_before_the_cassette_written_by_hand_and_never_over_it(
     assert not recording.parent.exists()
 
     suite(f"{test}[sync]", "--record", by="the API")
-    assert Cassette.load(recording).anonymised
+    assert Recording.load(recording).anonymised
     assert "2 passed" in suite(test, by="Person ")
     assert byhand.read_bytes() == before

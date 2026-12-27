@@ -29,14 +29,14 @@ import pytest
 
 from socialreaper import Client, ConfigurationError, Query, credentials
 from socialreaper.testing import (
-    Anonymiser,
-    Cassette,
     RecordingTransport,
     ReplayTransport,
     Scrubber,
     instant,
 )
 from socialreaper.transport import HttpxTransport
+
+from .anonymiser import Anonymiser, Recording
 
 ROOT = Path(__file__).parent.parent
 CASSETTES = Path(__file__).parent / "cassettes"
@@ -231,15 +231,15 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
     synchronous run uses the real credentials from ``.env`` instead, and is
     skipped if they are not set. ``fixed`` holds constructor arguments that
     are not secret and must be the same in both cases, such as an instance URL.
-    ``anonymise`` is the :class:`~socialreaper.testing.Anonymiser` that a
-    new recording goes through before it is saved.
+    ``anonymise`` is the ``Anonymiser`` that a new recording goes through
+    before it is saved.
     """
     record = bool(request.config.getoption("--record"))
     live = bool(request.config.getoption("--live"))
     anonymise_old = bool(request.config.getoption("--anonymise"))
     node: Any = request.node
     clients: list[Client] = []
-    cassettes: list[tuple[Cassette, Anonymiser | None]] = []
+    cassettes: list[tuple[Recording, Anonymiser | None]] = []
     transports: list[Any] = []
 
     def make(
@@ -266,7 +266,7 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
             transports.append(transport)
             scrubber = Scrubber(secrets)
             if record:
-                cassette = Cassette(recording)
+                cassette = Recording(recording)
                 cassettes.append((cassette, anonymise))
                 transport = RecordingTransport(transport, cassette, scrubber)
             client = cls(**real, transport=transport)
@@ -280,7 +280,7 @@ def make_client(request: pytest.FixtureRequest, mode: str) -> Iterator[Callable[
                 pytest.skip(NO_CASSETTE)
             arguments = {**placeholders, **fixed}
             scrubber = Scrubber(_secret_values(placeholders))
-            cassette = Cassette.load(path)
+            cassette = Recording.load(path)
             if (
                 anonymise_old
                 and path == recording

@@ -40,12 +40,12 @@ from socialreaper.platforms.youtube import (
 )
 from socialreaper.query import Limited
 from socialreaper.testing import (
-    Anonymiser,
     MockTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 BBC_NEWS = "UC16niRr50-MSBwiO3YDb3RA"
 VIDEO = "9im1sjtgKQg"  # "How pregnancy reshapes your brain | BBC News"

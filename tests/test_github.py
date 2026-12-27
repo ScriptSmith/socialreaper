@@ -26,7 +26,9 @@ from socialreaper import (
     ServerError,
 )
 from socialreaper.platforms.github import GitHub, Issues, Orgs, Repos, Users
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 DESCRIPTION = "github/rest-api-description"
 

@@ -21,8 +21,10 @@ from socialreaper import (
     Response,
 )
 from socialreaper.platforms.twitch import Clips, Games, Streams, Twitch, Users, Videos
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.util import listify
+
+from .anonymiser import Anonymiser, Rule
 
 TWITCHDEV = "141981764"
 #: Twitch's own channel.

@@ -49,10 +49,10 @@ recordings, so it skips those tests too, and pytest counts them in one line of
 its summary. [](platforms.md) says what a file in `tests/handwritten` can hold.
 
 Tests for a platform whose credentials are missing are skipped. Recording
-removes credentials, and each platform's `ANONYMISE` rules replace members of
-the public with stand-ins before a cassette is saved. Record one platform at a
-time, and use `-k` to record a single test: some APIs charge per request or
-have small daily quotas.
+removes credentials. The rules in each platform's `ANONYMISE`, which the
+`Anonymiser` in `tests/anonymiser.py` applies, replace members of the public with
+stand-ins before a cassette is saved. Record one platform at a time, and use `-k`
+to record a single test: some APIs charge per request or have small daily quotas.
 
 ## Layout
 

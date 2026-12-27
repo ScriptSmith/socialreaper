@@ -33,13 +33,13 @@ from socialreaper import (
 from socialreaper.platforms.bluesky import Bluesky, Feeds, Lists, Posts, Profiles
 from socialreaper.testing import (
     REDACTED,
-    Anonymiser,
     MockTransport,
     RecordingTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 BSKY = "did:plc:z72i7hdynmk6r22z27h6tvur"
 ATPROTO = "did:plc:ewvi7nxzyoun6zhxrhs64oiz"

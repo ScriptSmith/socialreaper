@@ -28,7 +28,9 @@ from socialreaper import (
     ServerError,
 )
 from socialreaper.platforms.mastodon import Accounts, Links, Mastodon, Statuses, Tags
-from socialreaper.testing import Anonymiser, MockTransport, Rule, instant, json_response
+from socialreaper.testing import MockTransport, instant, json_response
+
+from .anonymiser import Anonymiser, Rule
 
 INSTANCE = "https://mastodon.social"
 API = f"{INSTANCE}/api/v1"

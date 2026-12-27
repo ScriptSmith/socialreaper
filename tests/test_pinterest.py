@@ -39,13 +39,13 @@ from socialreaper import (
 )
 from socialreaper.platforms.pinterest import Boards, Pins, Pinterest, Sections
 from socialreaper.testing import (
-    Anonymiser,
     Cassette,
     MockTransport,
-    Rule,
     instant,
     json_response,
 )
+
+from .anonymiser import Anonymiser, Rule
 
 #: A public pin and a public board of Pinterest's own account.
 OFFICIAL_PIN = "424605071146550023"
