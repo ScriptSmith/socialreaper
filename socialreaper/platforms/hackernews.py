@@ -119,7 +119,9 @@ class Items(_Query):
     def _key(self, item: Item) -> Any:
         return _item_id(item)
 
-    def comments(self, *, limit: int | None = None, direct: bool = False, **params: Any) -> Items:
+    def comments(
+        self, *, limit: int | None = None, direct: bool = False, params: Mapping[str, Any] = {}
+    ) -> Items:
         """Every comment under each item, in the order Hacker News shows them.
 
         The comments come from the official API, one request each, depth
@@ -134,7 +136,7 @@ class Items(_Query):
         """
         return self._each(lambda item: Limited(_Walk(item, direct, params), limit), Items)
 
-    def conversation(self, *, limit: int | None = None, **params: Any) -> Items:
+    def conversation(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """Every comment under each item, from the search API in one request per item.
 
         Compared with :meth:`comments`, the search API leaves out dead and
@@ -157,7 +159,7 @@ class Items(_Query):
             skip=(NotFoundError,),
         )
 
-    def authors(self, **params: Any) -> Users:
+    def authors(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The profile of the user who posted each item.
 
         Each author is looked up once for every 100 items. Deleted items have
@@ -179,7 +181,7 @@ class Users(_Query):
     posted, newest first.
     """
 
-    def submissions(self, *, limit: int | None = None, **params: Any) -> Items:
+    def submissions(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """What each user has posted, newest first: stories, comments, polls and jobs.
 
         Fetched from the official API one request per item, dead and deleted
@@ -518,7 +520,7 @@ class HackerNews(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def top(self, *, limit: int | None = None, **params: Any) -> Items:
+    def top(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The stories on the front page and the pages after it, in order, up to 500.
 
         Job ads appear among them as items of type ``job``.
@@ -527,42 +529,42 @@ class HackerNews(Client):
         """
         return self._listing("topstories", limit, params)
 
-    def new(self, *, limit: int | None = None, **params: Any) -> Items:
+    def new(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The newest stories, newest first, up to 500.
 
         :param limit: Most stories to return.
         """
         return self._listing("newstories", limit, params)
 
-    def best(self, *, limit: int | None = None, **params: Any) -> Items:
+    def best(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The stories on the "best" page, the highest voted of recent days, up to 200.
 
         :param limit: Most stories to return.
         """
         return self._listing("beststories", limit, params)
 
-    def ask(self, *, limit: int | None = None, **params: Any) -> Items:
+    def ask(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The Ask HN stories on the "ask" page, up to 200.
 
         :param limit: Most stories to return.
         """
         return self._listing("askstories", limit, params)
 
-    def show(self, *, limit: int | None = None, **params: Any) -> Items:
+    def show(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The Show HN stories on the "show" page, up to 200.
 
         :param limit: Most stories to return.
         """
         return self._listing("showstories", limit, params)
 
-    def jobs(self, *, limit: int | None = None, **params: Any) -> Items:
+    def jobs(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """The job ads on the "jobs" page, newest first, up to 200.
 
         :param limit: Most job ads to return.
         """
         return self._listing("jobstories", limit, params)
 
-    def item(self, id: int | str, /, **params: Any) -> Items:
+    def item(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Items:
         """One item, by id or by its address: a story, comment, job, poll or poll option.
 
         A dead or deleted item comes as the API returns it, with ``dead`` or
@@ -574,7 +576,7 @@ class HackerNews(Client):
         """
         return Items(self, self._one(f"item/{segment(_typed_id(id))}.json", "item", params))
 
-    def items(self, ids: Ids, /, **params: Any) -> Items:
+    def items(self, ids: Ids, /, *, params: Mapping[str, Any] = {}) -> Items:
         """Several items, by id or by address, one request each. Ids with no item are left out.
 
         :param ids: Item ids, or the addresses of items.
@@ -584,7 +586,7 @@ class HackerNews(Client):
             segment(id)  # Refuses a bad one before the first request.
         return Items(self, self._items(Fixed(ids), None, params))
 
-    def user(self, name: str, /, **params: Any) -> Users:
+    def user(self, name: str, /, *, params: Mapping[str, Any] = {}) -> Users:
         """One user's profile, by username.
 
         Only users who have posted something have a profile.
@@ -595,7 +597,7 @@ class HackerNews(Client):
         """
         return Users(self, self._user(_username(name), params))
 
-    def users(self, names: str | Iterable[str], /, **params: Any) -> Users:
+    def users(self, names: str | Iterable[str], /, *, params: Mapping[str, Any] = {}) -> Users:
         """Several users' profiles, one request each. Unknown ones are left out.
 
         :param names: Usernames or addresses, as for :meth:`user`.
@@ -617,7 +619,7 @@ class HackerNews(Client):
         min_comments: int | None = None,
         numeric_filters: str | Iterable[str] | None = None,
         limit: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Items:
         """Items that match a search, from the search API.
 

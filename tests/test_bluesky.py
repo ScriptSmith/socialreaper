@@ -843,7 +843,7 @@ def test_search_logs_in_when_bluesky_stops_giving_pages():
 def test_the_language_of_a_search_is_called_lang_by_the_api():
     client, transport = offline(*[json_response({"posts": []}) for _ in range(2)])
     client.search("cats", language="en").collect()
-    client.search("cats", lang="en").collect()
+    client.search("cats", params={"lang": "en"}).collect()
     assert [request.params["lang"] for request in transport.requests] == ["en", "en"]
     assert all("language" not in request.params for request in transport.requests)
 

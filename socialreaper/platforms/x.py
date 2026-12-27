@@ -53,13 +53,11 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..util import (
-    ISO_TIME,
     When,
     get,
     handle,
     listify,
     named,
-    own_words,
     refuse_empty,
     rfc3339,
     segment,
@@ -158,7 +156,7 @@ class Users(_Query):
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Each user's posts, newest first, reposts and replies included.
 
@@ -330,17 +328,9 @@ def _user_options(fields: Many, expansions: Many) -> dict[str, Any]:
 
 
 def _options(friendly: Mapping[str, Any], params: Mapping[str, Any]) -> dict[str, Any]:
-    """Query parameters from the friendly keywords and the raw ones, which win.
-
-    A raw name ending in ``_fields`` is sent as ``.fields``, since a Python
-    keyword cannot hold the dot.
-    """
-    raw = {
-        (f"{name[:-7]}.fields" if name.endswith("_fields") else name): value
-        for name, value in params.items()
-    }
-    merged = {**friendly, **raw}
-    if OTHER_POST_FIELDS in raw and POST_FIELDS not in raw:
+    """Query parameters from the named arguments and from ``params``, which wins."""
+    merged = {**friendly, **params}
+    if OTHER_POST_FIELDS in params and POST_FIELDS not in params:
         # Asking in both vocabularies gets an answer in a mix of the two.
         merged.pop(POST_FIELDS, None)
     cleaned = {name: _csv(value) for name, value in merged.items()}
@@ -388,9 +378,8 @@ class X(Client):
     Posts and users come back as X sends them. The client asks for a useful
     set of fields by default and for no expansions. On every method,
     ``fields``, ``user_fields``, ``media_fields`` and ``expansions`` take a
-    list or a comma-separated string, and further keyword arguments go to the
-    API as they are, with ``poll_fields`` standing for ``poll.fields`` and so
-    on.
+    list or a comma-separated string, and so do parameters such as
+    ``poll.fields`` in ``params``.
 
     Posts are asked for with ``tweet.fields``, so their keys are the ones in
     X's guides: ``retweet_count``, ``referenced_tweets``,
@@ -411,7 +400,6 @@ class X(Client):
     base_url: ClassVar[str] = "https://api.x.com/2"
     env: ClassVar[tuple[str, ...]] = ("bearer_token",)
     openapi_url: ClassVar[str | None] = "https://api.x.com/2/openapi.json"
-    _date_params: ClassVar[Mapping[str, str]] = {"start_time": ISO_TIME, "end_time": ISO_TIME}
 
     def __init__(self, bearer_token: str, **options: Unpack[ClientOptions]) -> None:
         if not bearer_token:
@@ -606,7 +594,7 @@ class X(Client):
         id: str | int | None = None,
         fields: Many = None,
         expansions: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """One user, by username or by id.
 
@@ -639,7 +627,7 @@ class X(Client):
         ids: Ids | None = None,
         fields: Many = None,
         expansions: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """Several users, by username or by id. Unknown ones are left out.
 
@@ -674,7 +662,7 @@ class X(Client):
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """One post, by id or by its address.
 
@@ -700,7 +688,7 @@ class X(Client):
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Several posts, by id or by their addresses. Unknown and deleted ones are left out.
 
@@ -718,7 +706,6 @@ class X(Client):
         numbers = unique(str(_post_id(post)) for post in split_list(ids))
         return Posts(self, self._lookup("tweets", "ids", numbers, options))
 
-    @own_words("sort_order")
     def search(
         self,
         query: str,
@@ -734,7 +721,7 @@ class X(Client):
         expansions: Many = None,
         user_fields: Many = None,
         media_fields: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Posts that match a search query, newest first.
 

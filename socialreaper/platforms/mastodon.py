@@ -26,7 +26,7 @@ but are not tested.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar, Literal, Unpack
@@ -63,7 +63,6 @@ from ..util import (
     handle,
     link_header,
     named,
-    own_words,
     refuse_empty,
     segment,
     split_list,
@@ -121,7 +120,7 @@ class Accounts(_Query):
         only_media: bool = False,
         pinned: bool = False,
         tagged: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Each account's statuses, newest first.
 
@@ -158,7 +157,7 @@ class Accounts(_Query):
             Statuses,
         )
 
-    def followers(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Accounts:
         """The accounts that follow each account, newest follower first.
 
         Empty for an account that hides its followers. For an account on
@@ -177,7 +176,7 @@ class Accounts(_Query):
             Accounts,
         )
 
-    def following(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def following(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Accounts:
         """The accounts each account follows, most recently followed first.
 
         Empty for an account that hides who it follows.
@@ -214,7 +213,7 @@ class Statuses(_Query):
         reblog = item.get("reblog")
         return (reblog.get("id") if isinstance(reblog, dict) else None) or item.get("id")
 
-    def replies(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def replies(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
         """The direct replies to each status, not the replies to those.
 
         They are picked out of the response that :meth:`conversation` reads,
@@ -233,7 +232,7 @@ class Statuses(_Query):
             Statuses,
         )
 
-    def conversation(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def conversation(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
         """Every reply under each status, at any depth, as one flat list in thread order.
 
         A reply comes before the replies to it, and ``in_reply_to_id`` names
@@ -249,7 +248,7 @@ class Statuses(_Query):
             Statuses,
         )
 
-    def ancestors(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def ancestors(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
         """The statuses each status replies to, from the start of the thread to its parent.
 
         Without a token the API stops at 40.
@@ -262,7 +261,7 @@ class Statuses(_Query):
             Statuses,
         )
 
-    def reblogged_by(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def reblogged_by(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Accounts:
         """The accounts that boosted each status, most recent first.
 
         :param limit: Most accounts per status.
@@ -278,7 +277,9 @@ class Statuses(_Query):
             Accounts,
         )
 
-    def favourited_by(self, *, limit: int | None = None, **params: Any) -> Accounts:
+    def favourited_by(
+        self, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Accounts:
         """The accounts that favourited each status, most recent first.
 
         :param limit: Most accounts per status.
@@ -311,7 +312,7 @@ class Tags(_Query):
         any: Many = None,
         all: Many = None,
         none: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Public statuses with each hashtag, newest first.
 
@@ -334,7 +335,7 @@ class Links(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("url")
 
-    def statuses(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def statuses(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Statuses:
         """Public statuses that share each link, newest first. Needs Mastodon 4.3.
 
         A link that has stopped trending since it was listed has none.
@@ -512,13 +513,13 @@ class Mastodon(Client):
     # -- building blocks -----------------------------------------------------
 
     def _list(
-        self, path: str, limit: int | None, maximum: int, params: dict[str, Any]
+        self, path: str, limit: int | None, maximum: int, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for an endpoint that returns a list."""
         request = Request("GET", path, {"limit": self._page_size(limit, maximum), **params})
         return Limited(Paged(request, self._page), limit)
 
-    def _one(self, path: str, params: dict[str, Any]) -> Node[Item]:
+    def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for an endpoint that returns one object, or 404."""
         return Skippable(Paged(Request("GET", path, params), self._page))
 
@@ -531,7 +532,7 @@ class Mastodon(Client):
         status_id: Any,
         part: str,
         limit: int | None,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
         *,
         direct: bool = False,
     ) -> Node[Item]:
@@ -547,7 +548,7 @@ class Mastodon(Client):
         return Limited(Paged(request, parse), limit)
 
     def _search(
-        self, kind: str, query: str, limit: int | None, params: dict[str, Any]
+        self, kind: str, query: str, limit: int | None, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for one kind of search result: ``accounts``, ``statuses`` or ``hashtags``."""
 
@@ -572,7 +573,7 @@ class Mastodon(Client):
         )
         return Limited(Paged(request, parse), limit)
 
-    def _resolve(self, url: str, params: dict[str, Any]) -> Node[Item]:
+    def _resolve(self, url: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for the status at an address on another server, fetched if need be."""
 
         def parse(response: Response) -> Page[Item]:
@@ -588,7 +589,7 @@ class Mastodon(Client):
         )
         return Skippable(Paged(request, parse))
 
-    def _account(self, acct: str, params: dict[str, Any]) -> Node[Item]:
+    def _account(self, acct: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one account by name."""
         return self._one("api/v1/accounts/lookup", {"acct": acct, **params})
 
@@ -606,7 +607,7 @@ class Mastodon(Client):
     # -- starting points -----------------------------------------------------
 
     def account(
-        self, account: str | None = None, *, id: str | None = None, **params: Any
+        self, account: str | None = None, *, id: str | None = None, params: Mapping[str, Any] = {}
     ) -> Accounts:
         """One account, by name or by id.
 
@@ -631,7 +632,9 @@ class Mastodon(Client):
         acct = self._acct(str(account))
         return Accounts(self, self._account(acct, params))
 
-    def accounts(self, accounts: Many = None, *, ids: Many = None, **params: Any) -> Accounts:
+    def accounts(
+        self, accounts: Many = None, *, ids: Many = None, params: Mapping[str, Any] = {}
+    ) -> Accounts:
         """Several accounts, by name or by id. Unknown ones are left out.
 
         Names take a request each. Ids are looked up 40 at a time, come after
@@ -651,7 +654,7 @@ class Mastodon(Client):
         ]
         return Accounts(self, Concat(nodes))
 
-    def status(self, status: str, /, **params: Any) -> Statuses:
+    def status(self, status: str, /, *, params: Mapping[str, Any] = {}) -> Statuses:
         """One status, by id or by the address of its page.
 
         An address on another server is resolved through the instance's search,
@@ -694,7 +697,7 @@ class Mastodon(Client):
         any: Many = None,
         all: Many = None,
         none: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Public statuses with a hashtag, newest first.
 
@@ -720,7 +723,7 @@ class Mastodon(Client):
         local: bool = False,
         remote: bool = False,
         only_media: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """The instance's public timeline, newest first.
 
@@ -739,7 +742,12 @@ class Mastodon(Client):
         return Statuses(self, self._list("api/v1/timelines/public", limit, STATUSES, options))
 
     def search_accounts(
-        self, query: str, *, limit: int | None = None, resolve: bool = False, **params: Any
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        resolve: bool = False,
+        params: Mapping[str, Any] = {},
     ) -> Accounts:
         """Accounts whose name, display name or bio matches ``query``.
 
@@ -755,7 +763,12 @@ class Mastodon(Client):
         return Accounts(self, self._search("accounts", query, limit, options))
 
     def search_statuses(
-        self, query: str, *, limit: int | None = None, account_id: str | None = None, **params: Any
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        account_id: str | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Statuses whose text matches ``query``, newest first.
 
@@ -780,7 +793,7 @@ class Mastodon(Client):
         *,
         limit: int | None = None,
         exclude_unreviewed: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Tags:
         """Hashtags whose name matches ``query``.
 
@@ -793,35 +806,36 @@ class Mastodon(Client):
         options = {**_flags(exclude_unreviewed=exclude_unreviewed), **params}
         return Tags(self, self._search("hashtags", query, limit, options))
 
-    def trending_tags(self, *, limit: int | None = None, **params: Any) -> Tags:
+    def trending_tags(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Tags:
         """Hashtags that are being used more than usual, strongest trend first.
 
         :param limit: Most hashtags to return.
         """
         return Tags(self, self._list("api/v1/trends/tags", limit, TRENDS, params))
 
-    def trending_statuses(self, *, limit: int | None = None, **params: Any) -> Statuses:
+    def trending_statuses(
+        self, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Statuses:
         """Statuses that are being boosted and favourited more than usual.
 
         :param limit: Most statuses to return.
         """
         return Statuses(self, self._list("api/v1/trends/statuses", limit, STATUSES, params))
 
-    def trending_links(self, *, limit: int | None = None, **params: Any) -> Links:
+    def trending_links(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Links:
         """Links that are being shared more than usual.
 
         :param limit: Most links to return.
         """
         return Links(self, self._list("api/v1/trends/links", limit, TRENDS, params))
 
-    @own_words("order")
     def directory(
         self,
         *,
         limit: int | None = None,
         local: bool = False,
         sort: Literal["active", "new"] = "active",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Accounts:
         """Accounts that chose to be listed in the instance's profile directory.
 

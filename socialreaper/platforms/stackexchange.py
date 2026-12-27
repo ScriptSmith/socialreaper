@@ -50,7 +50,6 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..util import (
-    UNIX_TIME,
     Order,
     When,
     compact,
@@ -58,7 +57,6 @@ from ..util import (
     filled,
     listify,
     named,
-    own_words,
     refuse_empty,
     segment,
     split_list,
@@ -163,7 +161,7 @@ class Questions(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Answers:
         """The answers to each question.
 
@@ -189,7 +187,7 @@ class Questions(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each question, not those on its answers.
 
@@ -211,7 +209,7 @@ class Questions(_Query):
         limit: int | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The edit history of each question, newest revision first.
 
@@ -250,7 +248,7 @@ class Answers(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each answer.
 
@@ -272,7 +270,7 @@ class Answers(_Query):
         limit: int | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The edit history of each answer, newest revision first.
 
@@ -309,7 +307,7 @@ class Users(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """The questions each user asked.
 
@@ -333,7 +331,7 @@ class Users(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Answers:
         """The answers each user posted.
 
@@ -357,7 +355,7 @@ class Users(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments each user posted.
 
@@ -381,7 +379,7 @@ class Users(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The badges each user has earned.
 
@@ -407,7 +405,7 @@ class Users(_Query):
         order: Order = "desc",
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The tags each user has been active in.
 
@@ -430,7 +428,9 @@ class Users(_Query):
         return _edge(self, "users/{ids}/tags", Query, limit, {**options, **params})
 
 
-def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dict[str, Any]) -> Q:
+def _edge(
+    query: _Query, path: str, cls: type[Q], limit: int | None, params: Mapping[str, Any]
+) -> Q:
     """The edge at ``path``, which has ``{ids}`` where the parents' ids go."""
     client, site = query._client, query._site
 
@@ -450,7 +450,7 @@ def _edge(query: _Query, path: str, cls: type[Q], limit: int | None, params: dic
 
 
 def _revisions(
-    query: _Query, limit: int | None, since: When, until: When, params: dict[str, Any]
+    query: _Query, limit: int | None, since: When, until: When, params: Mapping[str, Any]
 ) -> Query[Item]:
     options = {**compact({"fromdate": epoch(since), "todate": epoch(until)}), **params}
     return _edge(query, "posts/{ids}/revisions", Query, limit, options)
@@ -529,8 +529,8 @@ def _segment(ids: Any) -> str:
 class StackExchange(Client):
     """Client for the Stack Exchange API, version 2.3.
 
-    Every method takes ``filter=`` among its extra parameters to choose the
-    fields that come back for that call. After a response, ``quota_max`` and
+    A ``filter`` in the ``params`` of any method chooses the fields that come
+    back for that call. After a response, ``quota_max`` and
     ``quota_remaining`` hold the day's allowance and what is left of it.
 
     On the command line::
@@ -555,7 +555,6 @@ class StackExchange(Client):
     env: ClassVar[tuple[str, ...]] = ("key",)
     # The API cuts off an IP address that makes more than 30 requests a second.
     min_interval: ClassVar[float] = 0.04
-    _date_params: ClassVar[Mapping[str, str]] = {"fromdate": UNIX_TIME, "todate": UNIX_TIME}
 
     def __init__(
         self,
@@ -685,14 +684,14 @@ class StackExchange(Client):
         return "/".join("{}" if _IDS.fullmatch(part) else part for part in parts)
 
     def _list(
-        self, path: str, limit: int | None, site: str | None, params: dict[str, Any]
+        self, path: str, limit: int | None, site: str | None, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node for a list method, following its pages."""
         query = {"site": site, "pagesize": self._page_size(limit, BATCH), **params}
         return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _lookup(
-        self, path: str, key: str, ids: Sequence[Any], site: str, params: dict[str, Any]
+        self, path: str, key: str, ids: Sequence[Any], site: str, params: Mapping[str, Any]
     ) -> Node[Item]:
         """A node that fetches objects by id, 100 per request or the client's smaller page size.
 
@@ -707,7 +706,7 @@ class StackExchange(Client):
         size = self._page_size(None, BATCH)
         return Lookup(Fixed(ids), fetch, size, has=lambda item: item.get(key))
 
-    def _one(self, path: str, what: str, site: str, params: dict[str, Any]) -> Node[Item]:
+    def _one(self, path: str, what: str, site: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist. The API answers 200 and no items if not."""
 
         def parse(response: Response) -> Page[Item]:
@@ -734,7 +733,7 @@ class StackExchange(Client):
         ids: Ids,
         limit: int | None,
         site: str,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> S:
         what = key.removesuffix("_id")
         values = unique(_typed_id(value, what, site) for value in split_list(ids))
@@ -755,7 +754,7 @@ class StackExchange(Client):
         window: dict[str, Any],
         limit: int | None,
         site: str | None,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> Questions:
         site = self._site_for(site)
         options = {"tagged": _vector(tagged), **window, **params}
@@ -777,7 +776,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions on a site, or those with the given ids or addresses.
 
@@ -806,8 +805,9 @@ class StackExchange(Client):
             Questions, "questions/{ids}", "question_id", ids, limit, self._site_for(site), options
         )
 
-    @own_words("sort", "order")
-    def question(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Questions:
+    def question(
+        self, id: int | str, /, *, site: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Questions:
         """One question, by id or by its address.
 
         Its edges, such as ``.answers()``, go straight to their own request.
@@ -835,7 +835,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions with an open bounty.
 
@@ -866,7 +866,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions the site counts as unanswered: none of their answers has an upvote.
 
@@ -897,7 +897,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions that have no answers at all.
 
@@ -929,7 +929,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Answers:
         """Answers on a site, or those with the given ids or addresses.
 
@@ -950,8 +950,9 @@ class StackExchange(Client):
             return self._start(Answers, self._list("answers", limit, site, options), site)
         return self._by_ids(Answers, "answers/{ids}", "answer_id", ids, limit, site, options)
 
-    @own_words("sort", "order")
-    def answer(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Answers:
+    def answer(
+        self, id: int | str, /, *, site: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Answers:
         """One answer, by id or by its address.
 
         :param id: The answer's numeric id, or its address, such as
@@ -978,7 +979,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """Users of a site, or those with the given ids or addresses.
 
@@ -1004,8 +1005,9 @@ class StackExchange(Client):
             raise ConfigurationError("inname does not apply to users fetched by id")
         return self._by_ids(Users, "users/{ids}", "user_id", ids, limit, site, options)
 
-    @own_words("sort", "order")
-    def user(self, id: int | str, /, *, site: str | None = None, **params: Any) -> Users:
+    def user(
+        self, id: int | str, /, *, site: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Users:
         """One user, by id or by the address of the profile.
 
         :param id: The user's numeric id on the site, or the profile's address,
@@ -1031,7 +1033,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The tags of a site, with how many questions carry each.
 
@@ -1074,7 +1076,7 @@ class StackExchange(Client):
         max: Bound = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions that match a search, as the site's own search finds them.
 
@@ -1134,7 +1136,7 @@ class StackExchange(Client):
         until: When = None,
         limit: int | None = None,
         site: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Questions:
         """Questions like one with the given title, as the site suggests when asking.
 
@@ -1158,7 +1160,7 @@ class StackExchange(Client):
         }
         return self._start(Questions, self._list("similar", limit, site, options), site)
 
-    def sites(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def sites(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Every site in the network, with the name that ``site`` takes in ``api_site_parameter``.
 
         :param limit: Most sites to return.

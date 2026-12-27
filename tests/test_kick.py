@@ -195,7 +195,7 @@ def test_category_search_and_lookup(kick, first, collect):
     assert all("chess" in category["name"].lower() for category in found)
     # Kick's tag filter has no keyword: what it matches is not documented,
     # and this returns categories that do not list the tag.
-    tagged = collect(kick.categories(tag=["IRL"], limit=2))
+    tagged = collect(kick.categories(limit=2, params={"tag": ["IRL"]}))
     assert 0 < len(tagged) <= 2
     assert all("tags" in category for category in tagged)
     category = first(kick.category(JUST_CHATTING))
@@ -474,7 +474,7 @@ def test_the_page_size_follows_the_limit():
 def test_filters_are_sent_as_repeated_parameters():
     client, transport = offline(TOKEN, ok([]), ok([]))
     client.livestreams(category_id=[15, 68], language="en", limit=3).collect()
-    client.categories(["chess", "rust"], tag="IRL", limit=3).collect()
+    client.categories(["chess", "rust"], limit=3, params={"tag": "IRL"}).collect()
     assert path(transport.requests[1]) == "v2/livestreams"
     assert transport.requests[1].params == {
         "limit": "3",

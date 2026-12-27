@@ -1164,8 +1164,8 @@ def test_a_step_from_a_mixin_tells_queries_apart(tmp_path):
     with pytest.raises(ConfigurationError, match="a different query"):
         posts.comments(sort="top").resumable(path).collect()
     assert len(posts.comments(sort="new").resumable(path).collect()) == 3
-    with pytest.warns(UserWarning, match="did you mean sort"):
-        posts.comments(sorted="top")
+    with pytest.raises(ConfigurationError, match="a different query"):
+        posts.comments(sort="new", page_size=2).resumable(path).collect()
 
 
 _OWN_CLASS = """
@@ -1204,14 +1204,13 @@ def test_a_step_can_return_its_own_class_without_quotes(collect, monkeypatch):
     # Without this file's __future__ import, which would make every annotation a string.
     exec(compile(_OWN_CLASS, "own.py", "exec", dont_inherit=True), vars(module))  # noqa: S102
     client = module.Threads()
-    with pytest.warns(UserWarning, match="did you mean since"):
-        query = client.same().thread("a").replies().replies(limit=1).authors(sinse="x")
+    query = client.same().thread("a").replies().replies(limit=1).authors(lang="x")
     assert collect(query) == [{"id": "by a.1.1"}]
     assert query._steps == (
         ("thread", {}, ["a"]),
         ("replies", {}),
         ("replies", {"limit": True}),
-        ("authors", {"sinse": "x"}),
+        ("authors", {"lang": "x"}),
     )
     out = io.StringIO()
     status = main(["own", "thread", "a", "replies"], platforms={"own": module.Threads}, stdout=out)

@@ -194,7 +194,9 @@ def test_anonymous_user(anonymous, first):
 
 
 def test_anonymous_user_repos_follow_pages(anonymous, collect):
-    repos = collect(anonymous.user("octocat").repos(sort="created", limit=3, per_page=2))
+    repos = collect(
+        anonymous.user("octocat").repos(sort="created", limit=3, params={"per_page": 2})
+    )
     assert len(repos) == 3
     assert len({repo["id"] for repo in repos}) == 3
     assert all(repo["owner"]["login"] == "octocat" for repo in repos)
@@ -248,7 +250,12 @@ def test_anonymous_repo(anonymous, first):
 def test_anonymous_repo_issues_without_pull_requests(anonymous, collect):
     # The six oldest items in cli/cli are four pull requests and two issues.
     query = anonymous.repo("cli/cli").issues(
-        state="all", sort="created", order="asc", limit=2, pull_requests=False, per_page=6
+        state="all",
+        sort="created",
+        order="asc",
+        limit=2,
+        pull_requests=False,
+        params={"per_page": 6},
     )
     issues = collect(query)
     assert [issue["number"] for issue in issues] == [2, 4]
@@ -326,7 +333,9 @@ def test_anonymous_search(anonymous, collect):
 
 
 def test_anonymous_star_history(anonymous, collect):
-    weeks = collect(anonymous.repo("octocat/Hello-World").star_history(limit=3, per_page=2))
+    weeks = collect(
+        anonymous.repo("octocat/Hello-World").star_history(limit=3, params={"per_page": 2})
+    )
     assert len(weeks) == 3
     assert all({"week", "total", "days"} == week.keys() for week in weeks)
     assert all(len(week["days"]) == 7 and sum(week["days"]) == week["total"] for week in weeks)
@@ -354,7 +363,7 @@ def test_anonymous_missing_repo(anonymous, first):
 
 
 def test_anonymous_resume_part_way_through(anonymous):
-    query = anonymous.user("octocat").repos(sort="created", limit=3, per_page=2)
+    query = anonymous.user("octocat").repos(sort="created", limit=3, params={"per_page": 2})
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(2)]
     rest = [repo["id"] for repo in query.resume(iterator.checkpoint)]
@@ -830,7 +839,7 @@ def test_the_search_cap_holds_through_a_proxy():
     link = f'<{API}/search/repositories?q=a&per_page=100&page=11>; rel="next"'
     page = {"total_count": 5892, "items": [{"id": 1}]}
     client, transport = offline(json_response(page, headers={"link": link}), base_url=PROXY)
-    assert client.search_repos("a", page=10).collect() == [{"id": 1}]
+    assert client.search_repos("a", params={"page": 10}).collect() == [{"id": 1}]
     assert len(transport.requests) == 1
 
 
@@ -969,7 +978,7 @@ def test_a_search_that_ran_out_of_time_goes_on_with_one_warning(caplog, search, 
 def test_a_search_that_ran_out_of_time_and_has_too_many_results_says_both(caplog):
     page = {"total_count": 5892, "incomplete_results": True, "items": [{"id": 1}]}
     client, _ = offline(json_response(page))
-    iterator = iter(client.search_repos("a", page=10))
+    iterator = iter(client.search_repos("a", params={"page": 10}))
     assert (len(list(iterator)), iterator.ended) == (1, "cap")
     timed_out, capped = caplog.messages
     assert timed_out == TIMED_OUT.format("search/repositories?per_page=100&q=a&page=10")
@@ -982,7 +991,7 @@ def test_a_search_that_asks_for_too_long_a_page_goes_on():
         json_response({"total_count": 101, "items": [{"id": 1}]}, headers={"link": link}),
         json_response({"total_count": 101, "items": [{"id": 2}]}),
     )
-    assert len(client.search_users("a", per_page=1000).collect()) == 2
+    assert len(client.search_users("a", params={"per_page": 1000}).collect()) == 2
 
 
 def test_any_list_shape_can_be_paginated():
@@ -1049,7 +1058,9 @@ def test_friendly_parameters_and_overrides():
         "direction": "desc",
     }
     # Extra parameters go through as they are and win over the friendly ones.
-    client.repo("o/r").issues(limit=5, per_page=50, sort="updated", assignee="none").collect()
+    client.repo("o/r").issues(
+        limit=5, sort="updated", params={"per_page": 50, "assignee": "none"}
+    ).collect()
     assert transport.requests[1].params == {
         "per_page": "50",
         "state": "open",
@@ -1094,7 +1105,7 @@ def test_order_is_called_direction_by_the_api_except_in_searches():
     lists = (user.repos, user.starred, client.org("github").repos)
     for step in (*lists, repo.issues, repo.pulls, repo.issue_comments):
         step(order="asc").collect()
-        step(direction="asc").collect()
+        step(params={"direction": "asc"}).collect()
     assert {request.params["direction"] for request in transport.requests} == {"asc"}
     assert all("order" not in request.params for request in transport.requests)
 
@@ -1106,7 +1117,7 @@ def test_account_names_are_escaped_and_accounts_without_one_are_skipped():
     # Contributors listed with anon=1 include people who have no account.
     anonymous = {"type": "Anonymous", "name": "Someone", "contributions": 2}
     client, transport = offline(json_response([anonymous]))
-    assert client.repo("o/r").contributors(anon=1).followers().collect() == []
+    assert client.repo("o/r").contributors(params={"anon": 1}).followers().collect() == []
     assert len(transport.requests) == 1
 
 

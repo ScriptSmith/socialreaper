@@ -396,7 +396,7 @@ class Profiles(_Query):
             "posts_and_author_threads",
         ] = "posts_with_replies",
         include_pins: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Each account's own posts and its reposts, newest first.
 
@@ -413,7 +413,7 @@ class Profiles(_Query):
         options = {"filter": filter, "includePins": include_pins or None, **params}
         return self._edge(Posts, "app.bsky.feed.getAuthorFeed", "feed", "actor", limit, options)
 
-    def followers(self, *, limit: int | None = None, **params: Any) -> Profiles:
+    def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
         """The accounts that follow each account, newest follower first.
 
         :param limit: Most followers per account.
@@ -422,14 +422,14 @@ class Profiles(_Query):
             Profiles, "app.bsky.graph.getFollowers", "followers", "actor", limit, params
         )
 
-    def following(self, *, limit: int | None = None, **params: Any) -> Profiles:
+    def following(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
         """The accounts that each account follows, most recently followed first.
 
         :param limit: Most followed accounts per account.
         """
         return self._edge(Profiles, "app.bsky.graph.getFollows", "follows", "actor", limit, params)
 
-    def lists(self, *, limit: int | None = None, **params: Any) -> Lists:
+    def lists(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Lists:
         """The lists each account has made.
 
         Bluesky leaves some lists out after it has counted a page, so a
@@ -439,14 +439,14 @@ class Profiles(_Query):
         """
         return self._edge(Lists, "app.bsky.graph.getLists", "lists", "actor", limit, params)
 
-    def feeds(self, *, limit: int | None = None, **params: Any) -> Feeds:
+    def feeds(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Feeds:
         """The custom feeds each account has made.
 
         :param limit: Most feeds per account.
         """
         return self._edge(Feeds, "app.bsky.feed.getActorFeeds", "feeds", "actor", limit, params)
 
-    def likes(self, *, limit: int | None = None, **params: Any) -> Posts:
+    def likes(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """The posts each account has liked, most recently liked first.
 
         Bluesky shows an account's likes to that account only, so this needs
@@ -489,7 +489,7 @@ class Posts(_Query):
 
         return super()._each(live, cls, batch=batch, skip=skip)
 
-    def replies(self, *, limit: int | None = None, **params: Any) -> Posts:
+    def replies(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """The direct replies to each post, as thread nodes with the reply under ``post``.
 
         They come in one response with no further pages, and Bluesky cuts
@@ -512,7 +512,9 @@ class Posts(_Query):
 
         return self._each(child, Posts)
 
-    def thread(self, *, depth: int = 6, parent_height: int = 80, **params: Any) -> Query[Item]:
+    def thread(
+        self, *, depth: int = 6, parent_height: int = 80, params: Mapping[str, Any] = {}
+    ) -> Query[Item]:
         """Each post's thread as one nested object.
 
         ``item["post"]`` is the post, ``item["replies"]`` its replies, each
@@ -537,14 +539,14 @@ class Posts(_Query):
 
         return self._each(child, Query)
 
-    def likes(self, *, limit: int | None = None, **params: Any) -> Profiles:
+    def likes(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
         """The likes on each post, newest first: ``item["actor"]`` is the account.
 
         :param limit: Most likes per post.
         """
         return self._edge(Profiles, "app.bsky.feed.getLikes", "likes", "uri", limit, params)
 
-    def reposts(self, *, limit: int | None = None, **params: Any) -> Profiles:
+    def reposts(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
         """The accounts that reposted each post.
 
         :param limit: Most accounts per post.
@@ -553,7 +555,7 @@ class Posts(_Query):
             Profiles, "app.bsky.feed.getRepostedBy", "repostedBy", "uri", limit, params
         )
 
-    def quotes(self, *, limit: int | None = None, **params: Any) -> Posts:
+    def quotes(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """The posts that quote each post, newest first.
 
         :param limit: Most quoting posts per post.
@@ -569,7 +571,7 @@ class Feeds(_Query):
         view = item.get("view")
         return view.get("uri") if isinstance(view, dict) else item.get("uri")
 
-    def posts(self, *, limit: int | None = None, **params: Any) -> Posts:
+    def posts(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """The posts each feed is showing now, in the feed's own order.
 
         Items have the same shape as :meth:`Profiles.posts`. Some feeds are
@@ -586,14 +588,14 @@ class Lists(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("uri")
 
-    def members(self, *, limit: int | None = None, **params: Any) -> Profiles:
+    def members(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
         """The accounts on each list: ``item["subject"]`` is the account.
 
         :param limit: Most members per list.
         """
         return self._edge(Profiles, "app.bsky.graph.getList", "items", "list", limit, params)
 
-    def posts(self, *, limit: int | None = None, **params: Any) -> Posts:
+    def posts(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """Recent posts and reposts by the accounts on each list, newest first.
 
         Items have the same shape as :meth:`Profiles.posts`.
@@ -834,7 +836,7 @@ class Bluesky(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def profile(self, actor: str, /, **params: Any) -> Profiles:
+    def profile(self, actor: str, /, *, params: Mapping[str, Any] = {}) -> Profiles:
         """One account, with its description and its follower, follow and post counts.
 
         Its edges, such as ``.posts()``, go straight to their own request
@@ -852,7 +854,7 @@ class Bluesky(Client):
         node = Skippable(Paged(request, self._object()))
         return Profiles(self, node, known=Fixed([{"did": who}]))
 
-    def profiles(self, actors: Many, /, **params: Any) -> Profiles:
+    def profiles(self, actors: Many, /, *, params: Mapping[str, Any] = {}) -> Profiles:
         """Several accounts, by handle, DID or profile URL. Unknown ones are left out.
 
         :param actors: What :meth:`profile` takes, as a list or as text with commas.
@@ -869,7 +871,7 @@ class Bluesky(Client):
         ]
         return Profiles(self, Concat(nodes))
 
-    def post(self, post: str, /, **params: Any) -> Posts:
+    def post(self, post: str, /, *, params: Mapping[str, Any] = {}) -> Posts:
         """One post, with its text, embeds and its like, repost, reply and quote counts.
 
         Its edges, such as ``.likes()``, go straight to their own request
@@ -894,7 +896,7 @@ class Bluesky(Client):
 
         return Posts(self, Nested(located, child), known=located)
 
-    def posts(self, posts: Many, /, **params: Any) -> Posts:
+    def posts(self, posts: Many, /, *, params: Mapping[str, Any] = {}) -> Posts:
         """Several posts, by bsky.app URL or ``at://`` URI. Unknown ones are left out.
 
         :param posts: The posts' bsky.app URLs or ``at://`` URIs.
@@ -924,7 +926,7 @@ class Bluesky(Client):
         domain: str | None = None,
         url: str | None = None,
         tag: Many | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Posts that match a search.
 
@@ -963,7 +965,9 @@ class Bluesky(Client):
         }
         return Posts(self, self._list("app.bsky.feed.searchPosts", "posts", limit, filters))
 
-    def search_profiles(self, query: str, *, limit: int | None = None, **params: Any) -> Profiles:
+    def search_profiles(
+        self, query: str, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Profiles:
         """Accounts whose name, handle or description matches a search.
 
         :param query: Text to look for in names, handles and descriptions.
@@ -973,7 +977,7 @@ class Bluesky(Client):
             self, self._list("app.bsky.actor.searchActors", "actors", limit, {"q": query, **params})
         )
 
-    def timeline(self, *, limit: int | None = None, **params: Any) -> Posts:
+    def timeline(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """The home timeline of the account the credentials belong to, newest first.
 
         Items have the same shape as :meth:`Profiles.posts`.
@@ -983,7 +987,7 @@ class Bluesky(Client):
         self._session_needed("the home timeline")
         return Posts(self, self._list("app.bsky.feed.getTimeline", "feed", limit, params))
 
-    def feed(self, feed: str, /, **params: Any) -> Feeds:
+    def feed(self, feed: str, /, *, params: Mapping[str, Any] = {}) -> Feeds:
         """One custom feed: who made it, its description and whether it is online.
 
         The description is under ``view``. ``.posts()`` reads the feed itself.
@@ -1004,7 +1008,7 @@ class Bluesky(Client):
         return Feeds(self, Nested(located, child), known=located)
 
     # Defined last: inside the class, a method called ``list`` hides the built-in.
-    def list(self, list: str, /, **params: Any) -> Lists:
+    def list(self, list: str, /, *, params: Mapping[str, Any] = {}) -> Lists:
         """One list of accounts: its name, purpose, maker and size.
 
         ``.members()`` reads the accounts on it and ``.posts()`` what they post.

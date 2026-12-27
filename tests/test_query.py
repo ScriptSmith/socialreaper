@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -1027,18 +1028,6 @@ def test_a_limit_can_be_none_or_a_whole_number_of_another_kind(collect):
     assert ids(collect(client.posts().limit(three))) == ["p0", "p1", "p2"]
 
 
-def test_a_limit_that_goes_to_the_api_can_be_anything():
-    class Loose(Toy):
-        def feed(self, **params: Any) -> Posts:
-            return Posts(self, Paged(Request.get("posts", **params), self._page))
-
-    transport = MockTransport(ToyServer(posts=1))
-    with pytest.warns(UserWarning, match="has no limit"):
-        query = Loose(transport=transport).feed(limit="max")
-    assert ids(query.collect()) == ["p0"]
-    assert transport.requests[0].params == {"limit": "max"}
-
-
 def test_where_refuses_a_function_that_gives_something_to_await(collect):
     posts = toy()[0].posts()
     for method in (posts.where, posts.take_while):
@@ -1315,7 +1304,9 @@ class Searches(Posts):
 
 
 class Searchable(Toy):
-    def search(self, text: str, *, limit: int | None = None, **params: Any) -> Searches:
+    def search(
+        self, text: str, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Searches:
         request = Request.get("posts", q=text, per_page=self._page_size(limit, 3), **params)
         return Searches(self, Limited(Paged(request, self._page), limit))
 
@@ -1340,12 +1331,17 @@ def test_the_arguments_of_every_step_tell_queries_apart():
     client = searchable()
     same = [client.search("cats").comments(limit=3), client.search(text="cats").comments(limit=9)]
     assert len({_fingerprint(query) for query in same}) == 1
+    none: Any = None
+    for ways in (({}, none), ({"a": 1, "b": [2]}, {"b": [2], "a": 1})):
+        alike = [client.search("cats", params=params) for params in ways]
+        alike += [client.search("cats")] if not ways[0] else []
+        assert len({_fingerprint(query) for query in alike}) == 1
     different = [
         client.search("cats").comments(),
         client.search("cats", limit=3).comments(limit=3),
         client.search("cats").comments(order="top"),
         client.search("dogs").comments(),
-        client.search("cats", lang="en").comments(),
+        client.search("cats", params={"lang": "en"}).comments(),
         client.search("cats"),
         client.search("cats").limit(5).comments(),
         client.search("cats").comments().limit(5),
@@ -1363,12 +1359,16 @@ def test_the_arguments_of_every_step_tell_queries_apart():
 
 def test_the_name_of_an_argument_by_position_can_change_between_versions(tmp_path):
     class Before(Toy):
-        def post(self, id: str, order: str | None = None, /, **params: Any) -> Posts:
+        def post(
+            self, id: str, order: str | None = None, /, *, params: Mapping[str, Any] = {}
+        ) -> Posts:
             request = Request.get("posts", **{"q": id, **params})
             return Posts(self, Limited(Paged(request, self._page), None))
 
     class After(Toy):
-        def post(self, post: str, sort: str | None = None, /, **params: Any) -> Posts:
+        def post(
+            self, post: str, sort: str | None = None, /, *, params: Mapping[str, Any] = {}
+        ) -> Posts:
             request = Request.get("posts", **{"q": post, **params})
             return Posts(self, Limited(Paged(request, self._page), None))
 
@@ -1387,9 +1387,9 @@ def test_the_name_of_an_argument_by_position_can_change_between_versions(tmp_pat
         after.post("b"),
         after.post("a", "b"),
         after.post("b", "a"),
-        after.post("a", id="b"),
-        after.post("b", id="a"),
-        after.post("a", post="b"),
+        after.post("a", params={"id": "b"}),
+        after.post("b", params={"id": "a"}),
+        after.post("a", params={"post": "b"}),
     ]
     assert len({_fingerprint(query) for query in different}) == len(different)
 
@@ -1487,7 +1487,7 @@ def test_a_credential_of_the_client_does_not_tell_queries_apart_and_one_in_the_q
             client.paginate(f"posts?access_token={typed}&sort=new"),
             client.paginate("posts", headers={"Authorization": f"Bearer {typed}"}),
             client.call("posts/list", access_token=typed),
-            client.search("cats", access_token=typed).comments(),
+            client.search("cats", params={"access_token": typed}).comments(),
             Query(client, Paged(Request("POST", "posts", json={"token": typed}), client._page)),
         ]
 
@@ -1600,7 +1600,7 @@ from tests.test_query import searchable
 from socialreaper.query import _fingerprint
 since = datetime.date(2026, 1, 2)
 client = searchable()
-query = client.search("cats", tags={"b", "a", "c"}, since=since)
+query = client.search("cats", params={"tags": {"b", "a", "c"}, "since": since})
 print(_fingerprint(query.comments(order="top")))
 print(_fingerprint(client.paginate("posts?sort=new", params={"n": 5}, headers={"A": "b"}, limit=3)))
 print(_fingerprint(client.call("posts/list", tags={"b", "a", "c"}, since=since, limit=3)))
@@ -1637,7 +1637,7 @@ def test_fingerprints_are_the_same_in_every_process(tmp_path):
         )
         prints.add(tuple(result.stdout.split()))
     # A change here would make checkpoint files from earlier releases look like other queries.
-    assert prints == {("d87ea53e6b628a3c", "6971cd852ea724e3", "0a0b6ecda367167b")}
+    assert prints == {("5a91b41f3eef9287", "6971cd852ea724e3", "0a0b6ecda367167b")}
 
 
 def test_adding_or_removing_a_limit_after_resumable_makes_another_query(tmp_path):

@@ -17,7 +17,6 @@ import sys
 import threading
 import time
 import types
-import warnings
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from pathlib import Path
@@ -48,7 +47,6 @@ from socialreaper.query import Common, Limited, Page, Paged
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.tools import write_jsonl
 from socialreaper.transport import TransportError
-from socialreaper.util import takes_dates
 
 from .test_openapi import DOCUMENT
 from .toy import OnePost, Posts, Toy, ToyServer
@@ -99,7 +97,7 @@ class CliToy(Toy):
         limit: int | None = None,
         exact: bool = False,
         sort: str = "new",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Posts that match a search.
 
@@ -377,7 +375,7 @@ def test_values_are_converted_to_the_parameter_type(monkeypatch):
     )
     run("toy", "search", "q", "t1", "--limit", "2", "--exact", "false", "-P", "n=5")
     assert seen["args"] == ("q", "t1")
-    assert seen["kwargs"] == {"limit": 2, "exact": False, "n": "5"}
+    assert seen["kwargs"] == {"limit": 2, "exact": False, "params": {"n": "5"}}
 
 
 Many = str | Iterable[str] | None
@@ -555,12 +553,14 @@ def test_help_describes_every_argument_once():
 class ByPosition(CliToy):
     """Toy API client with arguments that can only be given by position."""
 
-    def items(self, ids: Many, /, *, limit: int | None = None, **params: Any) -> Posts:
+    def items(
+        self, ids: Many, /, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Posts:
         """Posts by id."""
         self.searched = {"ids": ids, **params}
         return self.posts(limit=limit)
 
-    def listed(self, ids: Many = None, /, **params: Any) -> Posts:
+    def listed(self, ids: Many = None, /, *, params: Mapping[str, Any] = {}) -> Posts:
         """Posts by id, or every post."""
         self.searched = {"ids": ids, **params}
         return self.posts()
@@ -592,7 +592,7 @@ def test_a_parameter_can_have_the_name_of_an_argument_without_one(monkeypatch):
     seen: list[dict[str, Any]] = []
 
     class Seen(ByPosition):
-        def items(self, ids: Many, /, **params: Any) -> Posts:
+        def items(self, ids: Many, /, *, params: Mapping[str, Any] = {}) -> Posts:
             seen.append({"given": ids, **params})
             return self.posts()
 
@@ -608,9 +608,8 @@ def test_a_parameter_can_have_the_name_of_an_argument_without_one(monkeypatch):
         (["items", "--ids", "1"], "items has no option --ids: IDS is given as a word"),
         (["items", "1", "--ids=2"], "items has no option --ids: IDS is given as a word"),
         (["listed", "--ids", "1"], "listed has no option --ids: IDS is given as a word"),
-        (["items", "-P", "ids=1"], "items: IDS is given as a word, so -P cannot give it"),
-        (["listed", "-P", "ids=1"], "listed: IDS is given as a word, so -P cannot give it"),
         (["items"], "items needs a value for IDS"),
+        (["items", "-P", "ids=1"], "items needs a value for IDS"),
         (["nearest", "--region", "GB"], "nearest needs a value for PLACE"),
         (["nearest", "here"], "PLACE needs a whole number, not 'here'"),
         (["nearest", "1", "GB", "--region", "US"], "'GB' already gives the REGION, so --region"),
@@ -625,8 +624,7 @@ def test_an_argument_without_a_name_has_no_option(words, message):
 
 
 @pytest.mark.parametrize("words", [["--tags", "a"], ["a", "--tags=b"], ["--tags", "a", "comments"]])
-def test_an_option_named_like_more_words_does_not_go_to_the_api(words):
-    # Python would put tags= among the **params of a step with *tags.
+def test_an_argument_for_more_words_has_no_option(words):
     status, out, err = run("toy", "search", "x", *words)
     assert (status, out) == (2, "")
     assert "search has no option --tags: TAGS is given as a word" in err
@@ -666,7 +664,7 @@ class Choosy(CliToy):
         *,
         shown: Literal["none", "true", "5", "all"] | None = None,
         kinds: Ranking | Iterable[Ranking] = "new",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Posts by rank.
 
@@ -691,8 +689,9 @@ class Choosy(CliToy):
         (["--shown", "true"], {"shown": "true"}),
         (["--shown=5"], {"shown": "5"}),
         (["--kinds", "top", "--kinds", "new"], {"kinds": ["top", "new"]}),
-        # A value of the API that the library does not know takes the place of the default.
+        # A value of the API that the library does not know takes the place of its own.
         (["-P", "by=hot"], {"by": "hot"}),
+        (["--by", "top", "-P", "by=hot"], {"by": "hot"}),
         (["-P", "shown=TRUE", "-P", "other=1"], {"shown": "TRUE", "other": "1"}),
     ],
 )
@@ -707,11 +706,8 @@ def test_an_option_takes_its_choices_as_they_are(monkeypatch, words, searched):
 @pytest.mark.parametrize(
     ("words", "message"),
     [
-        (
-            ["ranked", "--by", "hot"],
-            "--by is one of new, top, not 'hot'; -P by=hot sends it as it is\n",
-        ),
-        (["ranked", "old one"], "--by is one of new, top, not 'old one'; -P 'by=old one' sends"),
+        (["ranked", "--by", "hot"], "--by is one of new, top, not 'hot'\n"),
+        (["ranked", "old one"], "--by is one of new, top, not 'old one'\n"),
         (["ranked", "--by=TOP"], "--by is one of new, top, not 'TOP'; did you mean top?\n"),
         (["ranked", "--by", "none"], "--by is one of new, top, not 'none'"),
         (["ranked", "--shown", "false"], "--shown is one of none, true, 5, all, not 'false'"),
@@ -719,10 +715,6 @@ def test_an_option_takes_its_choices_as_they_are(monkeypatch, words, searched):
         (["ranked", "--kinds", "top", "--kinds", "x"], "--kinds is one of new, top, not 'x'"),
         (["plain", "--by", "hot"], "--by is one of new, top, not 'hot'\n"),
         (["ranked", "--by", "new", "--by", "top"], "--by takes one value"),
-        (["ranked", "--by", "new", "-P", "by=hot"], "--by takes one value"),
-        (["ranked", "-P", "by=hot", "--by", "new"], "--by takes one value"),
-        (["ranked", "new", "-P", "by=hot"], "ranked: 'new' already gives the BY, so -P cannot"),
-        (["ranked", "-P", "by=top"], "ranked has an option for by: use --by top instead of -P"),
         (["--mode", "hot", "posts"], "--mode is one of new, top, not 'hot'\n"),
     ],
 )
@@ -746,87 +738,6 @@ def test_an_unlisted_value_goes_to_the_api_in_place_of_the_default():
     )
     assert status == 0, err
     assert transport.requests[0].params["state"] == "triaged"
-
-
-class KeyedPosts(CliToy):
-    """Toy API client with a step that takes a key and any parameter of the API."""
-
-    def keyed(self, *, api_key: str | None = None, **params: Any) -> Posts:
-        """Posts behind a key."""
-        return self.posts(limit=1)
-
-
-class Misread(CliToy):
-    """Toy API client with steps that take any parameter of the API."""
-
-    def newest(self, ids: str | None = None, /, *, page_from: int = 0, **params: Any) -> Posts:
-        """The newest posts."""
-        warnings.warn("something else", DeprecationWarning, stacklevel=1)
-        return self.posts(limit=1)
-
-    @takes_dates("start_time", "end_time")
-    def dated(self, **params: Any) -> Posts:
-        """Posts by date."""
-        return self.posts(limit=1)
-
-
-@pytest.mark.parametrize(
-    ("words", "said"),
-    [
-        ("newest -P page_form=2", "newest sends page_form to the API as it is; did you mean --page-from?"),
-        ("newest -P idss=2", "newest sends idss to the API as it is; did you mean newest IDS?"),
-        ("newest -P limit=2", "newest has no --limit, so limit goes to the API as a parameter; use --total N to stop after N items"),
-        ("dated -P since=2030-01-01", "dated sends since to the API as it is; did you mean -P start_time=VALUE?"),
-        ("newest -P page_form=2 -P page_form=3", "newest sends page_form to the API as it is; did you mean --page-from?"),
-        ("newest -P since=2030-01-01", None),
-        ("newest -P page=2", None),
-    ],
-)  # fmt: skip
-@pytest.mark.parametrize("action", ["default", "ignore", "error"])
-def test_a_misspelt_parameter_is_one_line_in_the_words_of_the_command(words, said, action):
-    with warnings.catch_warnings():
-        warnings.simplefilter(action, UserWarning)
-        warnings.simplefilter("ignore", DeprecationWarning)
-        status, out, err = run("toy", *words.split(), platforms={"toy": Misread})
-    assert (status, len(lines(out))) == (0, 1)
-    assert err == (f"socialreaper: {said}\n" if said else "")
-
-
-def test_a_parameter_that_a_platform_has_no_option_for_is_one_line():
-    words = "github user octocat repos -P start_time=2030-01-01 -P sorted=x --total 0"
-    out, err = io.StringIO(), io.StringIO()
-    assert main(words.split(), stdout=out, stderr=err) == 0
-    assert err.getvalue() == (
-        "socialreaper: repos has no option for start_time, so it goes to the API as a parameter\n"
-        "socialreaper: repos sends sorted to the API as it is; did you mean --sort?\n"
-    )
-
-
-@pytest.mark.parametrize(
-    ("words", "said"),
-    [
-        ("github search-repos x -P direction=asc", "search-repos sends direction to the API as it is; did you mean --order?"),
-        ("stackexchange questions -P sort_order=votes", "questions sends sort_order to the API as it is; did you mean --sort?"),
-        ("bluesky search x -P order=asc", "search has no option for order, so it goes to the API as a parameter"),
-        ("github repo a/b issues -P direction=asc", None),
-    ],
-)  # fmt: skip
-def test_another_platforms_word_for_sorting_is_one_line(words, said):
-    out, err = io.StringIO(), io.StringIO()
-    assert main([*words.split(), "--total", "0"], stdout=out, stderr=err) == 0
-    assert err.getvalue() == (f"socialreaper: {said}\n" if said else "")
-
-
-def test_a_misspelt_parameter_does_not_show_a_credential():
-    _, _, err = run("toy", "keyed", "-P", "api_kye=SECRET", platforms={"toy": KeyedPosts})
-    assert err == "socialreaper: keyed sends api_kye to the API as it is; did you mean --api-key?\n"
-
-
-def test_other_warnings_get_out_of_a_step():
-    with pytest.warns(DeprecationWarning, match="something else") as caught:
-        _, _, err = run("toy", "newest", "-P", "page_form=2", platforms={"toy": Misread})
-    assert [(one.category, one.filename) for one in caught] == [(DeprecationWarning, __file__)]
-    assert err.count("\n") == 1
 
 
 def test_help_lists_the_choices_that_the_description_does_not_name():
@@ -2413,8 +2324,6 @@ def test_quiet_still_says_what_is_odd_about_the_result(monkeypatch):
     assert err == (
         "no item written had anything at titel; check the path. The last one had: id, title\n"
     )
-    _, _, err = run("toy", "dated", "-q", "-P", "since=2030", platforms={"toy": Misread})
-    assert "did you mean -P start_time=VALUE?" in err
 
 
 def test_quiet_leaves_what_is_asked_for_by_name(monkeypatch):
@@ -4410,15 +4319,43 @@ def test_a_limit_on_paginate_that_was_reached_can_be_raised(tmp_path):
     assert file_ids(tmp_path / "p.jsonl") == ["p0", "p1", "p2", "p3", "p4"]
 
 
-def test_param_refuses_a_name_that_the_step_has_an_option_for():
-    for argv, message in [
-        (("toy", "search", "x", "-P", "limit=5"), "search has an option for limit: use --limit 5"),
-        (("toy", "search", "x", "-P", "exact=yes"), "use --exact yes"),
-        (("toy", "search", "--param", "query=x"), "use --query x"),
-    ]:
-        status, out, err = run(*argv)
-        assert (status, out) == (2, ""), argv
-        assert message in err, (argv, err)
+def test_a_parameter_goes_to_the_api_under_its_name_as_it_is():
+    transport = MockTransport([json_response([])])
+
+    class Mocked(GitHub):
+        def __init__(self, token: str | None = None) -> None:
+            super().__init__(token, transport=transport)
+
+    words = "github repo a/b issues --limit 3 --sort created -P limit=5 -P Sort=x -P since=2030"
+    status, _, err = run(*words.split(), "-P", "a=1", "-P", "a=2", platforms={"github": Mocked})
+    assert (status, err) == (0, "")
+    sent = transport.requests[0].params
+    assert {name: sent[name] for name in ("limit", "sort", "Sort", "since", "a")} == {
+        "limit": "5",
+        "sort": "created",
+        "Sort": "x",
+        "since": "2030",
+        "a": ["1", "2"],
+    }
+
+
+def test_only_a_step_with_params_takes_a_parameter():
+    class Loose(CliToy):
+        def loose(self, **params: Any) -> Posts:
+            """Posts of a platform that takes any keyword."""
+            return self.posts()
+
+    for step, takes in (("loose", False), ("posts", False), ("search", True)):
+        _, out, _ = run("toy", step, "--help", platforms={"toy": Loose})
+        assert ("-P name=value" in out) == takes
+        assert "params" not in out.lower()
+    for words in (["loose", "-P", "a=1"], ["posts", "-P", "a=1"]):
+        status, out, err = run("toy", *words, platforms={"toy": Loose})
+        assert (status, out) == (2, "")
+        assert err == f"socialreaper: {words[0]} takes no extra parameters\n"
+    status, _, err = run("toy", "search", "x", "--params", "{}")
+    assert status == 2
+    assert "search has no option --params; did you mean --param?" in err
 
 
 class Searching(CliToy):

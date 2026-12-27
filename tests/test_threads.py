@@ -677,7 +677,7 @@ def test_search_parameters():
         "fields": ",".join(POST_OR_REPLY_FIELDS),
     }
     # Parameters given under the API's own names win.
-    client.search("coffee", search_type="RECENT").collect()
+    client.search("coffee", params={"search_type": "RECENT"}).collect()
     assert transport.requests[1].params["search_type"] == "RECENT"
     assert transport.requests[1].params["search_mode"] == "KEYWORD"
 
@@ -694,7 +694,7 @@ def test_replies_come_in_the_order_asked_for():
     assert oldest.params["limit"] == "5"
     client.post("7").replies(order="desc").collect()
     # The API's own name for it.
-    client.post("7").replies(reverse=False).collect()
+    client.post("7").replies(params={"reverse": False}).collect()
     assert [request.params["reverse"] for request in transport.requests[2:]] == ["true", "false"]
     assert all("order" not in request.params for request in transport.requests)
 
@@ -768,15 +768,14 @@ def test_an_empty_profile_is_missing():
         client.profile("nobody").collect()
 
 
-def test_insights_by_the_apis_own_name(recwarn):
+def test_insights_by_the_apis_own_name():
     client, transport = offline(json_response({"data": []}), json_response({"data": []}))
-    client.me().insights(metric="views").collect()
-    client.post("7").insights(metric="views,likes").collect()
+    client.me().insights(params={"metric": "views"}).collect()
+    client.post("7").insights(params={"metric": "views,likes"}).collect()
     assert [request.params for request in transport.requests] == [
         {"metric": "views"},
         {"metric": "views,likes"},
     ]
-    assert not recwarn.list
 
 
 def test_insights_requests():

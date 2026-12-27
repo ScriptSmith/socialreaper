@@ -130,8 +130,7 @@ def test_questions_follow_pages(se, collect):
             sort="creation",
             order="asc",
             limit=3,
-            pagesize=2,
-            filter="default",
+            params={"pagesize": 2, "filter": "default"},
         )
     )
     assert len({question["question_id"] for question in questions}) == 3
@@ -183,7 +182,7 @@ def test_question_edges_skip_the_lookup(se, collect, mode):
 def test_questions_chain_to_answers_in_one_request(se, collect, mode):
     answers = collect(
         se.questions(site=APPS, tagged="faq", sort="votes", limit=2)
-        .answers(pagesize=2, filter="default")
+        .answers(params={"pagesize": 2, "filter": "default"})
         .limit(2)
     )
     assert len(answers) == 2
@@ -201,7 +200,9 @@ def test_questions_chain_to_answers_in_one_request(se, collect, mode):
 
 def test_a_limit_per_question_asks_each_question(se, collect, mode):
     answers = collect(
-        se.questions([DOCS, LISTING], site=APPS).answers(sort="votes", limit=1, filter="default")
+        se.questions([DOCS, LISTING], site=APPS).answers(
+            sort="votes", limit=1, params={"filter": "default"}
+        )
     )
     assert [answer["question_id"] for answer in answers] == [DOCS, LISTING]
     if mode == "sync" and hasattr(se._transport, "cassette"):
@@ -212,7 +213,7 @@ def test_a_limit_per_question_asks_each_question(se, collect, mode):
 
 
 def test_answers(se, collect):
-    answers = collect(se.answers(site=APPS, sort="votes", limit=2, filter="default"))
+    answers = collect(se.answers(site=APPS, sort="votes", limit=2, params={"filter": "default"}))
     assert len(answers) == 2
     assert answers[0]["score"] >= answers[1]["score"]
     assert {"answer_id", "question_id", "owner", "is_accepted"} <= answers[0].keys()
@@ -279,13 +280,17 @@ def test_tags(se, collect):
 
 
 def test_search(se, collect):
-    questions = collect(se.search("oauth", site=APPS, tagged="support", limit=2, filter="default"))
+    questions = collect(
+        se.search("oauth", site=APPS, tagged="support", limit=2, params={"filter": "default"})
+    )
     assert len(questions) == 2
     assert all("support" in question["tags"] for question in questions)
 
 
 def test_similar(se, collect):
-    questions = collect(se.similar("How do I get an API key", site=APPS, limit=2, filter="default"))
+    questions = collect(
+        se.similar("How do I get an API key", site=APPS, limit=2, params={"filter": "default"})
+    )
     assert len(questions) == 2
     assert {"question_id", "title", "link"} <= questions[0].keys()
 
@@ -297,15 +302,15 @@ def test_sites(se, collect):
 
 
 def test_featured_unanswered_and_no_answers(se, collect):
-    featured = collect(se.featured(limit=2, filter="default"))
+    featured = collect(se.featured(limit=2, params={"filter": "default"}))
     assert 0 < len(featured) <= 2
     assert all("bounty_amount" in question for question in featured)
 
-    unanswered = collect(se.unanswered(site=APPS, limit=2, filter="default"))
+    unanswered = collect(se.unanswered(site=APPS, limit=2, params={"filter": "default"}))
     assert len(unanswered) == 2
     assert not any(question["is_answered"] for question in unanswered)
 
-    bare = collect(se.no_answers(site=APPS, limit=2, filter="default"))
+    bare = collect(se.no_answers(site=APPS, limit=2, params={"filter": "default"}))
     assert len(bare) == 2
     assert all(question["answer_count"] == 0 for question in bare)
 
@@ -325,8 +330,7 @@ def test_resume_part_way_through(se):
         sort="creation",
         order="asc",
         limit=4,
-        pagesize=2,
-        filter="default",
+        params={"pagesize": 2, "filter": "default"},
     )
     iterator = iter(query)
     taken = [next(iterator)["question_id"] for _ in range(3)]
@@ -408,7 +412,7 @@ def test_no_key_is_needed():
 def test_errors_do_not_show_the_key():
     client, _ = offline(error(400, "bad_parameter", "pagesize"))
     with pytest.raises(BadRequestError) as caught:
-        client.questions(pagesize=101).collect()
+        client.questions(params={"pagesize": 101}).collect()
     assert "the-key" not in str(caught.value)
     assert "key" not in caught.value.request.params
 
@@ -578,7 +582,7 @@ def test_the_page_size_follows_the_limit():
     client, transport = offline(page(), page(), page())
     client.questions(limit=3).collect()
     client.questions(limit=250).collect()
-    client.questions(limit=250, pagesize=7).collect()
+    client.questions(limit=250, params={"pagesize": 7}).collect()
     assert [request.params["pagesize"] for request in transport.requests] == ["3", "100", "7"]
 
 
@@ -713,7 +717,7 @@ def test_edges_ask_the_site_their_parents_came_from():
 def test_the_filter_can_be_set_on_the_client_or_the_call():
     client, transport = offline(page(), page(), filter="!abc")
     client.questions().collect()
-    client.questions(filter="default").collect()
+    client.questions(params={"filter": "default"}).collect()
     assert [request.params["filter"] for request in transport.requests] == ["!abc", "default"]
 
     client, transport = offline(page(), filter=None)
@@ -785,7 +789,7 @@ def test_one_end_of_a_range_of_tags_is_not_taken_for_the_other():
     tags = client.user(1).tags
     assert [tag["name"] for tag in tags(since="2026-01-01")] == ["newer"]
     assert [tag["name"] for tag in tags(until="2026-01-01")] == ["older"]
-    assert tags(until="2026-01-01", fromdate=5).first() == {"name": "older", "count": 1}
+    assert tags(until="2026-01-01", params={"fromdate": 5}).first() == {"name": "older", "count": 1}
     assert client._transport.requests[-1].params["fromdate"] == "5"
 
 
@@ -834,7 +838,7 @@ def test_search_parameters():
     assert (params["accepted"], params["closed"]) == ("True", "False")
     assert (params["answers"], params["user"], params["sort"]) == ("1", "4", "relevance")
 
-    client.search(tagged="python", wiki="True").collect()
+    client.search(tagged="python", params={"wiki": "True"}).collect()
     params = transport.requests[1].params
     assert (params["sort"], params["wiki"]) == ("activity", "True")
     assert "q" not in params

@@ -70,7 +70,7 @@ from .exceptions import (
 from .files import check_writable, replacing
 from .http import Call, Effect, Request, Send, Sleep, url_problem
 from .transport import TransportError
-from .util import _signature, check_extra_keywords, get
+from .util import get, note_steps
 
 if TYPE_CHECKING:
     from typing import Self
@@ -1948,7 +1948,7 @@ class Query(Generic[T]):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        check_extra_keywords(cls)
+        note_steps(cls)
 
     def __init__(self, client: Client, node: Node[T], *, known: Node[Any] | None = None) -> None:
         self._client = client
@@ -2039,15 +2039,12 @@ class Query(Generic[T]):
         """Record that ``owner.<name>(*positional, **named)`` made this query.
 
         Called for each public method of a client or query class; see
-        :func:`~socialreaper.util.check_extra_keywords`.
+        :func:`~socialreaper.util.note_steps`.
 
         :raises ConfigurationError: If the method was given a limit that is
             negative or not a whole number.
         """
-        method = getattr(type(owner), name, None)
-        # A method without a limit sends a keyword of that name to the API as it is.
-        if method is not None and "limit" in _signature(method).parameters:
-            _check_limit(named.get("limit"))
+        _check_limit(named.get("limit"))
         self._note_limit(owner, name, named.get("limit"))
         if isinstance(owner, Query):
             if owner._steps is None:
@@ -2056,7 +2053,11 @@ class Query(Generic[T]):
             before = owner._steps
         else:
             before = ()
-        given = {key: _plain(value) for key, value in named.items() if key != "limit"}
+        given = {
+            key: _plain(value)
+            for key, value in named.items()
+            if key != "limit" and (key != "params" or value != {})
+        }
         if named.get("limit") is not None:
             given["limit"] = True
         step = (name, given, _plain(positional)) if positional else (name, given)

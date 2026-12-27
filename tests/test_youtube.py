@@ -149,7 +149,7 @@ def test_missing_channel(youtube, first):
 
 
 def test_channel_uploads_follow_pages(youtube, collect):
-    items = collect(youtube.channel(BBC_NEWS).uploads(limit=5, maxResults=3))
+    items = collect(youtube.channel(BBC_NEWS).uploads(limit=5, params={"maxResults": 3}))
     assert len(items) == 5
     assert all(item["snippet"]["channelId"] == BBC_NEWS for item in items)
     assert len({item["contentDetails"]["videoId"] for item in items}) == 5
@@ -190,7 +190,7 @@ def test_missing_video(youtube, first):
 
 
 def test_video_comments_follow_pages(youtube, collect):
-    threads = collect(youtube.video(BUSY_VIDEO).comments(limit=5, maxResults=3))
+    threads = collect(youtube.video(BUSY_VIDEO).comments(limit=5, params={"maxResults": 3}))
     assert len(threads) == 5
     assert len({thread["id"] for thread in threads}) == 5
     assert all(thread["snippet"]["videoId"] == BUSY_VIDEO for thread in threads)
@@ -229,7 +229,7 @@ def test_comments_turned_off_and_missing_videos_are_skipped(youtube, collect):
 
 
 def test_channel_comments(youtube, collect):
-    threads = collect(youtube.channel(BBC_NEWS).comments(limit=4, maxResults=2))
+    threads = collect(youtube.channel(BBC_NEWS).comments(limit=4, params={"maxResults": 2}))
     assert len(threads) == 4
     assert all(thread["snippet"]["channelId"] == BBC_NEWS for thread in threads)
     assert all("videoId" in thread["snippet"] for thread in threads)
@@ -257,7 +257,9 @@ def test_popular(youtube, collect):
 
 
 def test_search_follows_pages(youtube, collect):
-    results = collect(youtube.search("google io keynote", limit=5, region_code="US", maxResults=3))
+    results = collect(
+        youtube.search("google io keynote", limit=5, region_code="US", params={"maxResults": 3})
+    )
     assert len(results) == 5
     assert all(result["id"]["kind"] == "youtube#video" for result in results)
     assert len({result["id"]["videoId"] for result in results}) == 5
@@ -265,7 +267,7 @@ def test_search_follows_pages(youtube, collect):
 
 
 def test_channel_search(youtube, collect):
-    results = collect(youtube.channel(BBC_NEWS).search(limit=3, regionCode="US"))
+    results = collect(youtube.channel(BBC_NEWS).search(limit=3, params={"regionCode": "US"}))
     assert len(results) == 3
     assert all(result["snippet"]["channelId"] == BBC_NEWS for result in results)
     published = [result["snippet"]["publishedAt"] for result in results]
@@ -294,7 +296,7 @@ def test_paginate_any_list_endpoint(youtube, collect):
 
 
 def test_resume_part_way_through(youtube):
-    query = youtube.channel(BBC_NEWS).uploads(limit=4, maxResults=2)
+    query = youtube.channel(BBC_NEWS).uploads(limit=4, params={"maxResults": 2})
     everything = [item["id"] for item in query]
     assert len(everything) == 4
     iterator = iter(query)
@@ -496,7 +498,7 @@ def test_arguments_are_checked_before_any_request():
     with pytest.raises(ConfigurationError, match="relevance"):
         client.video("v1").comments(sort="relevance", search_terms="x")
     with pytest.raises(ConfigurationError, match="relevance"):
-        client.video("v1").comments(order="relevance", searchTerms="x")
+        client.video("v1").comments(params={"order": "relevance", "searchTerms": "x"})
     assert transport.requests == []
 
 
@@ -1020,7 +1022,7 @@ def test_search_parameters_get_their_api_names():
         until="2026-06-01T12:00:00Z",
         region_code="US",
         video_duration="short",
-        safeSearch="none",
+        params={"safeSearch": "none"},
     ).collect()
     assert transport.requests[0].params == {
         "part": "snippet",
@@ -1052,7 +1054,7 @@ def test_what_to_sort_by_is_called_order_by_the_api():
     client, transport = offline(*[json_response(listing()) for _ in range(6)])
     for step in (client.search, client.channel(BBC_NEWS).search, client.video("v1").comments):
         step(sort="relevance").collect()
-        step(order="rating").collect()
+        step(params={"order": "rating"}).collect()
     assert [request.params["order"] for request in transport.requests] == [
         "relevance",
         "rating",

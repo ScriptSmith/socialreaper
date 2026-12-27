@@ -109,7 +109,7 @@ def test_missing_user(twitch, first):
 
 
 def test_user_videos_follow_pages(twitch, collect):
-    videos = collect(twitch.user("twitchdev").videos(type="upload", limit=5, first=2))
+    videos = collect(twitch.user("twitchdev").videos(type="upload", limit=5, params={"first": 2}))
     assert len(videos) == 5
     assert all(video["user_id"] == TWITCHDEV and video["type"] == "upload" for video in videos)
     assert len({video["id"] for video in videos}) == 5
@@ -190,7 +190,7 @@ def test_generic_calls(twitch, fetch, collect):
 
 
 def test_resume_part_way_through(twitch):
-    query = twitch.user(id=TWITCHDEV).videos(type="upload", limit=4, first=2)
+    query = twitch.user(id=TWITCHDEV).videos(type="upload", limit=4, params={"first": 2})
     everything = [video["id"] for video in query]
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(3)]
@@ -278,8 +278,10 @@ def test_clips_before_a_time_need_a_time_to_start_from():
 
     # The same goes for the API's own names, which may be mixed with the arguments.
     with pytest.raises(ConfigurationError, match="until needs since"):
-        client.user(id="1").clips(ended_at="2026-01-01T00:00:00Z")
-    client.user(id="1").clips(started_at="2025-12-01T00:00:00Z", until="2026-01-01").collect()
+        client.user(id="1").clips(params={"ended_at": "2026-01-01T00:00:00Z"})
+    client.user(id="1").clips(
+        until="2026-01-01", params={"started_at": "2025-12-01T00:00:00Z"}
+    ).collect()
     assert transport.requests[-1].params == {
         "broadcaster_id": "1",
         "started_at": "2025-12-01T00:00:00Z",
@@ -337,7 +339,7 @@ def test_a_bad_parameter():
     }
     client, _ = offline(TOKEN, json_response(body, 400))
     with pytest.raises(BadRequestError, match="malformed") as caught:
-        client.streams(first=101).collect()
+        client.streams(params={"first": 101}).collect()
     assert caught.value.status == 400
 
 
@@ -418,9 +420,9 @@ def test_the_page_size_follows_the_client():
 
 def test_a_page_size_given_as_first_wins_everywhere():
     client, transport = offline(TOKEN, *[json_response({"data": []}) for _ in range(3)])
-    client.streams(first=50).collect()
-    client.user(id="1").videos(first=5).collect()
-    client.user(id="1").schedule(first=10, limit=3).collect()
+    client.streams(params={"first": 50}).collect()
+    client.user(id="1").videos(params={"first": 5}).collect()
+    client.user(id="1").schedule(limit=3, params={"first": 10}).collect()
     sizes = [request.params["first"] for request in transport.requests[1:]]
     assert sizes == ["50", "5", "10"]
     assert transport.requests[3].params == {"broadcaster_id": "1", "first": "10"}
@@ -537,18 +539,9 @@ def test_a_search_for_categories():
     assert transport.requests[1].params == {"query": "chess", "first": "5"}
 
 
-@pytest.mark.parametrize("edge", ["streams", "channels", "teams", "emotes"])
-def test_limit_on_an_edge_without_one_is_sent_to_the_api(edge):
-    client, transport = offline(TOKEN, json_response({"data": []}))
-    with pytest.warns(UserWarning, match="limit=5 is sent to the API"):
-        query = getattr(client.user(id="1"), edge)(limit=5)
-    assert query.collect() == []
-    assert transport.requests[1].params["limit"] == "5"
-
-
 def test_parameters_named_like_the_edges_own_are_sent_as_given():
     client, transport = offline(TOKEN, json_response({"data": []}))
-    client.user(id="1").teams(paged=True).collect()
+    client.user(id="1").teams(params={"paged": True}).collect()
     assert transport.requests[1].params == {"broadcaster_id": "1", "paged": "true"}
 
 

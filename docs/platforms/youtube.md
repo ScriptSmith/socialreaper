@@ -153,8 +153,8 @@ the API calls `order`. YouTube has no parameter for the direction.
 
 `parts` chooses the parts of a channel, video or playlist to ask for. The
 number of parts does not change what a request costs. Any other parameter of
-the underlying API method can be passed by its own name, for example
-`youtube.search("cats", videoEmbeddable="true")`.
+the underlying API method goes in `params` by its own name, for example
+`youtube.search("cats", params={"videoEmbeddable": "true"})`.
 
 ### Coming from socialreaper 1.x
 

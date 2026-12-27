@@ -93,15 +93,15 @@ class Channels(_Query):
     def _key(self, item: Item) -> Any:
         return _user_id(item)
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who owns each channel."""
         return _users_of(self, params)
 
-    def livestreams(self, **params: Any) -> Livestreams:
+    def livestreams(self, *, params: Mapping[str, Any] = {}) -> Livestreams:
         """The livestream of each channel that is on air now."""
         return _livestreams_of(self, params)
 
-    def categories(self, **params: Any) -> Categories:
+    def categories(self, *, params: Mapping[str, Any] = {}) -> Categories:
         """The category each channel is streaming in. Channels that are off air have none."""
         return _categories_of(self, params)
 
@@ -112,11 +112,11 @@ class Users(_Query):
     def _key(self, item: Item) -> Any:
         return _user_id(item)
 
-    def channels(self, **params: Any) -> Channels:
+    def channels(self, *, params: Mapping[str, Any] = {}) -> Channels:
         """Each user's channel."""
         return _channels_of(self, params)
 
-    def livestreams(self, **params: Any) -> Livestreams:
+    def livestreams(self, *, params: Mapping[str, Any] = {}) -> Livestreams:
         """The livestream of each user who is on air now."""
         return _livestreams_of(self, params)
 
@@ -128,15 +128,15 @@ class Livestreams(_Query):
         # Every edge from a livestream starts from its broadcaster.
         return _user_id(item)
 
-    def channels(self, **params: Any) -> Channels:
+    def channels(self, *, params: Mapping[str, Any] = {}) -> Channels:
         """The channel each livestream is on, with its description and subscriber counts."""
         return _channels_of(self, params)
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who is broadcasting each livestream."""
         return _users_of(self, params)
 
-    def categories(self, **params: Any) -> Categories:
+    def categories(self, *, params: Mapping[str, Any] = {}) -> Categories:
         """The category each livestream is in."""
         return _categories_of(self, params)
 
@@ -149,7 +149,7 @@ class Categories(_Query):
         *,
         limit: int | None = None,
         language: Many = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Livestreams:
         """The livestreams on air in each category, longest-running first.
 
@@ -188,22 +188,22 @@ def _category_id(item: Item) -> Any:
     return category.get("id") or None if isinstance(category, dict) else None
 
 
-def _channels_of(query: _Query, params: dict[str, Any]) -> Channels:
+def _channels_of(query: _Query, params: Mapping[str, Any]) -> Channels:
     fetch = query._client._fetch(CHANNELS, "broadcaster_user_id", params)
     return query._look_up(fetch, Channels, size=CHANNEL_BATCH, has=_user_id)
 
 
-def _users_of(query: _Query, params: dict[str, Any]) -> Users:
+def _users_of(query: _Query, params: Mapping[str, Any]) -> Users:
     fetch = query._client._fetch(USERS, "id", params)
     return query._look_up(fetch, Users, size=USER_BATCH, has=_user_id)
 
 
-def _livestreams_of(query: _Query, params: dict[str, Any]) -> Livestreams:
+def _livestreams_of(query: _Query, params: Mapping[str, Any]) -> Livestreams:
     fetch = query._client._fetch(USER_LIVESTREAMS, "user_id", params)
     return query._look_up(fetch, Livestreams, size=LIVESTREAM_BATCH, has=_user_id)
 
 
-def _categories_of(query: _Query, params: dict[str, Any]) -> Categories:
+def _categories_of(query: _Query, params: Mapping[str, Any]) -> Categories:
     fetch = query._client._fetch(CATEGORIES, "id", params)
     return query._look_up(fetch, Categories, size=CATEGORY_BATCH, wants=_category_id)
 
@@ -342,7 +342,11 @@ class Kick(Client):
     # -- starting points -----------------------------------------------------
 
     def channel(
-        self, slug: str | None = None, *, id: int | str | None = None, **params: Any
+        self,
+        slug: str | None = None,
+        *,
+        id: int | str | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Channels:
         """One channel, by its slug or by the id of the user who owns it.
 
@@ -363,7 +367,9 @@ class Kick(Client):
         known = None if id is None else Fixed([{"broadcaster_user_id": id}])
         return Channels(self, node, known=known)
 
-    def channels(self, slugs: Many = None, *, ids: Ids = None, **params: Any) -> Channels:
+    def channels(
+        self, slugs: Many = None, *, ids: Ids = None, params: Mapping[str, Any] = {}
+    ) -> Channels:
         """Several channels, by slug or by broadcaster user id. Unknown ones are left out.
 
         Kick returns them in its own order, not the order asked for.
@@ -378,7 +384,7 @@ class Kick(Client):
         ]
         return Channels(self, Concat(nodes))
 
-    def user(self, id: int | str, /, **params: Any) -> Users:
+    def user(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Users:
         """One user by id.
 
         An app token gets the id, name and profile picture. Kick has no
@@ -391,7 +397,7 @@ class Kick(Client):
         node = self._one(USERS, "user", {"id": named(id, "user", _ADDRESSES), **params})
         return Users(self, node, known=Fixed([{"user_id": id}]))
 
-    def users(self, ids: Ids, /, **params: Any) -> Users:
+    def users(self, ids: Ids, /, *, params: Mapping[str, Any] = {}) -> Users:
         """Several users by id. Unknown ones are left out.
 
         :param ids: Numeric user ids.
@@ -399,7 +405,7 @@ class Kick(Client):
         numbers = [named(id, "user", _ADDRESSES) for id in split_list(ids)]
         return Users(self, self._lookup(USERS, "id", numbers, USER_BATCH, params))
 
-    def category(self, id: int | str, /, **params: Any) -> Categories:
+    def category(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Categories:
         """One category by id.
 
         :param id: The category's numeric id. :meth:`categories` finds it by
@@ -417,7 +423,7 @@ class Kick(Client):
         *,
         ids: Ids = None,
         limit: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Categories:
         """Categories, in order of id: all of them, those found by name, or a lookup by id.
 
@@ -449,7 +455,7 @@ class Kick(Client):
         category_id: Ids = None,
         language: Many = None,
         broadcaster_user_id: Ids = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Livestreams:
         """Livestreams that are on air now, longest-running first.
 
@@ -492,6 +498,6 @@ class Kick(Client):
         ]
         return Livestreams(self, Limited(Concat(nodes), limit))
 
-    def livestream_stats(self, **params: Any) -> Query[Item]:
+    def livestream_stats(self, *, params: Mapping[str, Any] = {}) -> Query[Item]:
         """How many livestreams are on air across Kick, as one item with ``total_count``."""
         return Query(self, Paged(Request("GET", STATS, params), self._page))

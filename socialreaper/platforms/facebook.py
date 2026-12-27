@@ -65,7 +65,7 @@ from ..query import (
     Skippable,
 )
 from ..ratelimit import RateLimit
-from ..util import When, filled, listify, own_words, segment, segments, split_list, takes_dates
+from ..util import When, filled, listify, segment, segments, split_list
 from ._graph import SECRETS, graph_time, without_tokens
 from ._several import several
 
@@ -155,10 +155,14 @@ class Nodes(Query[Item]):
 
     _client: Facebook
 
-    @takes_dates("since", "until")
-    @own_words("direction", "order", "reverse", "sort", "sort_order")
     def edge(
-        self, name: str, /, *, fields: Fields = None, limit: int | None = None, **params: Any
+        self,
+        name: str,
+        /,
+        *,
+        fields: Fields = None,
+        limit: int | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """The objects on one edge of each object, by the edge's Graph API name.
 
@@ -203,7 +207,7 @@ class Pages(Nodes):
         limit: int | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """The posts each Page published itself, newest first.
 
@@ -227,7 +231,7 @@ class Pages(Nodes):
         limit: int | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Everything on each Page's feed: its own posts, visitors' posts and posts that tag it.
 
@@ -244,8 +248,9 @@ class Pages(Nodes):
         """
         return _posts_of(self, "feed", fields, limit, since, until, params)
 
-    @takes_dates("since", "until")
-    def tagged(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Posts:
+    def tagged(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Posts:
         """Public posts by others that tag each Page.
 
         :param fields: Fields to return for each post.
@@ -253,14 +258,13 @@ class Pages(Nodes):
         """
         return self._follow("tagged", Posts, limit, {"fields": _fields(fields), **params})
 
-    @takes_dates("since", "until")
     def photos(
         self,
         *,
         fields: Fields = None,
         limit: int | None = None,
         type: Literal["uploaded", "profile", "tagged"] = "uploaded",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Photos:
         """Each Page's photos.
 
@@ -272,7 +276,9 @@ class Pages(Nodes):
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("photos", Photos, limit, options)
 
-    def albums(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Albums:
+    def albums(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Albums:
         """Each Page's photo albums.
 
         :param fields: Fields to return for each album.
@@ -280,14 +286,13 @@ class Pages(Nodes):
         """
         return self._follow("albums", Albums, limit, {"fields": _fields(fields), **params})
 
-    @takes_dates("since", "until")
     def videos(
         self,
         *,
         fields: Fields = None,
         limit: int | None = None,
         type: Literal["uploaded", "tagged"] | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Videos:
         """Each Page's videos.
 
@@ -306,7 +311,7 @@ class Pages(Nodes):
         period: Period | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """Each Page's own statistics, one object per metric and period.
 
@@ -338,7 +343,7 @@ class Posts(Nodes):
         order: CommentOrder | None = None,
         filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each post.
 
@@ -364,7 +369,7 @@ class Posts(Nodes):
         fields: Fields = None,
         limit: int | None = None,
         type: Reaction | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """The reactions to each post that the token may see.
 
@@ -387,7 +392,7 @@ class Posts(Nodes):
         period: Period | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """Each post's own statistics, one object per metric and period.
 
@@ -422,7 +427,7 @@ class Comments(Nodes):
         limit: int | None = None,
         order: CommentOrder | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The replies to each comment.
 
@@ -443,7 +448,7 @@ class Comments(Nodes):
         fields: Fields = None,
         limit: int | None = None,
         type: Reaction | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Nodes:
         """The reactions to each comment that the token may see.
 
@@ -469,7 +474,7 @@ class Photos(Nodes):
         order: CommentOrder | None = None,
         filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each photo.
 
@@ -501,7 +506,7 @@ class Videos(Nodes):
         order: CommentOrder | None = None,
         filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each video.
 
@@ -523,7 +528,9 @@ class Videos(Nodes):
 class Albums(Nodes):
     """Photo albums."""
 
-    def photos(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Photos:
+    def photos(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Photos:
         """The photos in each album.
 
         :param fields: Fields to return for each photo.
@@ -539,7 +546,7 @@ class Albums(Nodes):
         order: CommentOrder | None = None,
         filter: CommentFilter | None = None,
         since: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """The comments on each album.
 
@@ -565,7 +572,7 @@ def _posts_of(
     limit: int | None,
     since: When,
     until: When,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> Posts:
     options = {"fields": _fields(fields), "since": since, "until": until, **params}
     return query._follow(edge, Posts, limit, options)
@@ -578,7 +585,7 @@ def _comments_of(
     order: str | None,
     filter: str | None,
     since: When,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> Comments:
     options = {
         "fields": _fields(fields),
@@ -604,7 +611,7 @@ def _insights_of(
     period: str | None,
     since: When,
     until: When,
-    params: dict[str, Any],
+    params: Mapping[str, Any],
 ) -> Nodes:
     client = query._client
     options = {
@@ -872,19 +879,19 @@ class Facebook(Client):
         request = Request("GET", path, {"limit": self._page_size(limit, PAGE), **options})
         return _listing(Paged(request, self._page), limit)
 
-    def _one(self, id: str, cls: type[Q], fields: Fields, params: dict[str, Any]) -> Q:
+    def _one(self, id: str, cls: type[Q], fields: Fields, params: Mapping[str, Any]) -> Q:
         """A query for one object. Its edges go straight to their own requests."""
         id = _id(id)
         return cls(self, self._object(id, fields, params), known=Fixed([{"id": id}]))
 
-    def _object(self, id: str, fields: Fields, params: dict[str, Any]) -> Node[Item]:
+    def _object(self, id: str, fields: Fields, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object."""
         request = Request("GET", segment(id), {"fields": _fields(fields), **params})
         return Skippable(Paged(request, self._page))
 
     # -- starting points -----------------------------------------------------
 
-    def page(self, id: str, /, *, fields: Fields = None, **params: Any) -> Pages:
+    def page(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Pages:
         """One Page, by id or by username.
 
         Edges such as ``.posts()`` go straight to their own request without
@@ -904,7 +911,9 @@ class Facebook(Client):
         """
         return self._one(id, Pages, fields, params)
 
-    def pages(self, ids: str | Iterable[str], /, *, fields: Fields = None, **params: Any) -> Pages:
+    def pages(
+        self, ids: str | Iterable[str], /, *, fields: Fields = None, params: Mapping[str, Any] = {}
+    ) -> Pages:
         """Several Pages, by id or by username, one request each. Unknown ones are left out.
 
         :param ids: Numeric ids or usernames.
@@ -915,7 +924,7 @@ class Facebook(Client):
         names = map(_id, split_list(ids))
         return Pages(self, several(names, lambda id: self._object(id, fields, params)))
 
-    def post(self, id: str, /, *, fields: Fields = None, **params: Any) -> Posts:
+    def post(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Posts:
         """One post by id.
 
         :param id: The post's id, which looks like ``{page-id}_{post-id}``.
@@ -924,7 +933,9 @@ class Facebook(Client):
         """
         return self._one(id, Posts, fields, params)
 
-    def comment(self, id: str, /, *, fields: Fields = None, **params: Any) -> Comments:
+    def comment(
+        self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}
+    ) -> Comments:
         """One comment by id.
 
         :param id: The comment's id.
@@ -933,7 +944,7 @@ class Facebook(Client):
         """
         return self._one(id, Comments, fields, params)
 
-    def photo(self, id: str, /, *, fields: Fields = None, **params: Any) -> Photos:
+    def photo(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Photos:
         """One photo by id.
 
         :param id: The photo's numeric id.
@@ -942,7 +953,7 @@ class Facebook(Client):
         """
         return self._one(id, Photos, fields, params)
 
-    def video(self, id: str, /, *, fields: Fields = None, **params: Any) -> Videos:
+    def video(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Videos:
         """One video by id.
 
         :param id: The video's id.
@@ -952,7 +963,7 @@ class Facebook(Client):
         """
         return self._one(id, Videos, fields, params)
 
-    def album(self, id: str, /, *, fields: Fields = None, **params: Any) -> Albums:
+    def album(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Albums:
         """One photo album by id.
 
         :param id: The album's id.
@@ -961,7 +972,7 @@ class Facebook(Client):
         """
         return self._one(id, Albums, fields, params)
 
-    def node(self, id: str, /, *, fields: Fields = None, **params: Any) -> Nodes:
+    def node(self, id: str, /, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Nodes:
         """Any object in the graph, by id.
 
         With :meth:`Nodes.edge` this reaches what has no method of its own.
@@ -972,7 +983,7 @@ class Facebook(Client):
         """
         return self._one(id, Nodes, fields, params)
 
-    def me(self, *, fields: Fields = None, **params: Any) -> Nodes:
+    def me(self, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Nodes:
         """Whoever the token belongs to: a person, or a Page for a Page token.
 
         Reading it is the quickest check that a token works. Any user token
@@ -986,7 +997,9 @@ class Facebook(Client):
         """
         return self._one("me", Nodes, fields, params)
 
-    def my_pages(self, *, fields: Fields = None, limit: int | None = None, **params: Any) -> Pages:
+    def my_pages(
+        self, *, fields: Fields = None, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Pages:
         """The Pages that the token's user manages, with the tasks the user may do on each.
 
         Needs a user token with the ``pages_show_list`` permission. Without
@@ -1001,7 +1014,12 @@ class Facebook(Client):
         return Pages(self, self._list("me/accounts", limit, options))
 
     def search_pages(
-        self, query: str, *, fields: Fields = None, limit: int | None = None, **params: Any
+        self,
+        query: str,
+        *,
+        fields: Fields = None,
+        limit: int | None = None,
+        params: Mapping[str, Any] = {},
     ) -> Pages:
         """Pages whose name matches ``query``.
 

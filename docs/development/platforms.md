@@ -78,9 +78,7 @@ Override these hooks as the API needs:
 Class attributes worth knowing: `min_interval` (default seconds between
 requests), `openapi_url` (enables `call()` and `operations()`), and
 `tls_session_tickets = False` for servers that drop connections from OpenSSL
-3.0 when it offers TLS session tickets (Tumblr's does). `_date_params` lists
-the API's own names for `since` and `until`, if it has others, so that a
-caller who uses them gets no warning.
+3.0 when it offers TLS session tickets (Tumblr's does).
 
 How many items a request asks for is up to the client, not the method.
 `self._page_size(limit, maximum)` gives the endpoint's `maximum`, cut to the
@@ -107,27 +105,25 @@ twitch.top_games(limit=5).streams(limit=20).users()
 
 - Parameters are snake_case keywords with sensible defaults. `limit` is the
   most items for that step: in total for a starting point, per parent for an
-  edge. `**params` goes to the API unchanged and wins over the friendly ones.
+  edge.
+- Every step ends with `params: Mapping[str, Any] = {}`, by keyword only, for any
+  other parameter of the API. It goes to the API unchanged and wins over what the
+  step sets itself, as in `{**options, **params}`. `note_steps()` in
+  `socialreaper/util.py` gives the step a copy of the caller's dictionary. Do not
+  change that copy, since it is noted as an argument of the step.
 - What a step starts from, such as the id of a post, can only be given by
-  position: `def post(self, id: str, /, **params: Any)`. Its name can then
-  change, and the API can have a parameter of the same name. Leave the `/` out
-  where the caller chooses between names, as in Twitch's
+  position: `def post(self, id: str, /)`. Its name can then change. Leave the `/`
+  out where the caller chooses between names, as in Twitch's
   `user(login=None, *, id=None)`, and for the `query` of a search.
 - The ends of a date range are `since` and `until`, whatever the API calls
   them. The docstring says whether each is inclusive: "at or after" or
-  "after", "at or before" or "before". If an endpoint filters by date and its
-  method has no argument for it, mark the method with
-  `@takes_dates("fromdate", "todate")`, giving the API's names. Give the two the
-  type `When` from `socialreaper/util.py`, and convert them with its `rfc3339()`
-  or `epoch()`, so that they take the same values on every platform.
+  "after", "at or before" or "before". Give the two the type `When` from
+  `socialreaper/util.py`, and convert them with its `rfc3339()` or `epoch()`, so
+  that they take the same values on every platform.
 - `sort` is what a list is sorted by, in the API's own words, and `order` is the
   direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
   has other words for the direction, convert the two and refuse any other value
   with `ConfigurationError`.
-- `sort`, `order`, `direction`, `sort_order` and `reverse` give a warning where
-  they are not an argument. If the endpoint takes one of them, mark the method
-  with it, as in `@own_words("direction")`. This also silences the warning about
-  another name of the API's that looks like a misspelt argument.
 - An argument with a fixed set of values has them as its type, such as
   `sort: Literal["created", "updated"] = "created"`, and its docstring names
   each of them. Give a set that several methods share a name at the top of the

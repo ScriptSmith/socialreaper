@@ -945,7 +945,9 @@ def test_insights_do_not_follow_their_links():
     assert client.page("1").insights(
         "page_follows", since=since, until=date(2026, 11, 4)
     ).collect() == [metric]
-    assert client.node("1").edge("insights", metric="page_follows").collect() == [metric]
+    assert client.node("1").edge("insights", params={"metric": "page_follows"}).collect() == [
+        metric
+    ]
     assert client.paginate("1/insights/page_follows").collect() == [metric]
     assert client.post("1_1").insights(metrics=["post_media_view"]).collect() == [metric]
     assert len(transport.requests) == 4
@@ -969,11 +971,13 @@ def test_the_page_size_follows_the_limit():
 
 def test_friendly_parameters_and_extra_ones():
     client, transport = offline(*[json_response({"data": []}) for _ in range(5)])
-    client.page("1").posts(since="2026-01-31", until=1798761600, include_hidden=True).collect()
+    client.page("1").posts(
+        since="2026-01-31", until=1798761600, params={"include_hidden": True}
+    ).collect()
     client.page("1").photos().collect()
     client.page("1").videos(type="tagged").collect()
     client.post("1_1").comments(order="desc", filter="stream").collect()
-    client.post("1_1").reactions(type="LOVE", summary="total_count").collect()
+    client.post("1_1").reactions(type="LOVE", params={"summary": "total_count"}).collect()
     paths = [request.url.removeprefix(GRAPH + "/") for request in transport.requests]
     assert paths == ["1/posts", "1/photos", "1/videos", "1_1/comments", "1_1/reactions"]
     params = [{k: v for k, v in r.params.items() if k != "limit"} for r in transport.requests]
@@ -990,10 +994,12 @@ def test_times_for_lists_without_a_date_filter_are_sent_in_seconds():
     client, transport = offline(*[json_response({"data": []}) for _ in range(4)])
     page = client.page("1")
     east = timezone(timedelta(hours=10))
-    page.edge("ratings", since=datetime(2026, 1, 1, 10, tzinfo=east), until="yesterday").collect()
-    page.tagged(since=datetime(2026, 1, 1)).collect()
-    page.photos(until=date(2026, 1, 1)).collect()
-    page.videos(since=1767225600.5, until=None).collect()
+    page.edge(
+        "ratings", params={"since": datetime(2026, 1, 1, 10, tzinfo=east), "until": "yesterday"}
+    ).collect()
+    page.tagged(params={"since": datetime(2026, 1, 1)}).collect()
+    page.photos(params={"until": date(2026, 1, 1)}).collect()
+    page.videos(params={"since": 1767225600.5, "until": None}).collect()
     sent = [
         {k: v for k, v in request.params.items() if k in ("since", "until")}
         for request in transport.requests
@@ -1005,7 +1011,7 @@ def test_times_for_lists_without_a_date_filter_are_sent_in_seconds():
         {"since": "1767225600"},
     ]
     with pytest.raises(ConfigurationError, match="a date is empty"):
-        page.edge("ratings", since="")
+        page.edge("ratings", params={"since": ""})
 
 
 def test_comments_come_in_the_order_asked_for():

@@ -345,10 +345,9 @@ It turns off the lines that ask nothing of you: how many items were written, tha
 a run goes on from a checkpoint or had finished before, waits for a rate limit,
 and requests that were sent again. On a terminal it turns off the progress line. A
 run that fails still says why, how many items it wrote and how to go on. Skipped
-errors, a platform that may have more than it gives, paths of `--select` that no item
-had and parameters of `-P` that look misspelt are still named. What you ask for by
-name shows as well: the log with `-v`, and the progress line with
-`--progress always`.
+errors, a platform that may have more than it gives and paths of `--select` that no
+item had are still named. What you ask for by name shows as well: the log with `-v`,
+and the progress line with `--progress always`.
 
 ## Exit status
 
@@ -421,13 +420,12 @@ done
 - `--limit` and `--total` take 0 or more. Without them you get every item. A step
   that has to be given a limit, as those of X have because X charges for each
   item, takes `--limit none` for that.
-- `-P name=value` passes any other parameter straight to the API:
-  `-P first=50`. A name the step has an option for, such as `limit`, is
-  refused: use the option. If the option has fixed values, `-P` gives it one
-  that is not among them, such as `-P sort=random`, for when the API knows more
-  than socialreaper does. Any other name goes to the API as it is. If it looks
-  like a mistake, a line on standard error says so:
-  `search sends sorted to the API as it is; did you mean --sort?`
+- `-P name=value` gives any other parameter of the API, such as `-P first=50`.
+  It is sent under that name as it is, also if the step has an option of the
+  same name: `-P limit=5` is the API's own `limit`, not `--limit`. If the step
+  sends a parameter of that name too, the one from `-P` wins. So
+  `-P sort=random` sends a value that `--sort` refuses, on a platform that calls
+  the parameter `sort`.
 
 ## Any endpoint
 

@@ -369,7 +369,9 @@ def test_search_keywords_become_tags_and_numeric_filters():
         "points>=100,num_comments>=10",
         "hitsPerPage": "1000",
     }
-    client.search("rust", tags=["story", "show_hn"], since=1767225600, hitsPerPage=50).collect()
+    client.search(
+        "rust", tags=["story", "show_hn"], since=1767225600, params={"hitsPerPage": 50}
+    ).collect()
     assert transport.requests[1].params == {
         "query": "rust",
         "tags": "story,show_hn",

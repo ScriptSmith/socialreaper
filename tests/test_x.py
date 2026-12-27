@@ -165,7 +165,7 @@ def test_missing_user(x, first):
 
 
 def test_user_posts_follow_pages(x, collect):
-    posts = collect(x.user(id=XDEVELOPERS).posts(limit=8, max_results=5))
+    posts = collect(x.user(id=XDEVELOPERS).posts(limit=8, params={"max_results": 5}))
     assert len(posts) == 8
     assert len({post["id"] for post in posts}) == 8
     assert all(post["author_id"] == XDEVELOPERS for post in posts)
@@ -261,7 +261,7 @@ def test_generic_calls(x, fetch, collect):
 
 
 def test_resume_part_way_through(x):
-    query = x.user(id=XDEVELOPERS).posts(limit=8, max_results=5)
+    query = x.user(id=XDEVELOPERS).posts(limit=8, params={"max_results": 5})
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(6)]
     rest = [post["id"] for post in query.resume(iterator.checkpoint)]
@@ -437,7 +437,7 @@ def test_a_batch_lookup_keeps_what_it_found():
 def test_a_bad_parameter():
     client, _ = offline(json_response(BAD_PARAMETER, 400))
     with pytest.raises(BadRequestError, match="not between 10 and 100") as caught:
-        client.search("from:XDevelopers", limit=1, max_results=1, bogus=1).collect()
+        client.search("from:XDevelopers", limit=1, params={"max_results": 1, "bogus": 1}).collect()
     assert caught.value.code == "invalid-request"
     assert "[bogus] is not one of" in caught.value.message
 
@@ -635,7 +635,7 @@ def test_the_page_size_follows_the_limit():
     )
     client.search("python", limit=250).collect()
     client.user(id=5).posts(limit=3).collect()
-    client.search("python", limit=250, max_results=20).collect()
+    client.search("python", limit=250, params={"max_results": 20}).collect()
     assert [r.params["max_results"] for r in transport.requests] == ["84", "5", "20"]
 
 
@@ -701,7 +701,7 @@ def test_pages_after_the_first_keep_to_the_client_page_size():
 def test_a_max_results_given_by_the_caller_is_kept_on_every_page():
     # As the docstring of posts() advises when exclude makes pages short.
     client, _, sizes = serve_short_pages(80)
-    assert len(client.user(id=5).posts(limit=30, max_results=100).collect()) == 30
+    assert len(client.user(id=5).posts(limit=30, params={"max_results": 100}).collect()) == 30
     assert sizes == [100, 100]
 
 
@@ -784,7 +784,7 @@ def test_what_to_sort_by_is_called_sort_order_by_the_api():
     client, transport = offline(*[json_response(page()) for _ in range(3)])
     client.search("python", limit=10).collect()
     client.search("python", limit=10, sort="relevancy").collect()
-    client.search("python", limit=10, sort_order="relevancy").collect()
+    client.search("python", limit=10, params={"sort_order": "relevancy"}).collect()
     orders = [request.params.get("sort_order") for request in transport.requests]
     assert orders == [None, "relevancy", "relevancy"]
     assert all("sort" not in request.params for request in transport.requests)
@@ -802,7 +802,7 @@ def test_friendly_keywords_become_api_parameters():
         expansions=["author_id", "attachments.media_keys"],
         user_fields="username,verified",
         media_fields=["url"],
-        poll_fields=["options"],
+        params={"poll.fields": ["options"]},
     ).collect()
     assert transport.requests[0].params == {
         "max_results": "5",
@@ -832,7 +832,7 @@ def test_reposts_are_excluded_as_retweets_however_the_list_is_written(exclude):
 
 def test_asking_in_the_post_vocabulary_drops_the_default_fields():
     client, transport = offline(json_response(page("1")))
-    client.search("python", limit=10, post_fields=["created_at"]).collect()
+    client.search("python", limit=10, params={"post.fields": ["created_at"]}).collect()
     params = transport.requests[0].params
     assert params["post.fields"] == "created_at"
     assert "tweet.fields" not in params
@@ -921,7 +921,7 @@ def test_a_referenced_posts_author_and_media_come_along_with_it():
     renamed = {**body, "includes": {**body["includes"], "posts": body["includes"]["tweets"]}}
     del renamed["includes"]["tweets"]
     client, _ = offline(json_response(renamed))
-    quoting = client.search("python", limit=10, post_fields="author_id").first()
+    quoting = client.search("python", limit=10, params={"post.fields": "author_id"}).first()
     assert [user["id"] for user in quoting["includes"]["users"]] == ["10", "12", "13"]
     assert quoting["includes"]["media"] == [{"media_key": "3_1", "type": "photo"}]
 
@@ -943,7 +943,9 @@ def test_archive_search_is_spaced_a_second_apart():
 
 def test_the_cap_for_context_annotations_holds_in_the_post_vocabulary():
     client, transport = offline(json_response(page("1")))
-    client.search("python", archive=True, limit=None, post_fields="context_annotations").collect()
+    client.search(
+        "python", archive=True, limit=None, params={"post.fields": "context_annotations"}
+    ).collect()
     assert transport.requests[0].params["max_results"] == "100"
 
 

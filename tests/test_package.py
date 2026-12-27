@@ -145,6 +145,22 @@ def test_no_line_of_help_is_too_long():
         assert [line for line in lines if len(line) > cli.WIDTH] == [], page
 
 
+#: Steps whose endpoint is GraphQL, which has no parameters.
+WITHOUT_PARAMS = {"GitHub.graphql", "Repos.discussions"}
+
+
+@pytest.mark.parametrize("name", PLATFORMS)
+def test_every_step_takes_the_parameters_of_the_api_as_a_dictionary(name):
+    cls = PLATFORMS[name]
+    for owner in (cls, *query_classes(inspect.getmodule(cls))):
+        for step in (getattr(owner, name) for name in cli._step_names(owner)):
+            parameters = inspect.signature(step).parameters
+            assert all(p.kind != p.VAR_KEYWORD for p in parameters.values()), step
+            if step.__qualname__ not in WITHOUT_PARAMS:
+                params = parameters["params"]
+                assert (params.kind, params.default) == (params.KEYWORD_ONLY, {}), step
+
+
 @pytest.mark.parametrize("name", PLATFORMS)
 def test_every_argument_has_a_description(name):
     cls = PLATFORMS[name]
@@ -153,7 +169,7 @@ def test_every_argument_has_a_description(name):
         for step in cli._step_names(owner):
             method = getattr(owner, step)
             _, *parameters = inspect.signature(method).parameters.values()
-            described[method] = [p for p in parameters if p.kind != p.VAR_KEYWORD]
+            described[method] = [p for p in parameters if p.name != "params"]
     missing = {
         f"{target.__qualname__} {parameter.name}"
         for target, parameters in described.items()

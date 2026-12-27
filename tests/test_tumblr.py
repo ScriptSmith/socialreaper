@@ -601,7 +601,7 @@ def test_a_next_link_replaces_the_place_the_request_started_from():
     client, transport, _ = offline(
         ok({"liked_posts": [{"id": 1}], "_links": link}), ok({"liked_posts": []})
     )
-    client.blog("staff").likes(since=1600000000, offset=0).collect()
+    client.blog("staff").likes(since=1600000000, params={"offset": 0}).collect()
     assert transport.requests[1].params == {
         "limit": "20",
         "npf": "true",
@@ -620,7 +620,7 @@ def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
         ok({"posts": [{"id": 5, "timestamp": 500}]}),
         page_size=2,
     )
-    posts = client.blog("staff").posts(order="asc", until=900, offset=0).collect()
+    posts = client.blog("staff").posts(order="asc", until=900, params={"offset": 0}).collect()
     assert [post["id"] for post in posts] == [1, 2, 3, 4, 5]
     assert transport.requests[1].params == {
         "limit": "2",
@@ -692,7 +692,7 @@ def test_format_options():
     client, transport, _ = offline(*[ok({"posts": [{"id": 1}]}) for _ in range(4)])
     client.blog("staff").posts().collect()
     client.blog("staff").posts(npf=False, filter="raw", notes_info=True, reblog_info=True).collect()
-    client.blog("staff").posts(type="photo", offset=40).collect()
+    client.blog("staff").posts(type="photo", params={"offset": 40}).collect()
     client.post("staff", 7, reblog_info=True).collect()
     plain, legacy, photo, single = transport.requests
     assert plain.params == {"limit": "20", "npf": "true", "api_key": "the-api-key"}
@@ -723,7 +723,7 @@ def test_order_is_called_sort_by_the_api():
     blog = client.blog("staff")
     blog.posts().collect()
     blog.posts(order="asc").collect()
-    blog.posts(sort="asc").collect()
+    blog.posts(params={"sort": "asc"}).collect()
     assert [request.params.get("sort") for request in transport.requests] == [None, "asc", "asc"]
     assert all("order" not in request.params for request in transport.requests)
 
@@ -904,7 +904,7 @@ def test_tagged_stopped_by_its_limit_continues_when_the_limit_is_raised(tmp_path
     progress = tmp_path / "tagged.json"
 
     def run(limit: int) -> list[int]:
-        query = client.tagged("x", limit=limit, api_key="a-made-up-key")
+        query = client.tagged("x", limit=limit, params={"api_key": "a-made-up-key"})
         return [post["id"] for post in query.resumable(progress)]
 
     assert run(2) == [0, 1]

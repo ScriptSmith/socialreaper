@@ -43,7 +43,6 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..util import (
-    UNIX_TIME,
     Order,
     When,
     compact,
@@ -52,7 +51,6 @@ from ..util import (
     handle,
     listify,
     named,
-    own_words,
     segment,
     split_list,
 )
@@ -115,7 +113,6 @@ class Blogs(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("name")
 
-    @own_words("sort")
     def posts(
         self,
         *,
@@ -130,7 +127,7 @@ class Blogs(_Query):
         notes_info: bool = False,
         reblog_info: bool = False,
         filter: TextFormat | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Each blog's published posts, newest first.
 
@@ -182,7 +179,7 @@ class Blogs(_Query):
         since: When = None,
         until: When = None,
         npf: bool = True,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """The posts each blog has liked, most recently liked first.
 
@@ -230,7 +227,7 @@ class Posts(_Query):
         limit: int | None = None,
         mode: Literal["all", "likes", "conversation", "rollup", "reblogs_with_tags"] = "all",
         before_timestamp: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The notes on each post, newest first: likes, reblogs and replies.
 
@@ -469,7 +466,6 @@ class Tumblr(Client):
     # Tumblr's servers drop connections from OpenSSL 3.0 when it offers TLS
     # session tickets, which many Python builds bundle.
     tls_session_tickets: ClassVar[bool] = False
-    _date_params: ClassVar[Mapping[str, str]] = {"after": UNIX_TIME, "before": UNIX_TIME}
 
     def __init__(self, api_key: str, **options: Unpack[ClientOptions]) -> None:
         super().__init__(QueryAuth("api_key", api_key), **options)
@@ -622,7 +618,7 @@ class Tumblr(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def blog(self, name: str, /, *, fields: Many = None, **params: Any) -> Blogs:
+    def blog(self, name: str, /, *, fields: Many = None, params: Mapping[str, Any] = {}) -> Blogs:
         """One blog's information: title, description, post count, avatar and theme.
 
         Edges such as ``.posts()`` go straight to their own request without
@@ -638,7 +634,9 @@ class Tumblr(Client):
         node = self._blog(identifier, listify(fields), params)
         return Blogs(self, node, known=Fixed([{"name": identifier}]))
 
-    def blogs(self, names: Many, /, *, fields: Many = None, **params: Any) -> Blogs:
+    def blogs(
+        self, names: Many, /, *, fields: Many = None, params: Mapping[str, Any] = {}
+    ) -> Blogs:
         """Several blogs' information, one request each. Unknown ones are left out.
 
         :param names: Names, hostnames, UUIDs or URLs of blogs, as for :meth:`blog`.
@@ -663,7 +661,7 @@ class Tumblr(Client):
         notes_info: bool = False,
         reblog_info: bool = False,
         filter: TextFormat | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """One post of a blog, by its id.
 
@@ -702,7 +700,7 @@ class Tumblr(Client):
         until: When = None,
         npf: bool = True,
         filter: TextFormat | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Posts from all of Tumblr with a tag, newest first.
 

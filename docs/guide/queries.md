@@ -211,29 +211,26 @@ lost. Pass `return_exceptions=True` to get every result, errors included.
 
 ## Extra API parameters
 
-Friendly keyword arguments cover the common options. Any other keyword is
-passed to the API as it is, so nothing the API accepts is out of reach:
+The arguments of a step cover the common options. Any other parameter of the
+API goes in the dictionary `params`:
 
 ```python
-twitch.streams(language="en", first=50)  # `first` is Twitch's own page-size parameter
+twitch.streams(language="en", params={"first": 50})  # `first` is Twitch's own page size
 ```
 
-- If a keyword is the API's own name for something a friendly argument also
-  sets, the keyword wins. Its value is not converted: Stack Exchange's own
-  `fromdate=1767225600` works, but a `datetime` has to be given as `since`.
-- `limit` always means the most items to return. Where an API has its own
-  parameter called `limit`, it is the page size, which the client's
+- A parameter is sent under the name you give it, and nothing checks that the
+  API knows that name. An argument that the step does not have, such as
+  `exclude_replys` or another platform's `start_time`, is a `TypeError`.
+- If `params` has the API's own name for something that an argument also sets,
+  the one in `params` wins. Its value is not converted: Stack Exchange's own
+  `{"fromdate": 1767225600}` works, but a `datetime` has to be given as `since`.
+- The argument `limit` is always the most items to return. Where an API has a
+  parameter of its own called `limit`, that is the page size, which the client's
   `page_size` option sets.
 - Paging parameters, such as cursors and offsets, set where the first page
   starts; the query takes care of the pages after it.
-- A keyword that looks like a misspelling of one of the method's arguments,
-  such as `exclude_replys`, is still sent but gives a warning. So does another
-  platform's word for a date, such as `start_time` on Bluesky, whether the
-  method has `since` and `until` or no date filter at all. The same goes for
-  another platform's word for sorting, such as `direction="asc"` in a GitHub
-  search, which calls it `order`.
-- `limit` on a method that has none gives a warning too. To stop after a
-  number of items there, use `.limit(n)`.
+- Some steps have no `limit`. To stop after a number of items there, use
+  `.limit(n)`.
 
 ## Keeping track of parents
 

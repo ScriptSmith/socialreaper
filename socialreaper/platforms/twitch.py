@@ -47,7 +47,6 @@ from ..query import (
 )
 from ..ratelimit import RateLimit
 from ..util import (
-    ISO_TIME,
     When,
     compact,
     filled,
@@ -126,7 +125,7 @@ class Users(_Query):
         sort: VideoSort = "time",
         period: VideoPeriod = "all",
         language: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Videos:
         """Each user's videos, newest first.
 
@@ -153,7 +152,7 @@ class Users(_Query):
         since: When = None,
         until: When = None,
         featured: bool | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Clips:
         """Each user's clips, most viewed first.
 
@@ -176,7 +175,7 @@ class Users(_Query):
             Clips,
         )
 
-    def streams(self, **params: Any) -> Streams:
+    def streams(self, *, params: Mapping[str, Any] = {}) -> Streams:
         """The live stream of each user who is live right now."""
         client = self._client
         return self._look_up(
@@ -186,7 +185,7 @@ class Users(_Query):
             has=lambda stream: stream.get("user_id"),
         )
 
-    def channels(self, **params: Any) -> Query[Item]:
+    def channels(self, *, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each user's channel information: title, category, language and tags."""
         client = self._client
         return self._look_up(
@@ -197,7 +196,7 @@ class Users(_Query):
         )
 
     def schedule(
-        self, *, limit: int | None = None, start_time: When = None, **params: Any
+        self, *, limit: int | None = None, start_time: When = None, params: Mapping[str, Any] = {}
     ) -> Query[Item]:
         """The upcoming broadcasts on each user's schedule.
 
@@ -219,7 +218,7 @@ class Users(_Query):
 
         return self._each(child, Query, skip=(NotFoundError,))
 
-    def teams(self, **params: Any) -> Teams:
+    def teams(self, *, params: Mapping[str, Any] = {}) -> Teams:
         """The teams each user's channel belongs to."""
         client = self._client
         return self._each(
@@ -229,7 +228,7 @@ class Users(_Query):
             Teams,
         )
 
-    def emotes(self, **params: Any) -> Query[Item]:
+    def emotes(self, *, params: Mapping[str, Any] = {}) -> Query[Item]:
         """The custom emotes of each user's channel."""
         client = self._client
         return self._each(
@@ -246,7 +245,9 @@ class Games(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("game_id") or item.get("id")
 
-    def streams(self, *, limit: int | None = None, language: Many = None, **params: Any) -> Streams:
+    def streams(
+        self, *, limit: int | None = None, language: Many = None, params: Mapping[str, Any] = {}
+    ) -> Streams:
         """The live streams in each game, most viewers first.
 
         :param limit: Most streams per game.
@@ -267,7 +268,7 @@ class Games(_Query):
         sort: VideoSort = "time",
         period: VideoPeriod = "all",
         language: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Videos:
         """Videos of each game. Twitch returns 500 per game at most.
 
@@ -295,7 +296,7 @@ class Games(_Query):
         since: When = None,
         until: When = None,
         featured: bool | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Clips:
         """Clips of each game, most viewed first.
 
@@ -317,11 +318,11 @@ class Games(_Query):
 class Streams(_Query):
     """Live streams."""
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who is broadcasting each stream."""
         return _users_of(self, "user_id", params)
 
-    def games(self, **params: Any) -> Games:
+    def games(self, *, params: Mapping[str, Any] = {}) -> Games:
         """The game each stream is in."""
         return _games_of(self, params)
 
@@ -338,7 +339,7 @@ class Videos(_Query):
         text="description",
     )
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who owns each video."""
         return _users_of(self, "user_id", params)
 
@@ -356,15 +357,15 @@ class Clips(_Query):
         text=None,
     )
 
-    def broadcasters(self, **params: Any) -> Users:
+    def broadcasters(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user whose stream each clip was cut from."""
         return _users_of(self, "broadcaster_id", params)
 
-    def creators(self, **params: Any) -> Users:
+    def creators(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The user who made each clip."""
         return _users_of(self, "creator_id", params)
 
-    def games(self, **params: Any) -> Games:
+    def games(self, *, params: Mapping[str, Any] = {}) -> Games:
         """The game each clip shows."""
         return _games_of(self, params)
 
@@ -372,7 +373,7 @@ class Clips(_Query):
 class Teams(_Query):
     """Teams: groups of channels."""
 
-    def users(self, **params: Any) -> Users:
+    def users(self, *, params: Mapping[str, Any] = {}) -> Users:
         """The members of each team, as full user objects.
 
         A team fetched with :meth:`Twitch.team` already lists its members
@@ -398,7 +399,7 @@ def _login(value: Any) -> str:
     return handle(named(value, "user", _ADDRESSES, SITE))
 
 
-def _users_of(query: _Query, field: str, params: dict[str, Any]) -> Users:
+def _users_of(query: _Query, field: str, params: Mapping[str, Any]) -> Users:
     return query._look_up(
         query._client._fetch("users", "id", params),
         Users,
@@ -407,7 +408,7 @@ def _users_of(query: _Query, field: str, params: dict[str, Any]) -> Users:
     )
 
 
-def _games_of(query: _Query, params: dict[str, Any]) -> Games:
+def _games_of(query: _Query, params: Mapping[str, Any]) -> Games:
     def game(item: Item) -> str | None:
         # Twitch uses "" and "0" for "no game".
         found = item.get("game_id")
@@ -419,7 +420,7 @@ def _games_of(query: _Query, params: dict[str, Any]) -> Games:
 
 
 def _clip_options(
-    since: When, until: When, featured: bool | None, params: dict[str, Any]
+    since: When, until: When, featured: bool | None, params: Mapping[str, Any]
 ) -> dict[str, Any]:
     options = compact(
         {
@@ -455,7 +456,6 @@ class Twitch(Client):
     env: ClassVar[tuple[str, ...]] = ("client_id", "client_secret", "access_token")
 
     TOKEN_URL: ClassVar[str] = "https://id.twitch.tv/oauth2/token"
-    _date_params: ClassVar[Mapping[str, str]] = {"started_at": ISO_TIME, "ended_at": ISO_TIME}
     _page_size_param: ClassVar[str | None] = "first"
 
     def __init__(
@@ -542,7 +542,7 @@ class Twitch(Client):
         return Limited(Paged(Request("GET", path, query), self._page), limit)
 
     def _lookup(
-        self, path: str, field: str, values: list[str], params: dict[str, Any] | None = None
+        self, path: str, field: str, values: list[str], params: Mapping[str, Any] | None = None
     ) -> Node[Item]:
         """A node that looks objects up by id or name, 100 per request.
 
@@ -557,12 +557,12 @@ class Twitch(Client):
         )
 
     def _fetch(
-        self, path: str, field: str, params: dict[str, Any]
+        self, path: str, field: str, params: Mapping[str, Any]
     ) -> Callable[[list[Any]], Node[Item]]:
         """What makes the node for the objects with some ids, in one request."""
         return lambda ids: Paged(Request("GET", path, {field: ids, **params}), self._page)
 
-    def _one(self, path: str, what: str, params: dict[str, Any]) -> Node[Item]:
+    def _one(self, path: str, what: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist. Helix answers 200 and no data if not."""
 
         def parse(response: Response) -> Page[Item]:
@@ -575,7 +575,9 @@ class Twitch(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def user(self, login: str | None = None, *, id: str | None = None, **params: Any) -> Users:
+    def user(
+        self, login: str | None = None, *, id: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Users:
         """One user, by login name or by id.
 
         With ``id``, edges such as ``.videos()`` skip the lookup and go
@@ -592,7 +594,9 @@ class Twitch(Client):
         known = None if id is None else Fixed([{"id": str(id)}])
         return Users(self, self._one("users", "user", {**selector, **params}), known=known)
 
-    def users(self, logins: Many = None, *, ids: Many = None, **params: Any) -> Users:
+    def users(
+        self, logins: Many = None, *, ids: Many = None, params: Mapping[str, Any] = {}
+    ) -> Users:
         """Several users, by login name or by id. Unknown ones are left out.
 
         :param logins: Login names, or the addresses of channels.
@@ -610,7 +614,7 @@ class Twitch(Client):
         *,
         id: str | None = None,
         igdb_id: str | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Games:
         """One game or category, by exact name, Twitch id or IGDB id.
 
@@ -626,7 +630,9 @@ class Twitch(Client):
         known = None if id is None else Fixed([{"id": str(id)}])
         return Games(self, self._one("games", "game", {**selector, **params}), known=known)
 
-    def games(self, names: Many = None, *, ids: Many = None, **params: Any) -> Games:
+    def games(
+        self, names: Many = None, *, ids: Many = None, params: Mapping[str, Any] = {}
+    ) -> Games:
         """Several games, by exact name or by id. Unknown ones are left out.
 
         :param names: Exact names of games or categories.
@@ -642,7 +648,7 @@ class Twitch(Client):
             ),
         )
 
-    def top_games(self, *, limit: int | None = None, **params: Any) -> Games:
+    def top_games(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Games:
         """Games ordered by how many people are watching them now.
 
         :param limit: Most games to return.
@@ -658,7 +664,7 @@ class Twitch(Client):
         user_login: Many = None,
         language: Many = None,
         type: Literal["live", "all"] | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Streams:
         """Streams that are live now, most viewers first.
 
@@ -682,7 +688,7 @@ class Twitch(Client):
         }
         return Streams(self, self._list("streams", limit, {**filters, **params}))
 
-    def video(self, id: str, /, **params: Any) -> Videos:
+    def video(self, id: str, /, *, params: Mapping[str, Any] = {}) -> Videos:
         """One video, by id or by its address.
 
         :param id: The video's id, or its address, ``https://twitch.tv/videos/<id>``.
@@ -691,7 +697,7 @@ class Twitch(Client):
         wanted = named(id, "video", _ADDRESSES, SITE)
         return Videos(self, self._one("videos", "video", {"id": wanted, **params}))
 
-    def videos(self, ids: Many, /, **params: Any) -> Videos:
+    def videos(self, ids: Many, /, *, params: Mapping[str, Any] = {}) -> Videos:
         """Several videos, by id or by address. Unknown ones are left out.
 
         :param ids: Video ids, or the addresses of videos.
@@ -699,7 +705,7 @@ class Twitch(Client):
         wanted = [named(id, "video", _ADDRESSES, SITE) for id in split_list(ids)]
         return Videos(self, self._lookup("videos", "id", wanted, params))
 
-    def clip(self, id: str, /, **params: Any) -> Clips:
+    def clip(self, id: str, /, *, params: Mapping[str, Any] = {}) -> Clips:
         """One clip, by id or by its address.
 
         :param id: The clip's id, or its address: ``https://clips.twitch.tv/<id>``
@@ -709,7 +715,7 @@ class Twitch(Client):
         wanted = named(id, "clip", _ADDRESSES, SITE)
         return Clips(self, self._one("clips", "clip", {"id": wanted, **params}))
 
-    def clips(self, ids: Many, /, **params: Any) -> Clips:
+    def clips(self, ids: Many, /, *, params: Mapping[str, Any] = {}) -> Clips:
         """Several clips, by id or by address. Unknown ones are left out.
 
         :param ids: Clip ids, or the addresses of clips.
@@ -717,7 +723,9 @@ class Twitch(Client):
         wanted = [named(id, "clip", _ADDRESSES, SITE) for id in split_list(ids)]
         return Clips(self, self._lookup("clips", "id", wanted, params))
 
-    def team(self, name: str | None = None, *, id: str | None = None, **params: Any) -> Teams:
+    def team(
+        self, name: str | None = None, *, id: str | None = None, params: Mapping[str, Any] = {}
+    ) -> Teams:
         """One team, by name or by id, with its members listed under ``users``.
 
         :param name: The team's name, such as ``livecoders``, which can differ
@@ -734,7 +742,12 @@ class Twitch(Client):
         return Teams(self, self._one("teams", "team", {**selector, **params}))
 
     def search_channels(
-        self, query: str, *, limit: int | None = None, live_only: bool = False, **params: Any
+        self,
+        query: str,
+        *,
+        limit: int | None = None,
+        live_only: bool = False,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """Channels whose login or display name starts with ``query``.
 
@@ -754,7 +767,9 @@ class Twitch(Client):
             ),
         )
 
-    def search_categories(self, query: str, *, limit: int | None = None, **params: Any) -> Games:
+    def search_categories(
+        self, query: str, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Games:
         """Games and categories whose name matches ``query``.
 
         :param query: Text to look for in the names of games and categories.

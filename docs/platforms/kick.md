@@ -160,9 +160,9 @@ through it use Kick's default page size.
   for.
 - `categories(name)` matches the start of a name, ignoring case: `"chess"`
   finds "Chess Arena" but `"chatting"` does not find "Just Chatting". Kick also
-  has a `tag` filter, which can be passed as `categories(tag="...")`. What it
-  matches is not documented, and when tried it returned categories that do not
-  list the tag.
+  has a `tag` filter, which can be passed as
+  `categories(params={"tag": "..."})`. What it matches is not documented, and when
+  tried it returned categories that do not list the tag.
 - A channel, user or category that does not exist is left out of lookups of
   several and raises `NotFoundError` for a single lookup. Kick returns lookups
   in its own order, not the order asked for.

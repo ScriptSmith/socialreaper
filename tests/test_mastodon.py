@@ -484,7 +484,7 @@ def test_search_needs_a_token_to_page_or_resolve():
     body = {"error": "Search queries pagination is not supported without authentication"}
     client, _ = offline(json_response(body, 401))
     with pytest.raises(AuthenticationError, match="pagination is not supported"):
-        client.search_accounts("mastodon", offset=40).collect()
+        client.search_accounts("mastodon", params={"offset": 40}).collect()
 
 
 def test_a_missing_status_and_a_bad_parameter_and_a_missing_scope():
@@ -657,7 +657,7 @@ def test_min_id_gives_the_one_page_after_it():
         ),
         json_response([]),
     )
-    statuses = client.account(id="5").statuses(min_id="10")
+    statuses = client.account(id="5").statuses(params={"min_id": "10"})
     assert [status["id"] for status in statuses] == ["12", "11"]
     assert transport.requests[1].params == {"min_id": "10", "max_id": "11", "limit": "40"}
 
@@ -719,7 +719,7 @@ def test_what_the_directory_is_sorted_by_is_called_order_by_the_api():
     client, transport = offline(*[json_response([]) for _ in range(3)])
     client.directory().collect()
     client.directory(sort="new").collect()
-    client.directory(order="new").collect()
+    client.directory(params={"order": "new"}).collect()
     assert [request.params for request in transport.requests] == [
         {"order": "active", "limit": "80"},
         {"order": "new", "limit": "80"},
@@ -856,9 +856,9 @@ def test_local_and_remote_together_are_refused():
 
 def test_extra_parameters_go_to_the_api_and_win():
     client, transport = offline(json_response([]), json_response([]))
-    client.account(id="1").statuses(tagged="#Python", since_id="100").collect()
+    client.account(id="1").statuses(tagged="#Python", params={"since_id": "100"}).collect()
     assert transport.requests[0].params == {"tagged": "Python", "since_id": "100", "limit": "40"}
-    client.hashtag("python", any="django", max_id="200", **{"any[]": "flask"}).collect()
+    client.hashtag("python", any="django", params={"any[]": "flask", "max_id": "200"}).collect()
     assert transport.requests[1].params == {"any[]": "flask", "max_id": "200", "limit": "40"}
 
 

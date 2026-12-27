@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import difflib
 import functools
 import inspect
 import math
 import re
 import sys
-import warnings
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -22,12 +20,9 @@ if sys.version_info >= (3, 14):
     from annotationlib import Format
 
 __all__ = [
-    "ISO_TIME",
-    "UNIX_TIME",
     "Order",
     "When",
     "address",
-    "check_extra_keywords",
     "chunks",
     "compact",
     "epoch",
@@ -38,30 +33,23 @@ __all__ = [
     "link_header",
     "listify",
     "named",
-    "own_words",
+    "note_steps",
     "refuse_empty",
     "rfc3339",
     "segment",
     "segments",
     "split_list",
     "split_url",
-    "takes_dates",
     "unique",
 ]
 
 T = TypeVar("T")
-F = TypeVar("F", bound=Callable[..., Any])
 
 #: The direction of a sorted list, on every platform.
 Order = Literal["asc", "desc"]
 
 #: What a date argument takes, on every platform. See :func:`rfc3339`.
 When = datetime | date | int | float | str | None
-
-#: Patterns for ``Client._date_params``: seconds since 1970, and what :func:`rfc3339` gives.
-#: Eight digits are a date, which an API would read as a time in 1970.
-UNIX_TIME = r"(?!\d{8}$)-?\d+"
-ISO_TIME = r"\d{4}-\d{2}-\d{2}[Tt]\S+"
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -434,90 +422,33 @@ def link_header(value: str | None) -> dict[str, str]:
     return links
 
 
-def check_extra_keywords(cls: type) -> None:
+def note_steps(cls: type) -> None:
     """Wrap the public methods of a client or query class, which are its steps.
 
-    Public methods of ``cls`` that take ``**params`` pass keywords they do not
-    know straight to the API, so a misspelt argument is sent as a parameter
-    and quietly ignored. Each such method is wrapped to warn when a keyword
-    is close to one of the method's own arguments, when it is another
-    platform's word for sorting or for the start or the end of a date range,
-    when it is an argument that the method used to have, or when ``limit`` goes
-    to a method that has none. The name of an argument that can only be given by position
-    raises :class:`TypeError` when that argument is missing, since the keyword
-    would go to the API in its place.
+    What a step returns then has a note of the step and its arguments, if it has
+    a ``_note_step(owner, name, named, positional)`` method. Queries use this to
+    tell themselves apart between runs.
 
     This includes methods that ``cls`` inherits from classes outside the
     package, such as a mixin that gives two query classes the same step.
 
-    Each public method is also wrapped to note, on what it returns, which
-    step made it and with which arguments, if the result has a
-    ``_note_step(owner, name, named, positional)`` method. Queries use this to
-    tell themselves apart between runs.
+    A dictionary given as ``params`` is copied, since a query reads it only
+    when it runs. ``None`` stands for an empty one.
     """
     for name in dir(cls):
         if name.startswith("_"):
             continue
         function = inspect.getattr_static(cls, name)
-        if not inspect.isfunction(function) or function in _CHECKED:
+        # Only a plain function can hand back a query to note.
+        if not inspect.isfunction(function) or function in _NOTING or _is_async(function):
             continue
         if name not in vars(cls) and function.__module__.startswith(f"{__package__}."):
             # What every client or query inherits, such as limit(), is not a step.
             continue
-        parameters = _signature(function).parameters.values()
-        known: list[str] | None = None
-        own = _OWN_WORDS.get(function, frozenset())
-        if any(p.kind is p.VAR_KEYWORD for p in parameters):
-            known = [
-                p.name
-                for p in parameters
-                if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY) and p.name != "self"
-            ]
-            known += _TAKES_DATES.get(function, ())
-        elif _is_async(function):
-            # Only a plain function can hand back a query to note.
-            continue
-        setattr(cls, name, _checked(function, known, own))
+        setattr(cls, name, _noting(function))
 
 
-_CHECKED: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
-_TAKES_DATES: weakref.WeakKeyDictionary[Callable[..., Any], tuple[str, ...]] = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def takes_dates(*names: str) -> Callable[[F], F]:
-    """Mark a method that has no date arguments, but whose endpoint filters by date.
-
-    ``names`` are what the API calls the start and the end. As extra keywords
-    they then give no warning, and are suggested for other platforms' words.
-    """
-
-    def mark(function: F) -> F:
-        _TAKES_DATES[function] = names
-        return function
-
-    return mark
-
-
-_OWN_WORDS: weakref.WeakKeyDictionary[Callable[..., Any], frozenset[str]] = (
-    weakref.WeakKeyDictionary()
-)
-
-
-def own_words(*names: str) -> Callable[[F], F]:
-    """Mark a method whose endpoint has parameters that look like a mistake.
-
-    ``names`` are what the API calls something that the method has another word
-    for, such as ``direction`` for ``order``. As extra keywords they give no
-    warning, and unlike the method's arguments they are not suggested either.
-    """
-
-    def mark(function: F) -> F:
-        _OWN_WORDS[function] = frozenset(names)
-        return function
-
-    return mark
+_NOTING: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
 
 
 def _signature(function: FunctionType) -> inspect.Signature:
@@ -539,32 +470,22 @@ def _is_async(function: FunctionType) -> bool:
     )
 
 
-def _checked(
-    function: FunctionType, known: list[str] | None, own: frozenset[str]
-) -> Callable[..., Any]:
+def _noting(function: FunctionType) -> Callable[..., Any]:
     signature = _signature(function)
-    by_position = [p.name for p in signature.parameters.values() if p.kind is p.POSITIONAL_ONLY]
 
     @functools.wraps(function)
-    def checked(*args: Any, **kwargs: Any) -> Any:
-        if known is not None:
-            absent = by_position[len(args) :]
-            for name in absent:
-                if name in kwargs:
-                    raise TypeError(
-                        f"{function.__name__}() takes {' and '.join(by_position[1:])} by position, "
-                        f"so leave out {name}="
-                    )
-            for key in kwargs.keys() - set(known) - own:
-                _warn_about_keyword(function, args, key, kwargs[key], known, absent)
+    def noting(*args: Any, **kwargs: Any) -> Any:
+        params = kwargs.get("params") or {}
+        if "params" in kwargs and isinstance(params, Mapping):
+            kwargs["params"] = dict(params)
         result = function(*args, **kwargs)
         note = getattr(result, "_note_step", None)
         if note is not None and args:
             note(args[0], function.__name__, *_given(signature, args, kwargs))
         return result
 
-    _CHECKED.add(checked)
-    return checked
+    _NOTING.add(noting)
+    return noting
 
 
 def _given(
@@ -591,128 +512,3 @@ def _given(
         else:
             named[name] = value
     return named, positional
-
-
-# The words of the platforms' APIs and methods for the two ends of a date
-# range, as _plain() gives them.
-_DATE_WORDS = {
-    "since": frozenset({"after", "fromdate", "publishedafter", "since", "startedat", "starttime"}),
-    "until": frozenset(
-        {"before", "beforetimestamp", "endedat", "endtime", "publishedbefore", "todate", "until"}
-    ),
-}
-# Their words for what a list is sorted by and for the direction, as _plain() gives them.
-_SORT_WORDS = frozenset({"direction", "order", "reverse", "sort", "sortorder"})
-_DIRECTIONS = frozenset({"asc", "ascending", "desc", "descending"})
-# These are paging cursors in some APIs, which are text.
-_CURSORS = frozenset({"after", "before"})
-# Arguments of 2.0.0b1 that no API knows, with what each is called now, if it is still there.
-_FORMER = {"direct": None, "newest_first": "order"}
-
-
-def _plain(name: str) -> str:
-    return name.replace("_", "").lower()
-
-
-class KeywordWarning(UserWarning):
-    """A keyword that a step sends to the API, though it was probably meant as something else.
-
-    The command words it for the command line from ``key`` and ``meant``, the
-    name that the step or its endpoint has for it, if one is close.
-    """
-
-    def __init__(self, message: str, key: str = "", meant: str | None = None) -> None:
-        super().__init__(message)
-        self.key = key
-        self.meant = meant
-
-
-def _warn_about_keyword(
-    function: FunctionType,
-    args: Sequence[Any],
-    key: str,
-    value: Any,
-    known: list[str],
-    absent: list[str],
-) -> None:
-    method = function.__name__
-    if key == "limit":
-        warnings.warn(
-            KeywordWarning(
-                f"{method}() has no limit, so limit={value!r} is sent to the API as a parameter; "
-                f"use .limit({value!r}) to stop after that many items",
-                key,
-            ),
-            stacklevel=3,
-        )
-        return
-    # The API's own spelling of an argument, such as safeSearch for safe_search.
-    if any(_plain(key) == _plain(name) for name in known):
-        return
-    end = next((end for end, words in _DATE_WORDS.items() if _plain(key) in words), None)
-    former = _FORMER.get(key)
-    # The API of a client from elsewhere may have a parameter by any of these names.
-    ours = function.__module__.startswith(f"{__package__}.platforms.")
-    if ours and _plain(key) in _SORT_WORDS:
-        if value is not None:
-            _warn_about_sorting(method, key, value, known)
-        return
-    if former in known:
-        close = [former]
-    elif end is None:
-        close = difflib.get_close_matches(key, [*known, *absent], n=1, cutoff=0.8)
-    elif _is_meant(args, key, value, end in known):
-        return
-    else:
-        close = [name for name in known if _plain(name) in _DATE_WORDS[end]]
-    if close:
-        meant = f"{method}({value!r})" if close[0] in absent else close[0]
-        warnings.warn(
-            KeywordWarning(
-                f"{method}() sends {key}={value!r} to the API as it is; did you mean {meant}?",
-                key,
-                close[0],
-            ),
-            stacklevel=3,
-        )
-    elif (end or key in _FORMER) and ours:
-        dates = any(_plain(name) in words for name in known for words in _DATE_WORDS.values())
-        missing = key if end is None else end if dates else "date filter"
-        warnings.warn(
-            KeywordWarning(
-                f"{method}() has no {missing}, so {key}={value!r} is sent to the API as a parameter",
-                key,
-            ),
-            stacklevel=3,
-        )
-
-
-def _warn_about_sorting(method: str, key: str, value: Any, known: list[str]) -> None:
-    directs = _plain(key) in ("direction", "reverse") or str(value).lower() in _DIRECTIONS
-    name = "order" if directs else "sort"
-    meant = name if name in known else None
-    warnings.warn(
-        KeywordWarning(
-            f"{method}() sends {key}={value!r} to the API as it is; did you mean {meant}?"
-            if meant
-            else f"{method}() has no {key}, so {key}={value!r} is sent to the API as a parameter",
-            key,
-            meant,
-        ),
-        stacklevel=4,
-    )
-
-
-def _is_meant(args: Sequence[Any], key: str, value: Any, has_argument: bool) -> bool:
-    """Whether a word for a date is right as it is: ``None``, a cursor, or the API's own.
-
-    The API's own name for an argument works only with a value that needs no
-    conversion, since extra keywords get none.
-    """
-    if value is None:
-        return True
-    client = getattr(args[0], "_client", args[0]) if args else None
-    own = getattr(client, "_date_params", {}).get(key)
-    if own is not None:
-        return has_argument and re.fullmatch(own, str(value)) is not None
-    return _plain(key) in _CURSORS and isinstance(value, str) and not _DATE.match(value)

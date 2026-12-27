@@ -10,6 +10,8 @@ Two older versions are in use, and their names differ. 1.0.3 is what
 of 1.x asked for to run its examples. The tables say which of them a name is
 from.
 
+If you have used 2.0.0b1, only [the last section](#from-200b1) is for you.
+
 ## Staying on the old version
 
 Once 2.0 is final, a plain `pip install socialreaper` installs it. To keep code
@@ -179,3 +181,30 @@ nothing already collected is lost; see [](guide/resuming.md).
   column of its own, which `tools.flatten` still does.
 - Requests are no longer spaced out by a fixed number of seconds. Each client
   follows its platform's own rate-limit information instead.
+
+## From 2.0.0b1
+
+Steps no longer take the API's own parameters as extra keywords. Put them in
+`params`, as `fetch()` and `paginate()` have it:
+
+```python
+# 2.0.0b1
+twitch.streams(language="en", first=50)
+
+# 2.0
+twitch.streams(language="en", params={"first": 50})
+```
+
+The arguments that socialreaper names itself, such as `since`, `sort` and
+`limit`, are still keywords. Any other keyword is a `TypeError`, where 2.0.0b1
+sent it to the API. That goes for a misspelt argument, and for another platform's
+word, such as `start_time` where the step has `since`. It also goes for names that
+2.0.0b1 had and that have changed: `start_time` on X, `fromdate` on Stack Exchange
+and `published_after` on YouTube are all `since` now. The
+[changelog](changelog.md) lists the others.
+
+On X, `params` takes the names that the API has. `poll_fields=["options"]` becomes
+`params={"poll.fields": ["options"]}`, and `post_fields` becomes `post.fields`.
+
+On the command line `-P first=50` works as before. `-P` with the name of one of the
+step's options is no longer refused: it goes to the API under that name.

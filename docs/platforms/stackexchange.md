@@ -153,8 +153,8 @@ leaves out every body, including the text of comments, so this client asks for
 the built-in `withbody` filter instead: the default fields plus `body` (HTML)
 on questions, answers and comments.
 
-Pass `filter=` to the client to change it for every request, or to any method
-for one call. `filter="default"` drops the bodies.
+Pass `filter="default"` to the client to drop the bodies from every answer, or
+`params={"filter": "default"}` to any method for one call.
 
 Fields that neither built-in filter has, such as `body_markdown`, vote counts,
 `comment_count` or an answer's `link`, need a custom filter. Create it once

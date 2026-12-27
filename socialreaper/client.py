@@ -72,7 +72,7 @@ from .transport import (
     TransportError,
     tls_context,
 )
-from .util import check_extra_keywords, listify
+from .util import listify, note_steps
 
 if TYPE_CHECKING:
     import os
@@ -205,10 +205,6 @@ class Client:
     openapi_url: ClassVar[str | None] = None
     #: Whether to offer TLS session tickets. See :func:`socialreaper.transport.tls_context`.
     tls_session_tickets: ClassVar[bool] = True
-    # What the API itself calls ``since`` and ``until``, if it has other names for
-    # them, each with a pattern for the values it takes. The methods that have those
-    # arguments pass such a keyword on without a warning.
-    _date_params: ClassVar[Mapping[str, str]] = {}
     #: What the API calls the number of items for a page. A query that continues then
     #: asks for the pages after its place in the size of the new run. Only for an API
     #: whose cursors point to an item: a page number means another place in another size.
@@ -230,7 +226,7 @@ class Client:
                 f"{cls.__name__}.env is a string, and has to be a tuple of argument names, "
                 f"such as ({cls.env!r},)"
             )
-        check_extra_keywords(cls)
+        note_steps(cls)
 
     def __init__(
         self,

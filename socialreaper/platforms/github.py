@@ -59,7 +59,6 @@ from ..util import (
     handle,
     link_header,
     named,
-    own_words,
     refuse_empty,
     rfc3339,
     segment,
@@ -195,7 +194,6 @@ class Users(_Query):
         # Stargazers asked for with timestamps arrive as {"starred_at", "user"}.
         return item.get("login") or (item.get("user") or {}).get("login")
 
-    @own_words("direction")
     def repos(
         self,
         *,
@@ -203,7 +201,7 @@ class Users(_Query):
         type: Literal["owner", "member", "all"] = "owner",
         sort: RepoSort = "full_name",
         order: Order | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """Each user's public repositories.
 
@@ -216,21 +214,20 @@ class Users(_Query):
         options = compact({"type": type, "sort": sort, "direction": order})
         return self._edge("repos", Repos, limit, {**options, **params})
 
-    def followers(self, *, limit: int | None = None, **params: Any) -> Users:
+    def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The accounts that follow each user.
 
         :param limit: Most followers per user.
         """
         return self._edge("followers", Users, limit, params)
 
-    def following(self, *, limit: int | None = None, **params: Any) -> Users:
+    def following(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The accounts each user follows.
 
         :param limit: Most accounts per user.
         """
         return self._edge("following", Users, limit, params)
 
-    @own_words("direction")
     def starred(
         self,
         *,
@@ -238,7 +235,7 @@ class Users(_Query):
         sort: Literal["created", "updated"] = "created",
         order: Order = "desc",
         timestamps: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """The repositories each user has starred.
 
@@ -252,14 +249,14 @@ class Users(_Query):
         options = {"sort": sort, "direction": order, **params}
         return self._edge("starred", Repos, limit, options, _STAR if timestamps else None)
 
-    def orgs(self, *, limit: int | None = None, **params: Any) -> Orgs:
+    def orgs(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Orgs:
         """The organisations each user is publicly a member of.
 
         :param limit: Most organisations per user.
         """
         return self._edge("orgs", Orgs, limit, params)
 
-    def events(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def events(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each user's recent public activity, newest first.
 
         GitHub keeps 30 days of events and returns 300 at most.
@@ -277,7 +274,6 @@ class Orgs(_Query):
     def _key(self, item: Item) -> Any:
         return item.get("login")
 
-    @own_words("direction")
     def repos(
         self,
         *,
@@ -285,7 +281,7 @@ class Orgs(_Query):
         type: Literal["all", "public", "private", "forks", "sources", "member"] = "all",
         sort: RepoSort = "created",
         order: Order | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """Each organisation's public repositories.
 
@@ -298,7 +294,7 @@ class Orgs(_Query):
         options = compact({"type": type, "sort": sort, "direction": order})
         return self._edge("repos", Repos, limit, {**options, **params})
 
-    def members(self, *, limit: int | None = None, **params: Any) -> Users:
+    def members(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The members of each organisation who show their membership publicly.
 
         :param limit: Most members per organisation.
@@ -319,7 +315,6 @@ class Repos(_Query):
         # The owner and the name, each one segment.
         return segments(key)
 
-    @own_words("direction")
     def issues(
         self,
         *,
@@ -331,7 +326,7 @@ class Repos(_Query):
         sort: Literal["created", "updated", "comments"] = "created",
         order: Order = "desc",
         pull_requests: bool = True,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Issues:
         """Each repository's issues.
 
@@ -377,7 +372,6 @@ class Repos(_Query):
 
         return self._each(child, Issues)
 
-    @own_words("direction")
     def pulls(
         self,
         *,
@@ -387,7 +381,7 @@ class Repos(_Query):
         base: str | None = None,
         sort: Literal["created", "updated", "popularity", "long-running"] = "created",
         order: Order | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Issues:
         """Each repository's pull requests.
 
@@ -405,7 +399,6 @@ class Repos(_Query):
         )
         return self._edge("pulls", Issues, limit, {**options, **params})
 
-    @own_words("direction")
     def issue_comments(
         self,
         *,
@@ -413,7 +406,7 @@ class Repos(_Query):
         since: When = None,
         sort: Literal["created", "updated"] = "created",
         order: Order | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Comments:
         """Every comment on each repository's issues and pull requests.
 
@@ -439,7 +432,7 @@ class Repos(_Query):
         author: str | None = None,
         since: When = None,
         until: When = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """Each repository's commits, newest first. An empty repository has none.
 
@@ -462,7 +455,7 @@ class Repos(_Query):
         )
         return self._edge("commits", Query, limit, {**options, **params})
 
-    def releases(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def releases(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each repository's releases, newest first.
 
         :param limit: Most releases per repository.
@@ -470,7 +463,7 @@ class Repos(_Query):
         return self._edge("releases", Query, limit, params)
 
     def stargazers(
-        self, *, limit: int | None = None, timestamps: bool = False, **params: Any
+        self, *, limit: int | None = None, timestamps: bool = False, params: Mapping[str, Any] = {}
     ) -> Users:
         """The users who starred each repository, oldest star first. Needs a token.
 
@@ -486,7 +479,9 @@ class Repos(_Query):
         self._client._require_token("Listing stargazers")
         return self._edge("stargazers", Users, limit, params, _STAR if timestamps else None)
 
-    def star_history(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def star_history(
+        self, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Query[Item]:
         """The stars each repository was given, week by week, newest week first.
 
         Each item is ``{"week": ..., "total": ..., "days": [...]}``: the Unix
@@ -504,7 +499,7 @@ class Repos(_Query):
         *,
         limit: int | None = None,
         sort: Literal["newest", "oldest", "stargazers", "watchers"] = "newest",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """The forks of each repository.
 
@@ -513,7 +508,7 @@ class Repos(_Query):
         """
         return self._edge("forks", Repos, limit, {"sort": sort, **params})
 
-    def contributors(self, *, limit: int | None = None, **params: Any) -> Users:
+    def contributors(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Users:
         """The users who have committed to each repository, most commits first.
 
         Each has a ``contributions`` count next to the usual user fields.
@@ -565,7 +560,9 @@ class Issues(_Query):
         text="body",
     )
 
-    def comments(self, *, limit: int | None = None, since: When = None, **params: Any) -> Comments:
+    def comments(
+        self, *, limit: int | None = None, since: When = None, params: Mapping[str, Any] = {}
+    ) -> Comments:
         """The comments on each issue or pull request, oldest first.
 
         For a pull request these are the comments of its conversation, not
@@ -957,16 +954,17 @@ class GitHub(Client):
         return Skippable(Paged(Request("GET", path, params), self._page))
 
     def _search(
-        self, what: str, query: str, limit: int | None, params: dict[str, Any]
+        self, what: str, query: str, limit: int | None, params: Mapping[str, Any]
     ) -> Node[Item]:
+        options = {"q": query, **params}
         # GitHub ignores ``order`` unless ``sort`` is given.
-        if not params.get("sort"):
-            params.pop("order", None)
-        return self._list(f"search/{what}", limit, {"q": query, **params})
+        if not options.get("sort"):
+            options.pop("order", None)
+        return self._list(f"search/{what}", limit, options)
 
     # -- starting points -----------------------------------------------------
 
-    def user(self, login: str, /, **params: Any) -> Users:
+    def user(self, login: str, /, *, params: Mapping[str, Any] = {}) -> Users:
         """One account by login name. Organisations are accounts too.
 
         Its edges, such as ``.repos()``, go straight to their own request
@@ -980,7 +978,7 @@ class GitHub(Client):
         node = self._one(f"users/{segment(login)}", params)
         return Users(self, node, known=Fixed([{"login": login}]))
 
-    def users(self, logins: Many, /, **params: Any) -> Users:
+    def users(self, logins: Many, /, *, params: Mapping[str, Any] = {}) -> Users:
         """Several accounts by login name, one request each. Unknown ones are left out.
 
         :param logins: Login names or addresses, as for :meth:`user`.
@@ -988,7 +986,7 @@ class GitHub(Client):
         names = map(self._login, split_list(logins))
         return Users(self, several(names, lambda name: self._one(f"users/{segment(name)}", params)))
 
-    def org(self, login: str, /, **params: Any) -> Orgs:
+    def org(self, login: str, /, *, params: Mapping[str, Any] = {}) -> Orgs:
         """One organisation by login name.
 
         :param login: The organisation's login name, with or without an ``@``,
@@ -999,7 +997,7 @@ class GitHub(Client):
         node = self._one(f"orgs/{segment(login)}", params)
         return Orgs(self, node, known=Fixed([{"login": login}]))
 
-    def orgs(self, logins: Many, /, **params: Any) -> Orgs:
+    def orgs(self, logins: Many, /, *, params: Mapping[str, Any] = {}) -> Orgs:
         """Several organisations by login name, one request each. Unknown ones are left out.
 
         :param logins: Login names or addresses, as for :meth:`org`.
@@ -1007,7 +1005,7 @@ class GitHub(Client):
         names = map(self._login, split_list(logins))
         return Orgs(self, several(names, lambda name: self._one(f"orgs/{segment(name)}", params)))
 
-    def repo(self, full_name: str, /, **params: Any) -> Repos:
+    def repo(self, full_name: str, /, *, params: Mapping[str, Any] = {}) -> Repos:
         """One repository, by its full name or its address.
 
         :param full_name: The names of its owner and of the repository, such as
@@ -1019,7 +1017,7 @@ class GitHub(Client):
         node = self._one(f"repos/{segments(full_name)}", params)
         return Repos(self, node, known=Fixed([{"full_name": full_name}]))
 
-    def repos(self, full_names: Many, /, **params: Any) -> Repos:
+    def repos(self, full_names: Many, /, *, params: Mapping[str, Any] = {}) -> Repos:
         """Several repositories, one request each. Missing and private ones are left out.
 
         :param full_names: Full names or addresses, as for :meth:`repo`.
@@ -1029,7 +1027,7 @@ class GitHub(Client):
             self, several(names, lambda name: self._one(f"repos/{segments(name)}", params))
         )
 
-    def events(self, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def events(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Recent public activity across GitHub, newest first.
 
         The feed lags real time by anything from seconds to hours and holds
@@ -1046,7 +1044,7 @@ class GitHub(Client):
         limit: int | None = None,
         sort: Literal["stars", "forks", "help-wanted-issues", "updated"] | None = None,
         order: Order = "desc",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Repos:
         """Repositories that match a search, best match first.
 
@@ -1070,7 +1068,7 @@ class GitHub(Client):
         limit: int | None = None,
         sort: IssueSearchSort | None = None,
         order: Order = "desc",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Issues:
         """Issues and pull requests that match a search, best match first.
 
@@ -1093,7 +1091,7 @@ class GitHub(Client):
         limit: int | None = None,
         sort: Literal["followers", "repositories", "joined"] | None = None,
         order: Order = "desc",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Users:
         """Users and organisations that match a search, best match first.
 
@@ -1112,7 +1110,7 @@ class GitHub(Client):
         limit: int | None = None,
         sort: Literal["author-date", "committer-date"] | None = None,
         order: Order = "desc",
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """Commits on default branches that match a search, best match first.
 
@@ -1124,8 +1122,9 @@ class GitHub(Client):
         options = {"sort": sort, "order": order, **params}
         return Query(self, self._search("commits", query, limit, options))
 
-    @own_words("sort", "order")
-    def search_code(self, query: str, *, limit: int | None = None, **params: Any) -> Query[Item]:
+    def search_code(
+        self, query: str, *, limit: int | None = None, params: Mapping[str, Any] = {}
+    ) -> Query[Item]:
         """Files whose contents or path match a search. Needs a token.
 
         Only default branches and files under 384 KB are searched, and
@@ -1136,7 +1135,7 @@ class GitHub(Client):
         :param limit: Most files to return, up to the search cap of 1,000.
         """
         self._require_token("Code search")
-        return Query(self, self._search("code", query, limit, dict(params)))
+        return Query(self, self._search("code", query, limit, params))
 
     def graphql(
         self,

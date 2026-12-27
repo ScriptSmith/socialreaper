@@ -106,7 +106,7 @@ class Boards(_Query):
         limit: int | None = None,
         creative_types: Many = None,
         metrics: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Pins:
         """The pins on each board.
 
@@ -125,7 +125,7 @@ class Boards(_Query):
             Pins,
         )
 
-    def sections(self, *, limit: int | None = None, **params: Any) -> Sections:
+    def sections(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Sections:
         """The sections of each board.
 
         Pinterest describes a section with an ``id`` and a ``name`` only.
@@ -147,7 +147,7 @@ class Boards(_Query):
 class Sections(_Query):
     """Sections of boards, as :meth:`Boards.sections` returns them."""
 
-    def pins(self, *, limit: int | None = None, **params: Any) -> Pins:
+    def pins(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Pins:
         """The pins in each section.
 
         :param limit: Most pins per section.
@@ -318,7 +318,7 @@ class Pinterest(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def me(self, **params: Any) -> Query[Item]:
+    def me(self, *, params: Mapping[str, Any] = {}) -> Query[Item]:
         """The account that owns the access token.
 
         One item, with the username, the account type (``PINNER`` or
@@ -331,7 +331,7 @@ class Pinterest(Client):
         *,
         limit: int | None = None,
         privacy: Literal["PUBLIC", "PROTECTED", "SECRET", "PUBLIC_AND_SECRET", "ALL"] | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Boards:
         """The account's boards, and group boards it collaborates on.
 
@@ -344,7 +344,7 @@ class Pinterest(Client):
             self, self._list("boards", limit, {**compact({"privacy": privacy}), **params})
         )
 
-    def board(self, id: str, /, **params: Any) -> Boards:
+    def board(self, id: str, /, *, params: Mapping[str, Any] = {}) -> Boards:
         """One of the account's boards, by id.
 
         Edges such as ``.pins()`` skip the lookup and go straight to their own
@@ -366,7 +366,7 @@ class Pinterest(Client):
         creative_types: Many = None,
         include_protected: bool = False,
         metrics: bool = False,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Pins:
         """The account's pins, whichever board they are on.
 
@@ -389,7 +389,7 @@ class Pinterest(Client):
         )
         return Pins(self, self._list("pins", limit, {**options, **params}))
 
-    def pin(self, id: str, /, *, metrics: bool = False, **params: Any) -> Pins:
+    def pin(self, id: str, /, *, metrics: bool = False, params: Mapping[str, Any] = {}) -> Pins:
         """One of the account's pins, by id or by its address.
 
         :param id: The pin's numeric id, or its address,
@@ -409,7 +409,7 @@ class Pinterest(Client):
         trend_type: Literal["growing", "monthly", "yearly", "seasonal"] = "growing",
         *,
         limit: int | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """Search terms that are trending on Pinterest as a whole, in one region.
 

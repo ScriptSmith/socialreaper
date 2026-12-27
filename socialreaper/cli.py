@@ -37,7 +37,6 @@ import textwrap
 import threading
 import time
 import types
-import warnings
 from collections.abc import Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -77,7 +76,7 @@ from .query import (
     State,
 )
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
-from .util import KeywordWarning, _is_async, _signature, get
+from .util import _is_async, _signature, get
 
 if sys.version_info >= (3, 12):
     from typing import TypeAliasType as _TypeAlias
@@ -400,14 +399,12 @@ class _Words:
         while self.take_global():
             pass
 
-    def value_of(
-        self, parameter: _Parameter, option: str, options: Collection[str], *, extra: bool = False
-    ) -> Any:
+    def value_of(self, parameter: _Parameter, option: str, options: Collection[str]) -> Any:
         """Consume and convert the value that follows ``option``, which gives ``parameter``."""
-        return self.convert(parameter, self.value(option, options), extra=extra)
+        return self.convert(parameter, self.value(option, options))
 
-    def convert(self, parameter: _Parameter, text: str, *, extra: bool = False) -> Any:
-        return parameter.convert(text, extra=extra)
+    def convert(self, parameter: _Parameter, text: str) -> Any:
+        return parameter.convert(text)
 
 
 # -- reading the Python API ---------------------------------------------------------
@@ -819,9 +816,14 @@ class _Parameter:
         return f"--{_command(self.name)}"
 
     @property
+    def is_params(self) -> bool:
+        """Whether it is the dictionary for the API's own parameters, which ``-P`` fills."""
+        return self.name == "params" and self.kind == inspect.Parameter.KEYWORD_ONLY
+
+    @property
     def has_option(self) -> bool:
         """Whether it can be given by its name, and so as an option."""
-        return self.kind in (
+        return not self.is_params and self.kind in (
             inspect.Parameter.POSITIONAL_OR_KEYWORD,
             inspect.Parameter.KEYWORD_ONLY,
         )
@@ -853,11 +855,8 @@ class _Parameter:
         """Whether, as the last with a place, it takes every word up to the next step."""
         return self.several or self.kind == inspect.Parameter.VAR_POSITIONAL
 
-    def convert(self, text: str, *, extra: bool = False) -> Any:
-        """Turn a command-line word into a type that it takes.
-
-        :param extra: Whether ``-P`` can give it a value that is not one of its choices.
-        """
+    def convert(self, text: str) -> Any:
+        """Turn a command-line word into a type that it takes."""
         if text in self.choices:
             return self.choices[text]
         lower = text.lower()
@@ -865,11 +864,7 @@ class _Parameter:
             same = next((choice for choice in self.choices if choice.lower() == lower), None)
             if same is None and lower == "none" and type(None) in self.types:
                 return None
-            hint = ""
-            if same is not None:
-                hint = f"; did you mean {same}?"
-            elif extra and self.has_option:
-                hint = f"; -P {shlex.quote(f'{self.name}={text}')} sends it as it is"
+            hint = f"; did you mean {same}?" if same is not None else ""
             raise UsageError(
                 f"{self.called} is one of {', '.join(self.choices)}, not {text!r}{hint}"
             )
@@ -958,12 +953,11 @@ def _call_step(
     *,
     dry: bool = False,
     cls: type[Client] | None = None,
-    stderr: IO[str] | None = None,
 ) -> Any:
     """Read one step's arguments from the command line and call it.
 
     ``cls`` is the platform's client class, for errors to say what is a
-    setting of it. Warnings about its parameters go to ``stderr``.
+    setting of it.
 
     With ``dry``, the arguments are read and checked but the method is not
     called: a blank object of the query class it returns stands in for its
@@ -974,7 +968,7 @@ def _call_step(
     variadic = bool(positional) and positional[-1].kind == inspect.Parameter.VAR_POSITIONAL
     takes_rest = bool(positional) and positional[-1].takes_rest
     by_option = _by_option(parameters.values())
-    takes_extra = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters.values())
+    takes_extra = any(p.is_params for p in parameters.values())
     known = {"-P", "--param", *_option_names(parameters.values())}
     following = _next_steps(method)
     args: list[Any] = []
@@ -992,23 +986,7 @@ def _call_step(
             key, value = _pair(words.value(word))
             if not takes_extra:
                 raise UsageError(f"{name} takes no extra parameters")
-            own = parameters.get(key)
-            if own is not None and own.has_option:
-                if value in own.choices or not own.fixed:
-                    shown = shlex.quote(value)
-                    raise UsageError(
-                        f"{name} has an option for {key}: use {own.option} {shown} "
-                        f"instead of {word}"
-                    )
-                # A value that the API may have learnt since, in place of the usual one.
-                if key in kwargs and own.takes_one:
-                    raise UsageError(f"{own.option} takes one value")
-                if own in positional[: len(given)]:
-                    earlier, label = given[positional.index(own)], key.upper()
-                    raise UsageError(
-                        f"{name}: {earlier!r} already gives the {label}, so {word} cannot"
-                    )
-            _collect(kwargs, key, value)
+            _collect(kwargs.setdefault("params", {}), key, value)
             continue
         if word == "--":
             # The word after -- is a value, even if it starts with a dash.
@@ -1051,14 +1029,14 @@ def _call_step(
                     raise UsageError(f"--{option} takes no value")
                 _collect(kwargs, parameter.name, False)
             elif separator:
-                value = words.convert(parameter, inline, extra=takes_extra)
+                value = words.convert(parameter, inline)
                 _collect(kwargs, parameter.name, value)
             elif parameter.is_flag and (words.peek() or "").lower() not in _TRUE + _FALSE:
                 _collect(kwargs, parameter.name, True)
             else:
                 if words.peek() in ("-h", "--help"):
                     raise _Help(method, name)
-                value = words.value_of(parameter, word, known, extra=takes_extra)
+                value = words.value_of(parameter, word, known)
                 _collect(kwargs, parameter.name, value)
             continue
         filled = len(args)
@@ -1079,9 +1057,9 @@ def _call_step(
             choices += _did_you_mean(word, following)
             raise UsageError(f"{name} has no place for {word!r}{choices}")
         parameter = positional[min(filled, len(positional) - 1)]
-        if parameter.name in kwargs and parameter.has_option:
+        if parameter.name in kwargs:
             raise _given_twice(name, positional, parameter, word, after=True)
-        value = words.convert(parameter, words.take(), extra=takes_extra)
+        value = words.convert(parameter, words.take())
         given.append(word)
         if filled < len(positional) or variadic:
             args.append(value)
@@ -1091,12 +1069,6 @@ def _call_step(
         if not words:
             raise _after_step(method, positional, len(args), kwargs)
         return object.__new__(_query_class(method) or Query)
-    for parameter in positional[len(args) :]:
-        if parameter.kind != inspect.Parameter.POSITIONAL_ONLY:
-            continue
-        if parameter.name in kwargs:
-            label = parameter.name.upper()
-            raise UsageError(f"{name}: {label} is given as a word, so -P cannot give it")
     missing = [
         p.name.upper() if p in positional else p.called
         for p in parameters.values()
@@ -1110,8 +1082,7 @@ def _call_step(
         raise UsageError(f"{name}: {exc}") from exc
     if dry:
         return object.__new__(_query_class(method) or Query)
-    with _warnings_worded(name, parameters, stderr or sys.stderr):
-        return method(*args, **kwargs)
+    return method(*args, **kwargs)
 
 
 def _lacks_a_word(positional: Sequence[_Parameter], filled: int, given: Collection[str]) -> bool:
@@ -1120,55 +1091,7 @@ def _lacks_a_word(positional: Sequence[_Parameter], filled: int, given: Collecti
     :param filled: How many of ``positional`` have one.
     :param given: The names of those given as options.
     """
-    return any(p.required for p in positional[filled:] if p.name not in given or not p.has_option)
-
-
-@contextlib.contextmanager
-def _warnings_worded(
-    step: str, parameters: Mapping[str, _Parameter], stderr: IO[str]
-) -> Generator[None, None, None]:
-    """Turn the warnings about a step's parameters into lines in the words of the command line.
-
-    Other warnings go where they would have gone.
-    """
-    caught: list[warnings.WarningMessage] = []
-    try:
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always", KeywordWarning)
-            yield
-    finally:
-        said: set[str] = set()
-        for one in caught:
-            if isinstance(one.message, KeywordWarning):
-                said.add(_parameter_warning(step, parameters, one.message))
-            else:
-                warnings.showwarning(
-                    one.message, one.category, one.filename, one.lineno, one.file, one.line
-                )
-        for line in sorted(said):
-            stderr.write(f"socialreaper: {line}\n")
-
-
-def _parameter_warning(
-    step: str, parameters: Mapping[str, _Parameter], warning: KeywordWarning
-) -> str:
-    """What to say of a ``-P`` that was probably meant as something else."""
-    key, meant = warning.key, warning.meant
-    if meant is None and key == "limit":
-        return (
-            f"{step} has no --limit, so limit goes to the API as a parameter; use --total N to "
-            "stop after N items"
-        )
-    if meant is None:
-        return f"{step} has no option for {key}, so it goes to the API as a parameter"
-    parameter = parameters.get(meant)
-    if parameter is None:
-        instead = f"-P {meant}=VALUE"
-    elif parameter.has_option:
-        instead = parameter.option
-    else:
-        instead = f"{step} {parameter.called}"
-    return f"{step} sends {key} to the API as it is; did you mean {instead}?"
+    return any(p.required for p in positional[filled:] if p.name not in given)
 
 
 def _takes_search_words(positional: Sequence[_Parameter]) -> bool:
@@ -1501,8 +1424,7 @@ def _refuse_unused(command: str, settings: _Settings) -> None:
 
 def _settings_of(cls: type[Client]) -> list[_Parameter]:
     """The constructor's own parameters, which can be set after the platform name."""
-    hidden = (inspect.Parameter.VAR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
-    return [p for p in _parameters(cls.__init__)[1:] if p.kind not in hidden]
+    return [p for p in _parameters(cls.__init__)[1:] if p.has_option]
 
 
 def _method_help(name: str, method: Callable[..., Any], width: int = WIDTH) -> list[str]:
@@ -1519,8 +1441,9 @@ def _method_help(name: str, method: Callable[..., Any], width: int = WIDTH) -> l
         described = _described(parameter, docs)
         if parameter.takes_object:
             described = f"{described} A JSON object.".strip()
-        if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+        if parameter.is_params:
             options.append(("-P name=value", "Any other API parameter, passed through as given."))
+        if parameter.is_params or parameter.kind == inspect.Parameter.VAR_KEYWORD:
             continue
         option, default = _command(parameter.name), parameter.default
         flag = f"--{option} {label}"
@@ -1987,7 +1910,6 @@ def _build(
     stdout: IO[str],
     *,
     dry: bool = False,
-    stderr: IO[str] | None = None,
 ) -> Query[Any] | Callable[[], None]:
     """Turn the rest of the command line into a query, or into something to run instead.
 
@@ -2065,9 +1987,7 @@ def _build(
             raise UsageError(
                 f"{word!r} is not {kind}; choose from: {', '.join(steps) or 'nothing'}{meant}"
             )
-        current = _call_step(
-            _command(word), method, words, dry=dry, cls=type(client), stderr=stderr
-        )
+        current = _call_step(_command(word), method, words, dry=dry, cls=type(client))
         if not isinstance(current, Query):
             raise UsageError(f"{word} does not return a query")
     if dry:
@@ -2959,16 +2879,14 @@ class _Unfinished(_Words):
         words = [(value, "") for value in listed]
         raise _Here(words, is_value=True, is_file=placeholder == "FILE")
 
-    def value_of(
-        self, parameter: _Parameter, option: str, options: Collection[str], *, extra: bool = False
-    ) -> Any:
+    def value_of(self, parameter: _Parameter, option: str, options: Collection[str]) -> Any:
         if not self:
             raise _Here([(choice, "") for choice in parameter.choices], is_value=True)
-        return super().value_of(parameter, option, options, extra=extra)
+        return super().value_of(parameter, option, options)
 
-    def convert(self, parameter: _Parameter, text: str, *, extra: bool = False) -> Any:
+    def convert(self, parameter: _Parameter, text: str) -> Any:
         try:
-            return super().convert(parameter, text, extra=extra)
+            return super().convert(parameter, text)
         except UsageError:
             return text
 
@@ -3026,7 +2944,7 @@ def _after_step(
         p for p in parameters if p.name not in by_word and not (p.name in given and p.takes_one)
     ]
     options = _option_candidates(left, _param_docs(method))
-    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in parameters):
+    if any(p.is_params for p in parameters):
         options += [(name, "Any other API parameter, as name=value.") for name in ("-P", "--param")]
     return _Here(words, options, is_open=is_open)
 
@@ -3342,7 +3260,7 @@ def _main(
         # called, so the client needs the page size before any step is read.
         if early.page_size is not None:
             client.page_size = early.page_size
-        query = _build(client, words, out, stderr=err)
+        query = _build(client, words, out)
         settings = words.settings
         if settings.output in STANDARD_OUTPUT:
             settings.output = None

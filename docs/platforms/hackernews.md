@@ -167,8 +167,9 @@ best matches first, then the items with most points and comments;
   client's `page_size` option lowers that.
 
 Other parameters of the [Algolia search API](https://www.algolia.com/doc/api-reference/search-api-parameters/)
-pass through unchanged, such as `restrictSearchableAttributes="url"`. A
-`numericFilters` given that way replaces the conditions the keywords make.
+go in `params` unchanged, such as
+`params={"restrictSearchableAttributes": "url"}`. A `numericFilters` given that
+way replaces the conditions that the arguments make.
 
 One search returns 1,000 hits at most, whatever the page size. A search
 sorted by date carries on past that by itself: when it reaches the 1,000th

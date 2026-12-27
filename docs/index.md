@@ -41,7 +41,7 @@ queries = {
     "youtube": youtube.search("chess", limit=10).comments(limit=100),
     "x": x.search("#chess", limit=100),  # X bills every post it returns
     "twitch": twitch.game("Chess").clips(limit=100),
-    "pinterest": pinterest.trending_keywords(include_keywords="chess"),
+    "pinterest": pinterest.trending_keywords(params={"include_keywords": "chess"}),
 }
 ```
 

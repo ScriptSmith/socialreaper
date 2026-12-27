@@ -156,7 +156,7 @@ fuller set on every post (`created_at`, `author_id`, `conversation_id`,
 `entities`, `attachments`, `note_tweet`) and a similar set on every user.
 More fields on an object cost nothing.
 
-| Keyword | Sent as | On |
+| Argument | Sent as | On |
 | --- | --- | --- |
 | `fields` | `tweet.fields` | `post()`, `posts()`, `search()`, `.posts()` |
 | `fields` | `user.fields` | `user()`, `users()` |
@@ -164,9 +164,9 @@ More fields on an object cost nothing.
 | `media_fields` | `media.fields` | methods that return posts |
 | `expansions` | `expansions` | every method |
 
-Each takes a list or a comma-separated string. Any other keyword goes to the
-API as it is, and one that ends in `_fields` is sent with a dot, so
-`poll_fields=["options"]` becomes `poll.fields=options`.
+Each takes a list or a comma-separated string. Any other parameter goes in
+`params` under X's own name, and takes a list as well:
+`params={"poll.fields": ["options"]}`.
 
 The text of a post longer than 280 characters is cut short in `text` and
 complete in `note_tweet.text`. A repost's `text` is the `RT @user: ...` form;
@@ -195,8 +195,8 @@ and then some keys and values change:
 | `includes.tweets` | `includes.posts` |
 | a user's `public_metrics.tweet_count` | `public_metrics.post_count` |
 
-Passing `post_fields=[...]` to a method switches that query to the second
-set, and the client then leaves its own `tweet.fields` out.
+Passing `params={"post.fields": [...]}` to a method switches that query to the
+second set, and the client then leaves its own `tweet.fields` out.
 
 ### Other endpoints
 

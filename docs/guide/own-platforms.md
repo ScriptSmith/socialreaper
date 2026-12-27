@@ -142,6 +142,22 @@ includes `_paged` and `_operation_request` on the client, `Filtered`, `Mapped`,
 checkpoints of the steps listed here. Keep a checkpoint as it is, and do not read
 it or make one, other than for a `Node` of your own.
 
+### Parameters of the API
+
+The steps of the built-in platforms take any other parameter of the API in
+`params`. Give a step of yours the same argument, by keyword only:
+
+```python
+def posts(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
+    request = Request("GET", "posts", {"sort": "new", **params})
+    return Posts(self, Limited(Paged(request, self._page), limit))
+```
+
+The step gets a copy of the caller's dictionary, or an empty one for `None`. A
+`resumable()` query is known by what is in it, in any order. On the command line
+`-P name=value` fills it. A step that takes `**params` instead works in Python, but
+has no `-P`.
+
 ### An address for each client
 
 `base_url` on the class is for a service with one address. For software that

@@ -31,14 +31,13 @@ from socialreaper.auth import BearerAuth
 from socialreaper.query import Filtered, Fixed
 from socialreaper.testing import MockTransport, json_response
 from socialreaper.util import (
-    KeywordWarning,
-    check_extra_keywords,
     chunks,
     compact,
     epoch,
     handle,
     link_header,
     listify,
+    note_steps,
     refuse_empty,
     rfc3339,
     segment,
@@ -680,318 +679,53 @@ def test_auth_can_leave_some_requests_alone():
     assert transport.requests[1].headers["Authorization"] == "Bearer secret-token"
 
 
-class Steps:
-    def posts(self, *, limit=None, exclude_replies=False, safe_search=None, **params):
-        return params
-
-
-check_extra_keywords(Steps)
-
-
-def test_a_misspelt_keyword_is_sent_but_warned_about():
-    with pytest.warns(
-        UserWarning,
-        match="sends exclude_replys=True to the API as it is; did you mean exclude_replies",
-    ):
-        assert Steps().posts(exclude_replys=True) == {"exclude_replys": True}
-
-
-def test_limit_on_a_step_without_one_is_warned_about():
-    class Edges:
-        def users(self, **params):
-            return params
-
-    check_extra_keywords(Edges)
-    with pytest.warns(UserWarning, match=r"use \.limit\(1\)"):
-        Edges().users(limit=1)
+@pytest.mark.parametrize("word", ["since", "sinse", "start_time", "order", "limit"])
+def test_an_argument_that_a_step_does_not_have_is_refused(word):
+    with pytest.raises(TypeError, match=f"unexpected keyword argument '{word}'"):
+        StackExchange().question(1, **{word: 5})
 
 
 def test_an_argument_by_position_is_refused_as_a_keyword():
     transport = MockTransport([])
     client = StackExchange(transport=transport)
-    with pytest.raises(
-        TypeError, match=r"^questions\(\) takes ids by position, so leave out ids=$"
-    ):
-        client.questions(ids=[1, 2])
-    with pytest.raises(
-        TypeError, match=r"^video\(\) takes video by position, so leave out video=$"
-    ):
-        youtube.video(video="abc")
-    with pytest.raises(
-        TypeError, match=r"^post\(\) takes blog and id by position, so leave out id=$"
-    ):
-        tumblr.post("staff", id=1)
     with pytest.raises(TypeError, match="positional-only"):
-        facebook.as_page(page_id="1")
+        client.questions(ids=[1, 2])  # ty: ignore[unknown-argument]
+    with pytest.raises(TypeError, match="positional-only"):
+        Facebook("a-token").as_page(page_id="1")  # ty: ignore[missing-argument, unknown-argument]
     assert transport.requests == []
 
 
-def test_a_word_close_to_an_argument_by_position_is_warned_about():
-    with pytest.warns(
-        UserWarning, match=re.escape("sends id=5 to the API as it is; did you mean questions(5)?")
-    ):
-        stackexchange.questions(id=5)
-
-
-def test_the_name_of_an_argument_by_position_is_free_for_the_api(recwarn):
+def test_the_name_of_an_argument_by_position_is_free_for_the_api():
     transport = MockTransport([json_response({"data": []})])
     client = Facebook("a-token", transport=transport)
-    client.page("1").edge("ratings", name="a").collect()
+    client.page("1").edge("ratings", params={"name": "a"}).collect()
     assert transport.requests[0].url.endswith("/1/ratings")
     assert transport.requests[0].params["name"] == "a"
-    assert not recwarn.list
-
-
-def test_other_keywords_pass_quietly(recwarn):
-    assert Steps().posts(safeSearch="none", max_id="9") == {"safeSearch": "none", "max_id": "9"}
-    assert not recwarn.list
-
-
-NEW_YEAR = datetime(2026, 1, 1, tzinfo=UTC)
-bluesky = Bluesky()
-facebook = Facebook("a-token")
-github = GitHub()
-mastodon = Mastodon("https://mastodon.example")
-stackexchange = StackExchange()
-threads = Threads("a-token")
-tumblr = Tumblr("a-key")
-twitch = Twitch("an-id", "a-secret")
-x = X("a-token")
-youtube = YouTube("a-key")
 
 
 @pytest.mark.parametrize(
-    ("step", "word", "value", "meant"),
+    "step",
     [
-        (bluesky.search, "start_time", "2030-01-01", "since"),
-        (bluesky.search, "ended_at", "2030-01-01", "until"),
-        (bluesky.search, "after", NEW_YEAR, "since"),
-        (bluesky.search, "before", "2030-01-01", "until"),
-        (bluesky.search, "before", 1767225600, "until"),
-        (HackerNews().search, "fromdate", 1767225600, "since"),
-        (github.repo("a/b").commits, "todate", "2030-01-01", "until"),
-        (stackexchange.questions, "published_after", "2030-01-01", "since"),
-        (twitch.user(id=1).clips, "start_time", "2030-01-01T00:00:00Z", "since"),
-        # Neither the old name of the argument nor quite the API's own.
-        (youtube.search, "published_before", "2030-01-01T00:00:00Z", "until"),
-        (tumblr.tagged, "todate", 1767225600, "until"),
-        # Methods whose own word is another one.
-        (twitch.user(id=1).schedule, "since", "2030-01-01", "start_time"),
-        (tumblr.post("staff", 1).notes, "until", 1767225600, "before_timestamp"),
-        (tumblr.post("staff", 1).notes, "before", 1767225600, "before_timestamp"),
-        (stackexchange.similar, "start_time", "2030-01-01", "since"),
+        lambda client, params: client.search_code("x", params=params),
+        lambda client, params: client.repo("a/b").issues(params=params),
+        lambda client, params: client.repo("a/b").forks(params=params),
+        lambda client, params: client.users(["a"], params=params),
     ],
 )
-def test_another_platforms_word_for_a_date_is_warned_about(step, word, value, meant):
-    given = ("python",) if step.__name__ in ("search", "tagged", "similar") else ()
-    options = {word: value}
-    message = f"sends {word}={value!r} to the API as it is; did you mean {meant}?"
-    with pytest.warns(UserWarning, match=re.escape(message)):
-        step(*given, **options)
+def test_params_are_copied(step):
+    transport = MockTransport([json_response([])])
+    given = {"order": "asc", "page": 3}
+    query = step(GitHub("a-token", transport=transport), given)
+    assert given == {"order": "asc", "page": 3}
+    given["page"] = 4
+    query.collect()
+    assert transport.requests[0].params["page"] == "3"
 
 
-@pytest.mark.parametrize(
-    ("step", "word", "missing"),
-    [
-        (bluesky.profile("a.example").posts, "since", "date filter"),
-        (mastodon.timeline, "since", "date filter"),
-        (mastodon.timeline, "before", "date filter"),
-        (github.repo("a/b").pulls, "since", "date filter"),
-        (stackexchange.sites, "fromdate", "date filter"),
-        (twitch.user(id=1).videos, "started_at", "date filter"),
-        (youtube.channel("UC1").videos, "publishedAfter", "date filter"),
-        # These have the other end of a range.
-        (github.repo("a/b").issues, "until", "until"),
-        (facebook.post("1").comments, "until", "until"),
-        (tumblr.tagged, "after", "since"),
-    ],
-)
-def test_a_date_for_a_step_without_a_date_filter_is_warned_about(step, word, missing):
-    given = ("gif",) if step.__name__ == "tagged" else ()
-    message = (
-        f"{step.__name__}() has no {missing}, so {word}='2030-01-01' is sent to the API as a "
-        "parameter"
-    )
-    with pytest.warns(UserWarning, match=re.escape(message)):
-        step(*given, **{word: "2030-01-01"})
-
-
-def test_the_apis_own_words_for_dates_pass_quietly(recwarn):
-    stackexchange.questions(fromdate=1767225600, todate="1767312000")
-    stackexchange.user(1).answers(fromdate=1767225600)
-    x.search("python", limit=10, start_time="2030-01-01T00:00:00Z", end_time=None)
-    twitch.user(id=1).clips(started_at="2030-01-01T00:00:00Z", ended_at="2030-02-01T00:00:00Z")
-    youtube.search("python", publishedAfter="2030-01-01T00:00:00+10:00")
-    tumblr.blog("staff").posts(before=1767225600, after="1767225600")
-    stackexchange.similar("python", fromdate=1767225600)
-    stackexchange.user(1).tags(todate=1767225600)
-    # Methods that have no arguments for what their endpoint takes.
-    facebook.page("1").edge("ratings", since="2030-01-01")
-    facebook.page("1").photos(until="yesterday")
-    assert not recwarn.list
-
-
-@pytest.mark.parametrize(
-    ("step", "word", "value"),
-    [
-        (stackexchange.user(1).questions, "fromdate", NEW_YEAR),
-        (stackexchange.user(1).questions, "fromdate", "2026-01-01"),
-        (tumblr.blog("staff").likes, "after", date(2026, 1, 1)),
-        # As the argument it is a date, and to the API it is a time in 1970.
-        (stackexchange.user(1).questions, "fromdate", "20260101"),
-        (tumblr.blog("staff").likes, "after", "20260101"),
-        (twitch.game(id=1).clips, "started_at", NEW_YEAR),
-        (twitch.game(id=1).clips, "started_at", "2026-01-01"),
-        (youtube.channel("UC1").search, "publishedAfter", NEW_YEAR),
-    ],
-)
-def test_the_apis_own_word_with_a_time_it_cannot_read_is_warned_about(step, word, value):
-    # Only the method's own argument turns these into what the API takes.
-    message = f"sends {word}={value!r} to the API as it is; did you mean since?"
-    with pytest.warns(UserWarning, match=re.escape(message)):
-        step(**{word: value})
-
-
-def test_cursors_and_ids_are_not_taken_for_dates(recwarn):
-    twitch.streams(after="eyJiIjp7IkN1cnNvciI6IiJ9fQ")
-    twitch.user(id=1).clips(before="eyJiIjp7IkN1cnNvciI6IiJ9fQ")
-    github.repo("a/b").issues(after="Y3Vyc29yOnYyOpHOABC")
-    facebook.page("1").posts(after="QVFIUmx0")
-    mastodon.timeline(since_id="1", min_id=2, max_id="3")
-    x.user(id=1).posts(limit=5, since_id=1, until_id=2)
-    assert not recwarn.list
-
-
-def test_the_former_name_of_an_argument_is_warned_about():
-    for step in (threads.search("tea").replies, threads.search("tea").conversation):
-        with pytest.warns(
-            UserWarning,
-            match="sends newest_first=False to the API as it is; did you mean order",
-        ):
-            step(newest_first=False)
-
-
-def test_an_argument_that_is_gone_is_warned_about():
-    status = mastodon.status("1")
-    for step, word in (
-        (status.replies, "direct"),
-        (status.conversation, "direct"),
-        (threads.me().replies, "newest_first"),
-    ):
-        message = (
-            f"{step.__name__}() has no {word}, so {word}=False is sent to the API as a parameter"
-        )
-        with pytest.warns(UserWarning, match=re.escape(message)):
-            step(**{word: False})
-
-
-def test_the_apis_own_words_for_sorting_pass_quietly(recwarn):
-    bluesky.search("python", sort="top")
-    facebook.post("1").comments(order="reverse_chronological")
-    facebook.page("1").edge("ratings", order="chronological", sort="x", direction="asc")
-    for step in (github.user("a").repos, github.org("a").repos, github.user("a").starred):
-        step(direction="asc")
-    repo = github.repo("a/b")
-    for step in (repo.issues, repo.pulls, repo.issue_comments):
-        step(direction="asc", sort="created")
-    github.search_repos("python", sort="stars", order="asc")
-    GitHub("a-token").search_code("python", sort="indexed", order="asc")
-    mastodon.directory(order="new")
-    for start in (stackexchange.question, stackexchange.answer, stackexchange.user):
-        start(1, sort="creation", order="asc")
-    stackexchange.questions([1], sort="votes", order="asc")
-    threads.search("tea").replies(reverse=False)
-    threads.search("tea").conversation(reverse=False)
-    tumblr.blog("staff").posts(sort="asc")
-    twitch.user(id=1).videos(sort="views")
-    x.search("python", limit=10, sort_order="relevancy")
-    youtube.search("python", order="rating")
-    channel = youtube.channel("UC1")
-    channel.search("python", order="rating")
-    for step in (channel.comments, channel.search().comments, youtube.video("a").comments):
-        step(order="relevance")
-    # None leaves the parameter out.
-    bluesky.search("python", order=None)
-    assert not recwarn.list
-
-
-@pytest.mark.parametrize(
-    ("step", "word", "value", "meant"),
-    [
-        (github.search_repos, "direction", "asc", "order"),
-        (github.search_issues, "reverse", True, "order"),
-        (github.repo("a/b").issues, "sort_order", "ASC", "order"),
-        (stackexchange.questions, "direction", "asc", "order"),
-        (stackexchange.questions, "sort_order", "votes", "sort"),
-        (threads.search("tea").replies, "sort", "asc", "order"),
-        (tumblr.blog("staff").posts, "direction", "desc", "order"),
-        (bluesky.search, "order", "top", "sort"),
-        (mastodon.directory, "sort_order", "new", "sort"),
-        (twitch.user(id=1).videos, "order", "views", "sort"),
-        (youtube.search, "sort_order", "rating", "sort"),
-    ],
-)
-def test_another_platforms_word_for_sorting_is_warned_about(step, word, value, meant):
-    given = ("python",) if step.__name__.startswith("search") else ()
-    message = f"sends {word}={value!r} to the API as it is; did you mean {meant}?"
-    with pytest.warns(KeywordWarning, match=re.escape(message)) as caught:
-        step(*given, **{word: value})
-    assert [warning.filename for warning in caught] == [__file__]
-
-
-@pytest.mark.parametrize(
-    ("step", "word", "value"),
-    [
-        (bluesky.search, "order", "asc"),
-        (bluesky.search, "direction", "asc"),
-        (facebook.page("1").posts, "order", "chronological"),
-        (github.repo("a/b").forks, "direction", "asc"),
-        (github.repo("a/b").commits, "sort", "author-date"),
-        (mastodon.timeline, "order", "asc"),
-        (threads.me().posts, "reverse", True),
-        (youtube.search, "direction", "asc"),
-        (youtube.channel("UC1").videos, "order", "date"),
-    ],
-)
-def test_sorting_a_list_that_has_no_such_choice_is_warned_about(step, word, value):
-    given = ("python",) if step.__name__.startswith("search") else ()
-    message = (
-        f"{step.__name__}() has no {word}, so {word}={value!r} is sent to the API as a parameter"
-    )
-    with pytest.warns(UserWarning, match=re.escape(message)):
-        step(*given, **{word: value})
-
-
-def test_a_warning_about_a_keyword_carries_its_parts():
-    class Client:
-        def posts(self, *, sort="", **params):
-            return params
-
-    check_extra_keywords(Client)
-    with pytest.warns(KeywordWarning) as caught:
-        Client().posts(sorted="new", limit=1)
-    parts = {(one.message.key, one.message.meant) for one in caught}  # ty: ignore[unresolved-attribute]
-    assert parts == {("sorted", "sort"), ("limit", None)}
-
-
-def test_a_clients_own_words_are_its_own_business(recwarn):
-    class Elsewhere:
-        def events(self, **params):
-            return params
-
-        def replies(self, **params):
-            return params
-
-        def posts(self, *, since=None, sort=None, **params):
-            return params
-
-    check_extra_keywords(Elsewhere)
-    assert Elsewhere().events(start_time="2030-01-01") == {"start_time": "2030-01-01"}
-    assert Elsewhere().replies(direct=True) == {"direct": True}
-    assert Elsewhere().posts(order="new", direction="asc") == {"order": "new", "direction": "asc"}
-    assert not recwarn.list
-    with pytest.warns(UserWarning, match=r"did you mean since\?"):
-        Elsewhere().posts(start_time="2030-01-01")
+def test_params_can_be_none():
+    transport = MockTransport([json_response([])])
+    GitHub(transport=transport).repo("a/b").forks(params=None).collect()  # ty: ignore[invalid-argument-type]
+    assert transport.requests[0].params == {"sort": "newest", "per_page": "100"}
 
 
 class Noted:
@@ -1019,7 +753,7 @@ class Chain:
         return a
 
 
-check_extra_keywords(Chain)
+note_steps(Chain)
 
 
 def test_each_step_is_noted_on_what_it_returns():

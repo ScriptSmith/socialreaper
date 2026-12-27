@@ -64,7 +64,6 @@ from ..util import (
     handle,
     listify,
     named,
-    own_words,
     split_list,
     split_url,
 )
@@ -190,7 +189,7 @@ class Users(_Query):
         since: When = None,
         until: When = None,
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """The user's posts, newest first. Their replies are under :meth:`replies`.
 
@@ -209,7 +208,7 @@ class Users(_Query):
         since: When = None,
         until: When = None,
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """The replies the user has written, newest first.
 
@@ -230,7 +229,7 @@ class Users(_Query):
         since: When = None,
         until: When = None,
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Public posts that mention the user.
 
@@ -246,7 +245,6 @@ class Users(_Query):
         """
         return self._posts("mentions", limit, since, until, fields, POST_FIELDS, params)
 
-    @own_words("metric")
     def insights(
         self,
         *,
@@ -254,7 +252,7 @@ class Users(_Query):
         since: When = None,
         until: When = None,
         breakdown: Literal["country", "city", "age", "gender"] | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The user's account metrics, one item per metric.
 
@@ -296,7 +294,7 @@ class Users(_Query):
         until: When,
         fields: Fields,
         default: tuple[str, ...],
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> Posts:
         client = self._client
         options = {"since": graph_time(since), "until": graph_time(until), **params}
@@ -313,14 +311,13 @@ class Posts(_Query):
         id="id", url="permalink", author="username", created_at="timestamp", text="text"
     )
 
-    @own_words("reverse")
     def replies(
         self,
         *,
         limit: int | None = None,
         order: Order = "desc",
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """The direct replies to each post.
 
@@ -336,14 +333,13 @@ class Posts(_Query):
         """
         return self._under("replies", limit, order, fields, params)
 
-    @own_words("reverse")
     def conversation(
         self,
         *,
         limit: int | None = None,
         order: Order = "desc",
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Every reply under each post, at any depth, as one flat list.
 
@@ -357,8 +353,7 @@ class Posts(_Query):
         """
         return self._under("conversation", limit, order, fields, params)
 
-    @own_words("metric")
-    def insights(self, *, metrics: Fields = None, **params: Any) -> Query[Item]:
+    def insights(self, *, metrics: Fields = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each post's metrics, one item per metric. Only for the token owner's posts.
 
         Needs the ``threads_manage_insights`` permission. A repost has none.
@@ -380,7 +375,7 @@ class Posts(_Query):
         limit: int | None,
         order: str,
         fields: Fields,
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> Posts:
         if order not in ("asc", "desc"):
             raise ConfigurationError('order must be "asc" or "desc"')
@@ -408,7 +403,7 @@ class Profiles(_Query):
         since: When = None,
         until: When = None,
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Each profile's public posts, newest first.
 
@@ -607,7 +602,7 @@ class Threads(Client):
         limit: int | None,
         fields: Fields,
         default: tuple[str, ...],
-        params: dict[str, Any],
+        params: Mapping[str, Any],
     ) -> Node[Item]:
         """A node for a list endpoint. ``params`` win over the fields and page size."""
         query = {"fields": _fields(fields, default), "limit": self._page_size(limit, PAGE)}
@@ -627,7 +622,7 @@ class Threads(Client):
 
     # -- starting points -----------------------------------------------------
 
-    def me(self, *, fields: Fields = None, **params: Any) -> Users:
+    def me(self, *, fields: Fields = None, params: Mapping[str, Any] = {}) -> Users:
         """The user the token belongs to.
 
         The API does not serve any other user this way; for a public profile
@@ -640,7 +635,9 @@ class Threads(Client):
         request = Request("GET", "me", {"fields": _fields(fields, USER_FIELDS), **params})
         return Users(self, Skippable(Paged(request, self._page)), known=Fixed([{"id": "me"}]))
 
-    def post(self, id: str | int, /, *, fields: Fields = None, **params: Any) -> Posts:
+    def post(
+        self, id: str | int, /, *, fields: Fields = None, params: Mapping[str, Any] = {}
+    ) -> Posts:
         """One post or reply by id.
 
         Without App Review only posts made by the app's own testers can be
@@ -676,7 +673,7 @@ class Threads(Client):
         until: When = None,
         limit: int | None = None,
         fields: Fields = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Posts:
         """Public posts that match a keyword or carry a topic tag.
 
@@ -710,7 +707,7 @@ class Threads(Client):
         )
         return Posts(self, node)
 
-    def profile(self, username: str, /, **params: Any) -> Profiles:
+    def profile(self, username: str, /, *, params: Mapping[str, Any] = {}) -> Profiles:
         """One public profile, by username, with its follower count.
 
         Needs the ``threads_profile_discovery`` permission. Until the app has
@@ -727,7 +724,9 @@ class Threads(Client):
         name = _username(username)
         return Profiles(self, self._profile(name, params), known=Fixed([{"username": name}]))
 
-    def profiles(self, usernames: str | Iterable[str], /, **params: Any) -> Profiles:
+    def profiles(
+        self, usernames: str | Iterable[str], /, *, params: Mapping[str, Any] = {}
+    ) -> Profiles:
         """Several public profiles, one request each. Those not found are left out.
 
         Each one takes a lookup, and so does each page of their ``.posts()``.
@@ -745,7 +744,7 @@ class Threads(Client):
         *,
         max_width: int | None = None,
         theme: Literal["light", "dark", "auto"] | None = None,
-        **params: Any,
+        params: Mapping[str, Any] = {},
     ) -> Query[Item]:
         """The embed code for a public post or profile, as one item.
 
