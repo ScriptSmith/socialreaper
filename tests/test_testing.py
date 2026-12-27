@@ -18,6 +18,7 @@ import pytest
 from socialreaper import Client, Request
 from socialreaper.auth import ClientCredentialsAuth
 from socialreaper.testing import (
+    _CREDENTIAL_NAMES,
     REDACTED,
     Cassette,
     CassetteMismatch,
@@ -84,9 +85,7 @@ def test_scrubber_redacts_tokens_inside_next_page_urls():
 
 
 def test_scrubber_hides_every_credential_parameter_inside_links():
-    from socialreaper.redact import CREDENTIAL_NAMES
-
-    for name in sorted(CREDENTIAL_NAMES):
+    for name in sorted(_CREDENTIAL_NAMES):
         link = f"https://graph.test/v1/me/posts?{name}=0123abcd4567ef&after=XYZ"
         assert Scrubber().text(link) == link.replace("0123abcd4567ef", REDACTED), name
 

@@ -64,10 +64,11 @@ from .exceptions import (
     NetworkError,
     NotFoundError,
     RateLimitError,
+    ResponseError,
     SchemaError,
 )
 from .files import check_writable, replacing
-from .http import Call, Effect, Request, Send, Sleep
+from .http import Call, Effect, Request, Send, Sleep, url_problem
 from .transport import TransportError
 from .util import _signature, check_extra_keywords, get
 
@@ -391,7 +392,7 @@ def _pass_over(client: Client, error: ApiError, cap: _Cap | None, parents: Seque
     """Log an error that a step carries on after, and note the ``parents`` it goes past."""
     log.warning("skipping after error: %s", error)
     # An iterator keeps these and a checkpoint file has them.
-    hide = client._redactor.links
+    hide = client._redactor.text
     step, text = cap.name if cap else None, hide(str(error))
     names = [hide(parent) if isinstance(parent, str) else parent for parent in parents]
     return _Note(skipped=tuple(Skipped(step, name, text) for name in names))
@@ -538,6 +539,13 @@ class Paged(Node[T]):
             same = same + 1 if _alike(marks, before) else 0
             before = marks
             following, problem = None if page.capped else page.next, page.problem
+            if following is not None:
+                if wrong := url_problem(following.url):
+                    message = f"the URL of the next page {wrong}"
+                    problem = problem or client._failure(response, ResponseError, message=message)
+                    following = None
+                else:
+                    following = client._onward(following, client._prepare(request).url)
             capped = bool(page.capped) and problem is None
             stop: str | None = None
             if following is not None and problem is None:
@@ -582,7 +590,8 @@ class Paged(Node[T]):
     @staticmethod
     def _at_cap(client: Client, text: str, request: Request) -> _Note:
         """Log what the platform leaves out of the list, and note it."""
-        log.warning("%s: %s [%s]", client.name, client._redactor.links(text), request.describe())
+        text = client._redactor.text(f"{text} [{request.describe()}]")
+        log.warning("%s: %s", client.name, text)
         return _Note(capped=True)
 
     def _sized(self, client: Client, request: Request, size: str | None) -> Request:

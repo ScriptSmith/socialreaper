@@ -76,7 +76,6 @@ from .query import (
     QueryIterator,
     State,
 )
-from .redact import BY_NAME, CREDENTIAL_NAMES
 from .tools import CsvWriter, JsonlWriter, LateFile, flatten
 from .util import KeywordWarning, _is_async, _signature, get
 
@@ -939,7 +938,7 @@ def _by_option(parameters: Iterable[_Parameter]) -> dict[str, _Parameter]:
 def _pair(word: str) -> tuple[str, str]:
     name, separator, value = word.partition("=")
     if not separator or not name:
-        raise UsageError(f"expected name=value, got {_shown(word)!r}")
+        raise UsageError(f"expected name=value, got {word!r}")
     return name, value
 
 
@@ -996,7 +995,7 @@ def _call_step(
             own = parameters.get(key)
             if own is not None and own.has_option:
                 if value in own.choices or not own.fixed:
-                    shown = "VALUE" if BY_NAME.named(key) else shlex.quote(_shown(value))
+                    shown = shlex.quote(value)
                     raise UsageError(
                         f"{name} has an option for {key}: use {own.option} {shown} "
                         f"instead of {word}"
@@ -1078,7 +1077,7 @@ def _call_step(
         if filled >= len(positional) and not takes_rest:
             choices = f"; a step would be one of: {', '.join(following)}" if following else ""
             choices += _did_you_mean(word, following)
-            raise UsageError(f"{name} has no place for {_shown(word)!r}{choices}")
+            raise UsageError(f"{name} has no place for {word!r}{choices}")
         parameter = positional[min(filled, len(positional) - 1)]
         if parameter.name in kwargs and parameter.has_option:
             raise _given_twice(name, positional, parameter, word, after=True)
@@ -1185,7 +1184,6 @@ def _given_twice(
     :param after: Whether the word came after the option.
     """
     label, option = parameter.name.upper(), parameter.option
-    word = _shown(word)
     several = parameter is positional[-1] and parameter.takes_rest
     if after:
         verb = "add to" if several else "be"
@@ -1207,11 +1205,6 @@ def _option_names(parameters: Iterable[_Parameter]) -> set[str]:
 
 def _looks_negative(word: str) -> bool:
     return bool(re.fullmatch(r"-\d+(\.\d+)?", word))
-
-
-def _shown(word: str) -> str:
-    """A word of the line as an error shows it, without a credential in it."""
-    return BY_NAME.words([word])[0]
 
 
 def _near(word: str, names: Collection[str]) -> str | None:
@@ -1947,7 +1940,7 @@ def _endpoint_words(
         elif word.startswith("-") and len(word) > 1 and not _looks_negative(word):
             option, separator, inline = word.partition("=")
             if option != "--limit" or command == "operations":
-                raise _no_endpoint_option(command, word, words.peek(), cls)
+                raise _no_endpoint_option(command, option, cls)
             if command == "fetch":
                 raise UsageError("fetch makes one request, so it has no --limit")
             if words.settings.limit is not None:
@@ -1965,17 +1958,14 @@ def _endpoint_words(
         if target is None:
             target = word
         elif command == "operations":
-            raise UsageError(f"operations has no place for {_shown(word)!r}; it takes one SEARCH")
+            raise UsageError(f"operations has no place for {word!r}; it takes one SEARCH")
         else:
             _collect(params, *_pair(word))
     return target, params
 
 
-def _no_endpoint_option(
-    command: str, word: str, following: str | None, cls: type[Client]
-) -> UsageError:
+def _no_endpoint_option(command: str, option: str, cls: type[Client]) -> UsageError:
     """The error for a word that looks like an option that an endpoint command does not have."""
-    option, separator, value = word.partition("=")
     limit = {"--limit"} if command in ("paginate", "call") else ()
     meant = _option_hint(option, limit, cls, None, ())
     # The API can have a parameter with the name of a setting.
@@ -1984,12 +1974,8 @@ def _no_endpoint_option(
     if command == "operations":
         hint = "put -- before a SEARCH that starts with -"
     elif option.startswith("--"):
-        if not separator:
-            plain = following and not following.startswith("-") and "=" not in following
-            value = following if following and plain else "VALUE"
-        if _near(option.lstrip("-").replace("-", "_"), CREDENTIAL_NAMES):
-            value = "VALUE"
-        hint = f"write {shlex.quote(_shown(f'{option}={value}').lstrip('-'))} for an API parameter"
+        # The value can be a credential, given in the wrong place.
+        hint = f"write {option.lstrip('-')}=VALUE for an API parameter"
     else:
         hint = "write name=value for an API parameter; put -- before a path that starts with -"
     return UsageError(f"{command} has no option {option}{meant}; {hint}")
@@ -2077,7 +2063,7 @@ def _build(
             kind = "a starting point" if current is client else "a step that can follow"
             meant = _did_you_mean(word, [*steps, *(_ENDPOINT_HELP if current is client else ())])
             raise UsageError(
-                f"{_shown(word)!r} is not {kind}; choose from: {', '.join(steps) or 'nothing'}{meant}"
+                f"{word!r} is not {kind}; choose from: {', '.join(steps) or 'nothing'}{meant}"
             )
         current = _call_step(
             _command(word), method, words, dry=dry, cls=type(client), stderr=stderr
@@ -3243,10 +3229,10 @@ def _completion_script(words: _Words) -> str:
     if "--help" in (shell, words.peek()) or "-h" in (shell, words.peek()):
         raise _Help("completion")
     if shell not in _COMPLETION_SCRIPTS:
-        raise UsageError(f"completion is for bash, zsh or fish, not {_shown(shell)!r}")
+        raise UsageError(f"completion is for bash, zsh or fish, not {shell!r}")
     if words:
         raise UsageError(
-            f"completion has no place for {_shown(words.take())!r}; it takes the name of one shell"
+            f"completion has no place for {words.take()!r}; it takes the name of one shell"
         )
     if words.settings.output is not None:
         raise UsageError("completion has no --output; write > FILE after it")
@@ -3324,7 +3310,7 @@ def _main(
             words.skip_globals()
             if words and words.peek() not in ("-h", "--help"):
                 raise UsageError(
-                    f"platforms has no place for {_shown(words.take())!r}; it only prints the list "
+                    f"platforms has no place for {words.take()!r}; it only prints the list "
                     "of platforms"
                 )
             out.write(
@@ -3339,7 +3325,7 @@ def _main(
         if platform is None:
             meant = _did_you_mean(name, platforms)
             raise UsageError(
-                f"no platform called {_shown(name)!r}; choose from: {', '.join(platforms)}{meant}"
+                f"no platform called {name!r}; choose from: {', '.join(platforms)}{meant}"
             )
         cls = platforms[platform]
         arguments = _read_settings(cls, words)

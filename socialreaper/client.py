@@ -15,7 +15,7 @@ import logging
 import re
 import ssl
 import time
-from collections.abc import Awaitable, Callable, Generator, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Generator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -45,7 +45,6 @@ from .http import (
     Send,
     Sleep,
     lower_scheme,
-    split_query,
     url_problem,
 )
 from .openapi import OpenAPI, Operation
@@ -63,7 +62,7 @@ from .query import (
     run_sync,
 )
 from .ratelimit import RateLimit, RateLimiter
-from .redact import Redactor, hide_url, url_secrets
+from .redact import Redactor
 from .retry import Retry, RetryPolicy
 from .transport import (
     AsyncHttpxTransport,
@@ -97,6 +96,8 @@ MAX_REDIRECTS = 20
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+#: The headers that go along to another origin that may not receive credentials.
+_HARMLESS_HEADERS = frozenset({"accept", "accept-language", "content-type", "user-agent"})
 
 
 @dataclass
@@ -254,9 +255,10 @@ class Client:
             )
         self._auth: Auth = auth or NoAuth()
         self._base_url = lower_scheme(base_url or self.base_url).rstrip("/")
-        for name, url in (("base_url", self._base_url), ("proxy", str(proxy or ""))):
-            if problem := url_problem(url):
-                raise ConfigurationError(f"{name} {problem}")
+        if problem := url_problem(self._base_url):
+            raise ConfigurationError(f"base_url {problem}")
+        if problem := url_problem(str(proxy or ""), proxy=True):
+            raise ConfigurationError(f"proxy {problem}; a password in it has to be percent-encoded")
         self._limiter = RateLimiter(self.min_interval if min_interval is None else min_interval)
         self.retry: RetryPolicy = retry or Retry()
         #: What this client has done so far. See :class:`Stats`.
@@ -341,6 +343,7 @@ class Client:
         :param json: A JSON body.
         :param headers: Extra headers, such as an ``Accept`` media type.
         """
+        _check_url(url)
         return self.send(Request(method, url, params or {}, headers or {}, json=json)).json()
 
     async def afetch(
@@ -353,6 +356,7 @@ class Client:
         headers: Mapping[str, str] | None = None,
     ) -> Any:
         """Asynchronous :meth:`fetch`."""
+        _check_url(url)
         request = Request(method, url, params or {}, headers or {}, json=json)
         return (await self.asend(request)).json()
 
@@ -374,6 +378,7 @@ class Client:
         :param limit: Stop after this many items.
         :param headers: Extra headers, such as an ``Accept`` media type.
         """
+        _check_url(url)
         request = Request("GET", url, params or {}, headers or {})
         query = Query(self, self._paged(request, limit))
         named = {name.lower(): value for name, value in request.headers.items()}
@@ -476,7 +481,7 @@ class Client:
         if request.url.startswith(("http://", "https://")):
             return request
         if not self._base_url:
-            raise ConfigurationError(f"{hide_url(request.url)!r} is not an absolute URL")
+            raise ConfigurationError(f"{request.url!r} is not an absolute URL")
         return request.replace(url=f"{self._base_url}/{request.url.lstrip('/')}")
 
     def _page(self, response: Response) -> Page[Item]:
@@ -576,8 +581,8 @@ class Client:
             port = url.port
         except ValueError:
             return False
-        hosts = {_host(name) for name in self._credential_hosts()}
-        named = _host(url.netloc).lower() in hosts
+        hosts = self._credential_hosts()
+        named = url.netloc.lower() in hosts
         if not named and url.hostname not in hosts:
             return False
         if _origin(url) == _origin(urlsplit(self._base_url)):
@@ -692,7 +697,7 @@ class Client:
             code=code,
             retry_after=retry_after,
         )
-        return _censored(error, self._redactor, response.request)
+        return _censored(error, self._redactor)
 
     def _retry_after(self, response: Response) -> float | None:
         """Seconds to wait according to the ``Retry-After`` header."""
@@ -734,13 +739,8 @@ class Client:
 
     @property
     def _redactor(self) -> Redactor:
-        """What hides this client's credentials, and those of its callers, in text and checkpoints."""
-
-        def held() -> Iterator[str]:
-            yield from self._auth.secrets()
-            yield from url_secrets(self._base_url)
-
-        return Redactor(self._auth.credential_params(), held)
+        """What keeps this client's credentials out of text and checkpoints."""
+        return Redactor(self._auth.secrets, self._auth.credential_params())
 
     def _exchange(self, request: Request) -> Generator[Effect, Any, Response]:
         """Send one request and return its successful response.
@@ -759,10 +759,7 @@ class Client:
         recovered = False
         request = request._hiding(self._redactor)
         # The hooks read the URL as well, so it is checked before they do.
-        try:
-            _check_url(request.url)
-        except TransportError as exc:
-            raise NetworkError(str(exc), platform=self.name or None, request=request) from exc
+        _check_url(request.url)
         while True:
             # _recover can change where a request goes, and with that its bucket.
             prepared = self._prepare(request)
@@ -800,7 +797,7 @@ class Client:
             try:
                 raw = yield from self._follow(prepared, applied=applied)
             except TransportError as exc:
-                hidden = self._without_secrets(exc, request)
+                hidden = self._without_secrets(exc)
                 error = NetworkError(str(hidden), platform=self.name or None, request=request)
                 if not exc.retryable:
                     raise error from hidden
@@ -829,7 +826,7 @@ class Client:
                     error = Client._error(self, response)
                 if error is None:
                     return response
-                error = _censored(error, self._redactor, request)
+                error = _censored(error, self._redactor)
                 if (
                     isinstance(error, AuthenticationError)
                     and response.credentials_sent
@@ -898,13 +895,12 @@ class Client:
         each response to a step that had them. Without ``credentials`` none
         are added, and nothing is counted in :attr:`stats`. As in browsers, a
         303, and a 301 or 302 after a POST, continue as a GET without a body.
-        Headers that hold credentials, such as an ``Authorization`` the caller
-        set, are dropped at a redirect to another origin that may not receive
-        credentials. Parameters that the auth added are dropped from a
-        location that repeats them, and added again where they may go. A
-        request to a host that may not receive credentials goes without those
-        that this client holds, if the link that led there or the caller put
-        one into its parameters or its body.
+        At a redirect to another origin that may not receive credentials, only
+        the headers ``Accept``, ``Accept-Language``, ``Content-Type`` and
+        ``User-Agent`` go along. Parameters that the auth added are dropped
+        from a location that repeats them, and added again where they may go. A
+        request to a host that may not receive credentials goes without each
+        parameter and field of its body that has one of this client's in it.
 
         The response returned holds the request of the last step without
         credentials, and no ``Set-Cookie`` headers. Its ``credentials_sent``
@@ -953,20 +949,35 @@ class Client:
                 )
             if trusted:
                 following = _without_added(following, request, outgoing)
-            request = _onward(self, following, outgoing.url)
+            request = self._onward(following, outgoing.url)
         raise TransportError(f"more than {MAX_REDIRECTS} redirects", retryable=False)
 
-    def _without_secrets(
-        self, exc: TransportError, request: Request | None = None
-    ) -> TransportError:
-        """``exc``, or a copy of it without the credentials of this client and ``request`` in its text.
+    def _onward(self, following: Request, sent_to: str) -> Request:
+        """``following``, which a server named, without what may not go there.
+
+        Its headers can be those of the request that went to ``sent_to``. At
+        another origin that may not receive credentials, those that could hold
+        one are dropped, and so are the credentials of the client in its
+        parameters and its body.
+        """
+        url = urljoin(sent_to, following.url)
+        if _origin(urlsplit(url)) == _origin(urlsplit(sent_to)) or self._credentials_for(following):
+            return following
+        kept = {
+            name: value
+            for name, value in following.headers.items()
+            if name.lower() in _HARMLESS_HEADERS
+        }
+        return _without_held(self, following.replace(headers=kept))
+
+    def _without_secrets(self, exc: TransportError) -> TransportError:
+        """``exc``, or a copy of it without the credentials of this client in its text.
 
         The HTTP library quotes a header that it refuses to send, so a token
         with a stray line break would otherwise end up in errors and logs.
         """
         text = str(exc)
-        given = request._secrets() if request is not None else ()
-        hidden = self._redactor.text(text, *given)
+        hidden = self._redactor.text(text)
         return exc if hidden == text else TransportError(hidden, retryable=exc.retryable)
 
     def _pause(self, seconds: float, reason: str) -> Generator[Sleep, Any, None]:
@@ -1000,22 +1011,8 @@ class Client:
             return
 
     def _outgoing(self, request: Request) -> Request:
-        """Last touch before a request leaves, credentials already added.
-
-        A user name and password in the URL go out as Basic authentication,
-        in the header that a token goes in. The HTTP library would replace the
-        token with them and say nothing, so a request with both is refused.
-        """
-        given = {name.lower() for name in request.headers}
-        if "authorization" in given and _readable(request.url):
-            url = urlsplit(request.url)
-            if url.username or url.password:
-                raise ConfigurationError(
-                    "the user name and password in the URL would replace the Authorization header "
-                    f"of the request to {_host(url.netloc)}. Take them out of the URL, which is "
-                    "base_url unless the request has one of its own, or give the client no token."
-                )
-        if "user-agent" in given:
+        """Last touch before a request leaves, credentials already added."""
+        if "user-agent" in {name.lower() for name in request.headers}:
             return request
         return request.with_headers(**{"User-Agent": self.user_agent})
 
@@ -1107,6 +1104,7 @@ _SEALED = frozenset(
     {
         "_follow",
         "_credentials_for",
+        "_onward",
         "_without_secrets",
         "_ensure_credentials",
         "_outgoing",
@@ -1153,27 +1151,10 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
-def _readable(url: str) -> bool:
-    """Whether ``url`` can be taken apart. ``https://[half`` cannot, for one."""
-    try:
-        urlsplit(url)
-    except ValueError:
-        return False
-    return True
-
-
 def _check_url(url: str) -> None:
-    """Refuse a URL that nothing can be sent to, as a request that will never get an answer.
-
-    The error that the caller gets names the request.
-    """
+    """Refuse a URL that nothing can be sent to, or that has a password in it."""
     if problem := url_problem(url):
-        raise TransportError(f"the URL {problem}", retryable=False)
-
-
-def _host(netloc: str) -> str:
-    """The host and port of a URL's ``netloc``, without a user name and password."""
-    return netloc.rpartition("@")[2]
+        raise ConfigurationError(f"the URL {problem}")
 
 
 def _origin(url: SplitResult) -> tuple[str, str | None, int | None]:
@@ -1192,14 +1173,13 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
     since ``request`` has none. A relative location is resolved against
     ``sent_to``, the URL the request went to, which the auth may have changed.
 
-    :raises TransportError: If the location is malformed.
+    :raises TransportError: If the location is malformed or has a password in it.
     """
     location = response.headers.get("location", "").strip()
     if response.status not in _REDIRECTS or not location:
         return None
-    if not _readable(location):
-        shown = hide_url(split_query(location)[0])
-        raise TransportError(f"redirected to a malformed URL, {shown!r}", retryable=False)
+    if problem := url_problem(location):
+        raise TransportError(f"redirected to a URL that {problem}", retryable=False)
     url = urljoin(sent_to, location)
     if (response.status == 303 and request.method != "HEAD") or (
         response.status in (301, 302) and request.method == "POST"
@@ -1209,37 +1189,13 @@ def _redirect(request: Request, response: Response, sent_to: str) -> Request | N
     return following.replace(headers=request.headers, json=request.json, data=request.data)
 
 
-def _onward(client: Client, following: Request, sent_to: str) -> Request:
-    """``following``, which a server named, without the credentials that may not go there.
-
-    Its headers are those of a request that went to ``sent_to``. The ones that
-    hold credentials are dropped at another origin that may not receive any, and
-    so are the credentials of the client in its parameters and its body.
-    A malformed URL stays as it is, and is refused when it is to be sent.
-    """
-    if not _readable(following.url):
-        return following
-    url = urljoin(sent_to, following.url)
-    if _origin(urlsplit(url)) == _origin(urlsplit(sent_to)) or client._credentials_for(following):
-        return following
-    named = client._redactor.named
-    kept = {
-        name: value for name, value in following.headers.items() if not named(name, header=True)
-    }
-    return _without_held(client, following.replace(headers=kept))
-
-
 def _without_held(client: Client, request: Request) -> Request:
     """``request`` without the credentials of ``client`` in its parameters and its body.
 
     An API can repeat the key that it was sent in a link to another host.
     """
-    take_out = client._redactor.without_held
-    return request.replace(
-        params=take_out(request.params),
-        json=take_out(request.json),
-        data=take_out(request.data),
-    )
+    given = {"params": request.params, "json": request.json, "data": request.data}
+    return request.replace(**{"json": None, **client._redactor.without_held(given)})
 
 
 def _without_added(following: Request, request: Request, outgoing: Request) -> Request:
@@ -1261,18 +1217,14 @@ def _without_added(following: Request, request: Request, outgoing: Request) -> R
     return following.replace(params=kept)
 
 
-def _censored(error: ApiError, redactor: Redactor, request: Request | None = None) -> ApiError:
-    """``error``, with the credentials of a client and of ``request`` hidden in what the API said.
+def _censored(error: ApiError, redactor: Redactor) -> ApiError:
+    """``error``, with the credentials of a client hidden in what the API said.
 
     It is changed in place, since a platform can build one of a class of its own.
     """
-    given = request._secrets() if request is not None else ()
-
-    def hide(value: Any) -> Any:
-        return redactor.text(value, *given) if isinstance(value, str) else value
-
+    hide = redactor.hidden
     error.message, error.code = hide(error.message), hide(error.code)
-    error.args = tuple(map(hide, error.args))
+    error.args = tuple(hide(error.args))
     return error
 
 

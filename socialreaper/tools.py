@@ -811,13 +811,25 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
     :param path: Where to save it. Missing directories are created.
     :param timeout: Seconds to wait for the server.
     :return: The path written, or ``None`` if the server did not answer 200.
-    :raises NetworkError: If the file did not arrive whole.
+    :raises ConfigurationError: If the URL is malformed or has a password in it.
+    :raises NetworkError: If the file did not arrive whole, or the server redirected to
+        such a URL.
     """
     target = Path(path)
     if problem := url_problem(url):
-        raise NetworkError(f"the URL {problem}", request=Request.from_url(url))
+        raise ConfigurationError(f"the URL {problem}")
+
+    def check(request: httpx.Request) -> None:
+        if problem := url_problem(str(request.url)):
+            raise httpx.InvalidURL(f"redirected to a URL that {problem}")
+
     try:
-        with httpx.stream("GET", url, follow_redirects=True, timeout=timeout) as response:
+        with (
+            httpx.Client(
+                follow_redirects=True, timeout=timeout, event_hooks={"request": [check]}
+            ) as client,
+            client.stream("GET", url) as response,
+        ):
             if response.status_code != 200:
                 return None
             with replacing(target, "wb") as file:

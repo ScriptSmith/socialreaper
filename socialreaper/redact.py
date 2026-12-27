@@ -1,192 +1,28 @@
-"""Keeping credentials out of what is printed and saved.
+"""Keeping the credentials that a client holds out of what is printed and saved.
 
-A credential is known by its name, such as ``access_token``, or by its value,
-if the auth of a client holds it. This module has the one list of names, and
-the :class:`Redactor` that goes by both. Each client has one, and gives it to
-the requests it sends, so that whatever shows them later hides the same.
+A credential is known by its value, which the auth of the client gives. The
+:class:`Redactor` of the client replaces it in the text of errors, requests and
+responses and in the log of httpx, and leaves it out of checkpoints and of
+requests to other hosts. A credential that a caller puts into a request is not
+known, and shows like any other value.
 
-Everything that prints or saves what a caller or an API wrote goes through
-it: the text of requests, responses and errors, the log of httpx, checkpoints,
-the command line and cassettes. ``tests/test_redact.py`` goes over all of
-those, for every way to give a credential.
+``tests/test_redact.py`` goes over all of those places for every way to give a
+client a credential.
 """
 
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import re
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from typing import Any
-from urllib.parse import quote, quote_plus, unquote, unquote_plus
+from urllib.parse import quote, quote_plus, unquote_plus
 
 REDACTED = "REDACTED"
 
-#: What :meth:`Redactor.without_held` gives for a value of which nothing is left.
-TAKEN_OUT: Any = object()
-
-#: Endings of names whose values are credentials, such as ``X-Goog-Api-Key`` and
-#: ``my_api_key``. A plain ``_token`` is not one of them, since ``page_token`` and
-#: ``next_token`` say where a page is.
-CREDENTIAL_ENDINGS = (
-    "_id_token",
-    "access_key",
-    "access_token",
-    "accesstoken",
-    "api_key",
-    "api_token",
-    "apikey",
-    "app_secret",
-    "auth_key",
-    "auth_token",
-    "authtoken",
-    "client_secret",
-    "consumer_secret",
-    "csrf_token",
-    "csrftoken",
-    "password",
-    "refresh_token",
-    "security_token",
-    "session_token",
-    "subscription_key",
-    "token_secret",
-    "xsrf_token",
-)
-
-#: Names of parameters, headers and fields of a body whose values are credentials,
-#: as :func:`_words` writes them.
-CREDENTIAL_NAMES = frozenset(
-    {
-        *(ending.strip("_") for ending in CREDENTIAL_ENDINGS),
-        "access_jwt",
-        "accessjwt",
-        "appsecret_proof",
-        "authorization",
-        "cookie",
-        "input_token",
-        "key",
-        "private_token",
-        "proxy_authorization",
-        "refresh_jwt",
-        "refreshjwt",
-        "secret",
-        "set_cookie",
-        "sig",
-        "signature",
-        "token",
-        "x_auth",
-        "x_token",
-    }
-)
-
-#: Those that are also names of page cursors.
-_CURSOR_NAMES = {"key", "token"}
-
-_BETWEEN_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[\W_]+")
-
-
-def _words(name: Any) -> str:
-    """``name`` in lower case with ``_`` between its words, which is how names are compared.
-
-    ``Api-Key``, ``apiKey`` and ``API_KEY`` are all ``api_key``.
-    """
-    name = str(name)
-    return _BETWEEN_WORDS.sub("_", name).strip("_").lower() or name.lower()
-
-
-class Hidden(str):
-    """``"REDACTED"`` in place of a value, with a trace that tells whether the value has changed.
-
-    The trace is two hex digits of the value's hash. Checkpoint files keep it, so it must
-    be of no use for finding out a password. It lets somebody rule out guesses, and two digits
-    still leave forty of the ten thousand most common passwords. The price is that one change
-    in 256 goes unnoticed. A salt would make it worse: every file with a salt of its own would
-    rule out more guesses.
-
-    :param shown: What is left of the text, if only a part of it is hidden.
-    """
-
-    trace: str
-
-    def __new__(cls, value: Any, shown: str = REDACTED) -> Hidden:
-        hidden = super().__new__(cls, shown)
-        hidden.trace = hashlib.sha256(str(value).encode(errors="replace")).hexdigest()[:2]
-        return hidden
-
-
-# It starts at the first character of a scheme only, so a long text takes no longer than its length.
-_USERINFO = re.compile(r"(?i)([\"']?)(?<![a-z0-9+.-])([a-z0-9+.-]+://)([^\s/?#]+@)")
-
-
-def without_userinfo(text: str) -> str:
-    """``text`` with the user name and password of each URL in it hidden.
-
-    ``https://user:password@host/`` becomes ``https://REDACTED@host/``. A
-    password can have a quote in it. Only a URL with a quote right before it
-    ends at the next one of that kind, unless a backslash comes before that
-    or a letter or digit after it.
-    """
-    return _USERINFO.sub(_hide_userinfo, text)
-
-
-def _hide_userinfo(match: re.Match[str]) -> str:
-    mark, scheme, rest = match.groups()
-    closing = re.search(rf"(?<!\\){mark}(?!\w)", rest) if mark else None
-    end = closing.start() if closing else len(rest)
-    userinfo, _, host = rest[:end].rpartition("@")
-    if not userinfo:
-        return match[0]
-    return f"{mark}{scheme}{REDACTED}@{host}{rest[end:]}"
-
-
-_HOST = re.compile(r"(\s*(?:[A-Za-z][A-Za-z0-9+.-]*:)?//)(?:([^/?#]*)@)?([^/?#]*)")
-
-
-def _take_apart(url: str) -> tuple[str, str, str, str]:
-    """The scheme of ``url``, the user name and password in it, its host and the rest.
-
-    All but the last are empty for a URL without a host.
-    """
-    found = _HOST.match(url)
-    return (found[1], found[2] or "", found[3], url[found.end() :]) if found else ("", "", "", url)
-
-
-def bad_port(url: str) -> bool:
-    """Whether the port in ``url`` cannot be one, as in ``https://user:pass/word@host/``.
-
-    A ``/``, ``?`` or ``#`` in a password that is not encoded ends the host, so the start of
-    the password is where the port would be.
-    """
-    scheme, _, host, _ = _take_apart(url)
-    port = host.rpartition("]")[2].partition(":")[2]
-    if not port or scheme.strip().lower() not in _WITH_PORTS:
-        return False
-    return not (port.isascii() and port.isdigit() and int(port[:6]) < 65536)
-
-
-#: Other schemes can have anything there, such as the ``at://did:plc:...`` of Bluesky.
-_WITH_PORTS = {"//", "http://", "https://", "socks5://", "socks5h://"}
-
-
-def hide_url(url: str) -> str:
-    """``url`` without its user name and password, and with a trace of them if it has any.
-
-    Nothing after the scheme is left of one with a :func:`bad_port`.
-    """
-    scheme, userinfo, host, rest = _take_apart(url)
-    if bad_port(url):
-        return Hidden(url, scheme + REDACTED)
-    return Hidden(userinfo, f"{scheme}{REDACTED}@{host}{rest}") if userinfo else url
-
-
-def url_secrets(url: str) -> tuple[str, ...]:
-    """The password in ``url``, or the user name if that is all there is, as many APIs take a key."""
-    user, _, password = _take_apart(url)[1].partition(":")
-    secret = password or user
-    return (secret, unquote(secret)) if secret else ()
-
+_TAKEN_OUT: Any = object()
 
 _PLAIN = re.compile(r"[A-Za-z0-9_.~-]*")
 
@@ -199,7 +35,8 @@ def _forms(secret: str) -> Iterator[str]:
     if _PLAIN.fullmatch(secret):
         yield secret
         return
-    for value in {secret, secret.strip()}:
+    # A + that an API puts into a link without encoding it reads as a space.
+    for value in {secret, secret.strip(), unquote_plus(secret)}:
         yield value
         yield repr(value)[1:-1]
         yield repr(value.encode(errors="replace"))[2:-1]
@@ -226,184 +63,52 @@ def without_secrets(text: str, secrets: Iterable[Any]) -> str:
     return text
 
 
-_NAMED = r"[\w.%+$\[\]~-]"
-_NAME = re.compile(rf"(?<!{_NAMED})({_NAMED}+)=")
-
-#: The value of a parameter in a URL that is part of a text. A quote ends it unless a
-#: letter or digit comes next. One that starts with a quote is an attribute in HTML.
-_IN_TEXT = re.compile(r"(?!\\?[\"'])(?:[^&\s\"'\\<>]|\\?[\"'](?=\w))+")
-#: The same in what httpx logs, which has the URL between spaces and without quotes.
-IN_LOG = re.compile(r"[^&\s]+")
-_ALONE = re.compile(r"[^&]+")
-
-#: The ``name=`` of a word on the command line.
-_BEFORE_VALUE = re.compile(r"[^=:/?#]*=")
-
-
 class Redactor:
-    """What one client hides in what it prints and saves.
+    """What one client keeps out of what it prints and saves.
 
-    :param names: Names of credentials beyond the common ones, such as those of the
-        parameters that the client's auth adds.
-    :param held: Gives the credentials that the client holds at the moment. They are
-        hidden wherever they are, whatever they are called.
+    :param held: Gives the credentials that the client holds at the moment.
+    :param names: The names of the parameters that the client's auth adds.
     """
 
-    __slots__ = ("_held", "names")
+    __slots__ = ("_held", "_names")
 
     def __init__(
-        self, names: Iterable[str] = (), held: Callable[[], Iterable[Any]] = tuple
+        self, held: Callable[[], Iterable[Any]] = tuple, names: Iterable[str] = ()
     ) -> None:
-        self.names = frozenset(map(_words, names))
         self._held = held
+        self._names = frozenset(names)
 
-    def __deepcopy__(self, memo: Any) -> Redactor:
-        return self
+    def text(self, text: str) -> str:
+        """``text`` with the credentials that the client holds replaced."""
+        return without_secrets(text, self._held())
 
-    def __reduce__(self) -> tuple[type[Redactor], tuple[list[str]]]:
-        # Job queues and multiprocessing pickle errors. The credentials stay here.
-        return Redactor, (sorted(self.names),)
-
-    # -- by name ----------------------------------------------------------
-
-    def named(self, name: Any, *, header: bool = False) -> bool:
-        """Whether ``name`` is that of a credential, in any spelling.
-
-        A name that ends in ``_secret`` is one only for a header, or if it starts
-        like one: GitHub's ``hide_secret`` is an ordinary parameter.
-        """
-        name = _words(name)
-        return (
-            name in CREDENTIAL_NAMES
-            or name in self.names
-            or name.endswith(CREDENTIAL_ENDINGS)
-            or (name.endswith("_secret") and (header or name.startswith("x_")))
-        )
-
-    def hides(self, name: Any, value: Any, *, header: bool = False) -> bool:
-        """Whether ``value`` is a credential, going by its ``name``.
-
-        ``True``, ``False``, ``None`` and an empty value are none, whatever their name.
-        """
-        return bool(value) and value is not True and self.named(name, header=header)
-
-    def fields(self, values: Mapping[str, Any], *, header: bool = False) -> dict[str, Any]:
-        """``values``, such as parameters or headers, with those of credentials hidden."""
-        return {
-            name: _hidden(value) if self.hides(name, value, header=header) else value
-            for name, value in values.items()
-        }
-
-    def body(self, body: Any) -> Any:
-        """``body``, JSON data or a form, with the values of credentials hidden at any depth."""
-        if isinstance(body, Mapping):
-            return {
-                name: _hidden(value) if self.hides(name, value) else self.body(value)
-                for name, value in body.items()
-            }
-        if isinstance(body, (list, tuple)):
-            return [self.body(item) for item in body]
-        return body
-
-    def credentials(self, values: Any, *, header: bool = False) -> Iterator[str]:
-        """The credentials in ``values``, such as parameters or a body, at any depth."""
-        if isinstance(values, Mapping):
-            for name, value in values.items():
-                if self.hides(name, value, header=header):
-                    yield from _strings(value)
-                else:
-                    yield from self.credentials(value)
-        elif isinstance(values, (list, tuple)):
-            for value in values:
-                yield from self.credentials(value)
-
-    # -- in a request to another host -------------------------------------
-
-    def without_held(self, value: Any, under: str = "") -> Any:
-        """``value``, such as parameters or a body, without the credentials that the client holds.
-
-        They are taken out at any depth, under any name of a credential. What the client
-        does not hold is the caller's own and stays, and so does a value whose name says
-        nothing.
-
-        :param under: The name of a credential that ``value`` is under, if there is one.
-        """
+    def hidden(self, value: Any) -> Any:
+        """``value`` with :meth:`text` applied to each text in it, at any depth."""
+        if isinstance(value, str):
+            return self.text(value)
         if isinstance(value, Mapping):
-            fields = {
-                name: self.without_held(item, str(name) if self.named(name) else under)
-                for name, item in value.items()
-            }
-            return {name: item for name, item in fields.items() if item is not TAKEN_OUT}
+            return {name: self.hidden(item) for name, item in value.items()}
         if isinstance(value, (list, tuple)):
-            items = [self.without_held(item, under) for item in value]
-            kept = [item for item in items if item is not TAKEN_OUT]
-            return kept if kept or not items else TAKEN_OUT
-        if not under or value is None or isinstance(value, bool):
-            return value
+            return [self.hidden(item) for item in value]
+        return value
+
+    def without_held(self, fields: Mapping[str, Any]) -> dict[str, Any]:
+        """``fields`` for another host, without each value that has a credential in it.
+
+        It is taken out at any depth, whatever its name is.
+        """
+        found = {name: self._without_held(value) for name, value in fields.items()}
+        return {name: value for name, value in found.items() if value is not _TAKEN_OUT}
+
+    def _without_held(self, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            return self.without_held(value)
+        if isinstance(value, (list, tuple)):
+            items = [self._without_held(item) for item in value]
+            left = [item for item in items if item is not _TAKEN_OUT]
+            return left if left or not items else _TAKEN_OUT
         text = str(value)
-        if self._can_be_cursor(under):
-            # The number of a page can be the same as a cookie that says little.
-            return TAKEN_OUT if len(text) >= 4 and self._holds(text) else value
-        return TAKEN_OUT if self._holds(text) or self.text(text) != text else value
-
-    def _can_be_cursor(self, name: Any) -> bool:
-        """Whether the parameter ``name``, that of a credential, can be one of a page cursor too."""
-        words = _words(name)
-        return words in _CURSOR_NAMES and words not in self.names
-
-    # -- in a text --------------------------------------------------------
-
-    def text(self, text: str, *more: Any) -> str:
-        """``text`` without the credentials that the client holds, and without ``more``."""
-        return without_secrets(text, (*self._held(), *more))
-
-    def links(self, text: str, value: re.Pattern[str] = _IN_TEXT) -> str:
-        """The same for a text with URLs in it, whose passwords and parameters are hidden too.
-
-        :param value: What the value of a parameter looks like in it.
-        """
-        text = without_userinfo(text)
-        shown: list[str] = []
-        done = 0
-        # Goes on after the name if it is not that of a credential, since a value can be a
-        # URL with parameters of its own.
-        found = _NAME.search(text)
-        while found:
-            end = found.end()
-            hidden = value.match(text, end) if self.named(unquote_plus(found[1])) else None
-            if hidden:
-                shown += [text[done:end], REDACTED]
-                done = end = hidden.end()
-            found = _NAME.search(text, end)
-        return self.text("".join([*shown, text[done:]]))
-
-    def words(self, words: Iterable[str]) -> list[str]:
-        """The words of a command line without the credentials in them.
-
-        A credential can be given as ``name=value``, inside a URL, or to a step's
-        option, as in ``--api-key KEY``.
-        """
-        hidden: list[str] = []
-        rest = iter(words)
-        for word in rest:
-            # What follows -- is a value, even if it looks like an option.
-            value = next(rest, None) if word == "--" else None
-            if value is not None:
-                hidden.append(word)
-                word = value
-            name, separator, _ = word.partition("=")
-            if "?" not in name and self.named(name.lstrip("-")):
-                if separator:
-                    word = f"{name}={REDACTED}"
-                elif value is None and word.startswith("--") and next(rest, None) is not None:
-                    hidden += [word, REDACTED]
-                    continue
-            given = _BEFORE_VALUE.match(word)
-            start = given.end() if given else 0
-            hidden.append(self.links(word[:start] + hide_url(word[start:]), _ALONE))
-        return hidden
-
-    # -- in checkpoints ---------------------------------------------------
+        return value if self.text(text) == text else _TAKEN_OUT
 
     def kept(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """``values``, such as parameters, without the credentials of the client, for a checkpoint.
@@ -413,25 +118,12 @@ class Redactor:
         same as the number of a page, or as a part of a cursor.
         """
         held = [text for text in self._held() if isinstance(text, str) and len(text) >= 8]
-        # A + that an API puts into a link without encoding it reads as a space.
-        held += [unquote_plus(text) for text in held]
         return {
             name: value
             for name, value in values.items()
-            if _words(name) not in self.names
+            if name not in self._names
             and not any(without_secrets(text, held) != text for text in _strings(value))
         }
-
-    def _holds(self, value: Any) -> bool:
-        """Whether ``value`` is a credential of the client, in any of its forms.
-
-        A ``+`` that an API puts into a link without encoding it reads as a space.
-        """
-        given = [held for held in self._held() if isinstance(held, str)]
-        forms = {form for held in given for form in (*_forms(held), unquote_plus(held))}
-        return any(str(item) in forms for item in (value if isinstance(value, list) else [value]))
-
-    # -- in the log of httpx ----------------------------------------------
 
     @contextlib.contextmanager
     def active(self) -> Generator[None]:
@@ -445,10 +137,6 @@ class Redactor:
                 _active.reset(before)
 
 
-def _hidden(value: Any) -> Hidden:
-    return value if isinstance(value, Hidden) else Hidden(value)
-
-
 def _strings(value: Any) -> Iterator[str]:
     """Each text and number in ``value``, as text."""
     if isinstance(value, Mapping):
@@ -460,12 +148,12 @@ def _strings(value: Any) -> Iterator[str]:
         yield str(value)
 
 
-#: Hides what goes by its name alone, for a request that no client has sent.
-BY_NAME = Redactor()
+#: Hides nothing, for a request that no client has sent.
+NOTHING = Redactor()
 
-_active: ContextVar[Redactor] = ContextVar("socialreaper_redactor", default=BY_NAME)
+_active: ContextVar[Redactor] = ContextVar("socialreaper_redactor", default=NOTHING)
 
 
 def active() -> Redactor:
-    """The redactor of the client that is sending a request, or :data:`BY_NAME`."""
+    """The redactor of the client that is sending a request, or :data:`NOTHING`."""
     return _active.get()

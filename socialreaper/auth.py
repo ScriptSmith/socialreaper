@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Auth",
+    "BasicAuth",
     "BearerAuth",
     "ClientCredentialsAuth",
     "CookieAuth",
@@ -142,10 +143,9 @@ class Auth:
     def credential_params(self) -> tuple[str, ...]:
         """Names of the query parameters that :meth:`apply` puts credentials in.
 
-        The client hides their values, and keeps them out of checkpoints and
-        away from hosts that may not receive credentials, also where the API
-        repeats them, such as in the link to the next page. The usual names,
-        such as ``api_key``, need no mention.
+        The client leaves them out of checkpoints, also where the API repeats
+        them with a value that :meth:`secrets` does not have, such as an old one in
+        the link to the next page.
         """
         return ()
 
@@ -195,6 +195,23 @@ class BearerAuth(HeaderAuth):
 
     def __init__(self, token: str) -> None:
         super().__init__("Authorization", token, prefix="Bearer ")
+
+
+class BasicAuth(HeaderAuth):
+    """Adds ``Authorization: Basic ...``, for a server that asks for a user name and a password.
+
+    :raises ConfigurationError: If the user name has a colon in it, which ends it there.
+    """
+
+    def __init__(self, user: str, password: str = "") -> None:
+        if ":" in user:
+            raise _CredentialsError("the user name has a colon in it")
+        given = base64.b64encode(f"{user}:{password}".encode()).decode()
+        super().__init__("Authorization", given, prefix="Basic ")
+        self._secret = password or user
+
+    def secrets(self) -> tuple[str, ...]:
+        return (self.value, self._secret)
 
 
 class CookieAuth(Auth):

@@ -22,7 +22,7 @@ from typing import Any, ClassVar, Literal, TypeVar, Unpack
 from urllib.parse import urlsplit
 
 from ..auth import Auth, BearerAuth, NoAuth
-from ..client import Client, ClientOptions, _onward
+from ..client import Client, ClientOptions
 from ..exceptions import (
     ApiError,
     AuthenticationError,
@@ -779,7 +779,6 @@ class GitHub(Client):
         if not sent_to.startswith(f"{GitHub.base_url}/"):
             url = self._rebased(url)
         following = Request.from_url(url).replace(headers=response.request.headers)
-        following = _onward(self, following, sent_to)
         # Asking past the search cap is a 422, not an empty page.
         if self._bucket(following).endswith("search") and _past_search_cap(following):
             return None

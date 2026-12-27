@@ -19,11 +19,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlsplit
+from urllib.parse import unquote_plus, urlsplit
 
 from .files import replacing
 from .http import Headers, Request, Response
-from .redact import REDACTED, Redactor
+from .redact import REDACTED, without_secrets
 from .retry import Retry
 from .transport import AsyncTransport, Transport, TransportError
 
@@ -164,6 +164,89 @@ _KEPT_RESPONSE_HEADERS = re.compile(
 )
 
 
+# Endings of names whose values are credentials, such as ``X-Goog-Api-Key`` and
+# ``my_api_key``. A plain ``_token`` is not one of them, since ``page_token`` and
+# ``next_token`` say where a page is.
+_CREDENTIAL_ENDINGS = (
+    "_id_token",
+    "access_key",
+    "access_token",
+    "accesstoken",
+    "api_key",
+    "api_token",
+    "apikey",
+    "app_secret",
+    "auth_key",
+    "auth_token",
+    "authtoken",
+    "client_secret",
+    "consumer_secret",
+    "csrf_token",
+    "csrftoken",
+    "password",
+    "refresh_token",
+    "security_token",
+    "session_token",
+    "subscription_key",
+    "token_secret",
+    "xsrf_token",
+)
+
+# Names of parameters, headers and fields of a body whose values are credentials,
+# as _words() writes them.
+_CREDENTIAL_NAMES = frozenset(
+    {
+        *(ending.strip("_") for ending in _CREDENTIAL_ENDINGS),
+        "access_jwt",
+        "accessjwt",
+        "appsecret_proof",
+        "authorization",
+        "cookie",
+        "input_token",
+        "key",
+        "private_token",
+        "proxy_authorization",
+        "refresh_jwt",
+        "refreshjwt",
+        "secret",
+        "set_cookie",
+        "sig",
+        "signature",
+        "token",
+        "x_auth",
+        "x_token",
+    }
+)
+
+_BETWEEN_WORDS = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|[\W_]+")
+
+
+def _words(name: Any) -> str:
+    """``name`` in lower case with ``_`` between its words, which is how names are compared.
+
+    ``Api-Key``, ``apiKey`` and ``API_KEY`` are all ``api_key``.
+    """
+    name = str(name)
+    return _BETWEEN_WORDS.sub("_", name).strip("_").lower() or name.lower()
+
+
+def _is_credential(name: str) -> bool:
+    """Whether ``name`` is that of a credential, in any spelling."""
+    name = _words(name)
+    return (
+        name in _CREDENTIAL_NAMES
+        or name.endswith(_CREDENTIAL_ENDINGS)
+        # GitHub's hide_secret is an ordinary parameter.
+        or (name.startswith("x_") and name.endswith("_secret"))
+    )
+
+
+# Each starts at the first character of a name or a scheme only, so a long text takes no
+# longer than its length.
+_USERINFO = re.compile(r"(?i)(?<![a-z0-9+.-])([a-z0-9+.-]+://)[^\s/?#\"']+@")
+_PAIR = re.compile(r"(?<![\w.%+$\[\]~-])([\w.%+$\[\]~-]+)=([^&?#\s\"'\\<>]+)")
+
+
 class Scrubber:
     """Removes credentials from recorded requests and responses.
 
@@ -185,19 +268,25 @@ class Scrubber:
     ) -> None:
         self.secrets = sorted({s for s in secrets if s and len(s) >= 4}, key=len, reverse=True)
         # A client id is no secret, but it says whose app made the recording.
-        self._redactor = Redactor(("client_id", *names), self._all_secrets)
+        self._names = {_words(name) for name in ("client_id", *names)}
         #: Called each time for secrets that only exist once requests have
         #: run, such as a token a client fetched: pass ``client._auth.secrets``.
         self.more = more
 
-    def _all_secrets(self) -> list[str]:
-        return [*self.secrets, *(self.more() if self.more is not None else ())]
+    def _hides(self, name: str) -> bool:
+        return _is_credential(name) or _words(name) in self._names
 
     def text(self, value: str) -> str:
-        return self._redactor.links(value)
+        value = _USERINFO.sub(rf"\1{REDACTED}@", value)
+        value = _PAIR.sub(
+            lambda pair: f"{pair[1]}={REDACTED}" if self._hides(unquote_plus(pair[1])) else pair[0],
+            value,
+        )
+        return without_secrets(value, [*self.secrets, *(self.more() if self.more else ())])
 
     def value(self, value: Any, name: str | None = None) -> Any:
-        if name is not None and self._redactor.hides(name, value):
+        # A flag or an empty value is no credential, whatever its name.
+        if name is not None and value and value is not True and self._hides(name):
             return REDACTED
         if isinstance(value, str):
             return self.text(value)

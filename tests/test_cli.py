@@ -45,7 +45,6 @@ from socialreaper import (
 from socialreaper import query as query_module
 from socialreaper.cli import main
 from socialreaper.query import Common, Limited, Page, Paged
-from socialreaper.redact import BY_NAME
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.tools import write_jsonl
 from socialreaper.transport import TransportError
@@ -2190,7 +2189,7 @@ def test_an_error_names_a_near_match(line, message):
     [
         ("toy posts --sandbox", "posts has no option --sandbox; it is a setting, and goes right after toy"),
         ("toy posts comments --no-sandbox", "it is a setting, and goes right after toy"),
-        ("toy fetch posts --region x", "it is a setting, and goes right after toy; write region=x for an API parameter"),
+        ("toy fetch posts --region x", "it is a setting, and goes right after toy; write region=VALUE for an API parameter"),
         ("--region x toy posts", "--region cannot come before the platform; it is a setting, and goes right after toy"),
         ("--limit 5 toy posts", "--limit cannot come before the platform; it is an option of posts, and goes after it"),
         ("--limit 5 toy", "it is an option of steps such as posts, and goes after them"),
@@ -2217,28 +2216,17 @@ def test_an_error_says_where_an_option_goes(line, message):
         "--token=SECRET toy posts",
         "--tokn=SECRET toy posts",
         "--token SECRET posts",
-        "token=SECRET posts",
         "toy --tokn SECRET posts",
         "toy --access-token=SECRET posts",
-        "toy token=SECRET posts",
-        "toy posts token=SECRET",
         "toy posts --token SECRET",
-        "toy posts comments https://me:SECRET@toy.test/",
         "toy search x --query token=SECRET",
         "toy fetch posts --token SECRET",
         "toy fetch posts --acess_token SECRET",
         "toy fetch posts --acess-token=SECRET",
-        "toy operations x api_key=SECRET",
-        "toy keyed -P api_key=SECRET",
     ],
 )
-def test_an_error_shows_no_credential(line):
-    class Keyed(CliToy):
-        def keyed(self, *, api_key: str | None = None, **params: Any) -> Posts:
-            """Posts behind a key."""
-            return self.posts()
-
-    status, out, err = run(*line.split(), platforms={"toy": Keyed})
+def test_an_error_about_an_option_does_not_show_its_value(line):
+    status, out, err = run(*line.split())
     assert (status, out) == (2, "")
     assert err
     assert "SECRET" not in err
@@ -2520,12 +2508,12 @@ def test_any_endpoint_commands_take_a_limit():
 @pytest.mark.parametrize(
     ("argv", "message"),
     [
-        (("paginate", "posts", "--sort=top"), "paginate has no option --sort; write sort=top for"),
-        (("paginate", "posts", "--sort", "top"), "write sort=top for an API parameter"),
-        (("paginate", "--sort=top", "posts"), "paginate has no option --sort; write sort=top for"),
+        (("paginate", "posts", "--sort=top"), "paginate has no option --sort; write sort=VALUE"),
+        (("paginate", "posts", "--sort", "top"), "write sort=VALUE for an API parameter"),
+        (("paginate", "--sort=top", "posts"), "paginate has no option --sort; write sort=VALUE"),
         (("paginate", "posts", "--sort", "--limit", "1"), "write sort=VALUE for an API parameter"),
-        (("fetch", "posts", "--q=a b"), "fetch has no option --q; write 'q=a b' for an API"),
-        (("fetch", "posts", "--access_token=SECRET"), "write access_token=REDACTED for an API"),
+        (("fetch", "posts", "--q=a b"), "fetch has no option --q; write q=VALUE for an API"),
+        (("fetch", "posts", "--access_token=SECRET"), "write access_token=VALUE for an API"),
         (("call", "posts/list", "-x"), "call has no option -x; write name=value for an API"),
         (("operations", "--limit", "2"), "operations has no option --limit; put -- before"),
         (("operations", "--", "comments", "extra"), "operations has no place for 'extra'"),
@@ -4501,36 +4489,3 @@ class Keyed(CliToy):
     def keyed_posts(self, *, api_key: str = "", limit: int | None = None) -> Posts:
         """Posts that need a key."""
         return Posts(self, Limited(Paged(Request.get("posts", api_key=api_key), self._page), limit))
-
-
-def test_the_words_a_checkpoint_keeps_hide_credential_values():
-    words = ["s", "--token", "a", "--api-key=b", "--", "--token", "c", "refresh_token=d", "--key"]
-    assert BY_NAME.words(words) == [
-        "s",
-        "--token",
-        "REDACTED",
-        "--api-key=REDACTED",
-        "--",
-        "--token",
-        "c",
-        "refresh_token=REDACTED",
-        "--key",
-    ]
-    words = [
-        "posts",
-        "--",
-        "token=a",
-        "accessToken=b",
-        "X-Api-Key=c",
-        "https://me:d@host/x?api_key=e&q=1",
-    ]
-    assert BY_NAME.words(words) == [
-        "posts",
-        "--",
-        "token=REDACTED",
-        "accessToken=REDACTED",
-        "X-Api-Key=REDACTED",
-        "https://REDACTED@host/x?api_key=REDACTED&q=1",
-    ]
-    words = ["posts?page_token=a", "hide_secret=b", "--", "--"]
-    assert BY_NAME.words(words) == words

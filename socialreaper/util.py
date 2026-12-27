@@ -17,8 +17,6 @@ from typing import Any, Literal, TypeVar
 from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 from .exceptions import ConfigurationError
-from .http import split_query
-from .redact import hide_url
 
 if sys.version_info >= (3, 14):
     from annotationlib import Format
@@ -254,14 +252,14 @@ def split_url(url: str, what: str | None = None) -> SplitResult:
     """What ``urlsplit`` gives for a URL that somebody typed.
 
     :param what: What the message calls the URL. Without it, the message shows
-        the URL without its query and any password.
+        what comes after any password in it.
     :raises ConfigurationError: For one that cannot be taken apart, such as
         ``https://[half/``.
     """
     try:
         return urlsplit(url)
     except ValueError:
-        shown = what or repr(hide_url(split_query(url)[0]))
+        shown = what or repr(url.rpartition("@")[2])
         raise ConfigurationError(f"{shown} is not a valid URL") from None
 
 

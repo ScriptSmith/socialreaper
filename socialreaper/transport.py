@@ -43,7 +43,7 @@ from typing import Any, Protocol, runtime_checkable
 import httpx
 
 from .http import Headers, Request, Response
-from .redact import IN_LOG, active
+from .redact import active
 
 __all__ = [
     "AsyncHttpxTransport",
@@ -56,17 +56,16 @@ __all__ = [
 
 
 class _HideCredentials(logging.Filter):
-    """Hides credentials in the URLs that httpx logs.
+    """Hides the credentials of the client that sends a request in what httpx logs.
 
     Some APIs take their key as a query parameter, and httpx logs every
     request's full URL at INFO, so ``logging.basicConfig(level=logging.INFO)``
-    would otherwise print keys. A user name and password in a URL are hidden
-    too, and so is whatever the client that sends the request holds.
+    would otherwise print keys.
     """
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
-        hidden = active().links(message, IN_LOG)
+        hidden = active().text(message)
         if hidden != message:
             record.msg, record.args = hidden, ()
         return True

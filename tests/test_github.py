@@ -18,7 +18,6 @@ from socialreaper import (
     BadRequestError,
     ConfigurationError,
     ForbiddenError,
-    NetworkError,
     NotFoundError,
     Query,
     RateLimitError,
@@ -860,20 +859,20 @@ def test_a_link_to_another_host_does_not_get_the_callers_credentials():
     client, transport = offline(
         json_response([{"id": 1}], headers=link), json_response([]), token=None
     )
-    headers = {"Authorization": "Bearer my-own", "X-Api-Key": "k", "X-Mine": "1"}
+    headers = {"Authorization": "Bearer my-own", "X-Api-Key": "k", "Accept": "a/b"}
     client.paginate("orgs/x/repos", headers=headers).collect()
     first, second = transport.requests
     assert first.headers["Authorization"] == "Bearer my-own"
     assert second.url == "https://other.example.com/repos"
-    assert second.headers.keys().isdisjoint({"Authorization", "X-Api-Key"})
-    assert second.headers["X-Mine"] == "1"
+    assert not {"Authorization", "X-Api-Key"} & second.headers.keys()
+    assert second.headers["Accept"] == "a/b"
 
 
 def test_a_malformed_link_is_an_error_after_the_items_of_its_page():
     client, _ = offline(json_response([{"id": 1}], headers={"link": '<https://[bad>; rel="next"'}))
     items = iter(client.paginate("orgs/x/repos"))
     assert next(items) == {"id": 1}
-    with pytest.raises(NetworkError, match="the URL is malformed"):
+    with pytest.raises(ResponseError, match="the URL of the next page is malformed"):
         next(items)
 
 

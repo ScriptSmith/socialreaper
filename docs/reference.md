@@ -44,7 +44,7 @@ The hooks a platform overrides, for platforms of your own
 
 ```{eval-rst}
 .. automodule:: socialreaper.auth
-   :members: Auth, CookieAuth, NoAuth, HeaderAuth, BearerAuth, QueryAuth, ClientCredentialsAuth
+   :members: Auth, CookieAuth, NoAuth, HeaderAuth, BearerAuth, BasicAuth, QueryAuth, ClientCredentialsAuth
    :member-order: bysource
 ```
 

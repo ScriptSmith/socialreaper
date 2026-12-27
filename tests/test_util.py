@@ -463,7 +463,7 @@ def test_a_malformed_url_is_a_configuration_error(start):
 def test_the_message_about_a_malformed_url_has_no_password():
     with pytest.raises(ConfigurationError) as caught:
         split_url("https://ann:hunter2@[half/x?token=abc")
-    assert str(caught.value) == "'https://REDACTED@[half/x' is not a valid URL"
+    assert str(caught.value) == "'[half/x?token=abc' is not a valid URL"
     with pytest.raises(ConfigurationError, match=r"^base_url is not a valid URL$"):
         split_url("https://[half", "base_url")
     assert split_url("https://ann.test/x").netloc == "ann.test"

@@ -59,7 +59,6 @@ from socialreaper.auth import (
 )
 from socialreaper.query import Page
 from socialreaper.ratelimit import RateLimit, RateLimiter
-from socialreaper.redact import without_userinfo
 from socialreaper.testing import MockTransport, instant, json_response
 from socialreaper.transport import AsyncHttpxTransport, HttpxTransport, TransportError
 
@@ -337,100 +336,18 @@ def test_a_query_string_in_a_path_survives_a_key_sent_as_a_parameter(mode):
     assert sent == ["https://api.test/things?q=cats&sort=new&key=s3cret-key"]
 
 
-def test_a_credential_inside_a_url_is_hidden_from_errors_and_logs(caplog):
-    caplog.set_level(logging.DEBUG, logger="socialreaper")
-    client, server, _ = toy(ToyServer(posts=5, page_size=2))
-
-    def second_page_fails(request):
-        if request.params.get("cursor"):
-            return json_response({"error": {"message": "boom"}}, 400)
-        return server(request)
-
-    client._transport._handler = second_page_fails
-    query = client.paginate("https://toy.test/api/posts?access_token=s3cret-token&after=abc")
-    with pytest.raises(BadRequestError) as caught:
-        query.collect()
-    assert "s3cret-token" not in str(caught.value)
-    assert "posts?access_token=REDACTED&after=abc&cursor=2" in str(caught.value)
-    assert "s3cret-token" not in caplog.text
-
-
-@pytest.mark.parametrize("password", ["pa55word", "p'a55word", "p'a\"55word"])
-def test_a_password_in_a_url_is_hidden_from_errors_and_logs(caplog, password):
-    caplog.set_level(logging.INFO, logger="httpx")
-    caplog.set_level(logging.DEBUG, logger="socialreaper")
-
-    class Refuse(Answer):
-        def do_GET(self):
-            self.send_response(400)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
-
-    client = Client(retry=Retry(attempts=0))
-    with serve(Refuse) as (address, _), client, pytest.raises(BadRequestError) as caught:
-        client.fetch(address.replace("http://", f"http://user:{password}@") + "/x?q=1")
-    shown = address.replace("http://", "http://REDACTED@")
-    assert str(caught.value).endswith(f"[GET {shown}/x?q=1]")
-    loggers = {record.name for record in caplog.records if shown in record.getMessage()}
-    assert loggers == {"socialreaper", "httpx"}
-    assert "55word" not in str(caught.value) + caplog.text
-
-
-def test_only_the_part_of_a_url_before_the_host_is_hidden_as_a_password():
-    for url, shown in [
-        ("https://user:p@ss@social.test/@user", "https://REDACTED@social.test/@user"),
-        ("https://social.test/@user/1?by=a@b.test", "https://social.test/@user/1?by=a%40b.test"),
-    ]:
-        assert Request.get(url).describe() == f"GET {shown}"
-
-
-@pytest.mark.parametrize(
-    ("text", "shown"),
-    [
-        ("https://us:pa'ss@host/x", "https://REDACTED@host/x"),
-        ("https://us:pa's\"s@host/x", "https://REDACTED@host/x"),
-        ("'https://us:pa'ss@host/x'", "'https://REDACTED@host/x'"),
-        (repr("https://us:pa's\"s@host/x"), "'https://REDACTED@host/x'"),
-        (json.dumps(["https://us:pa's\"s@host/x"]), '["https://REDACTED@host/x"]'),
-        (
-            "'https://a.test' or 'https://us:pw@b.test'",
-            "'https://a.test' or 'https://REDACTED@b.test'",
-        ),
-        ("'https://us:pw@a.test','me@b.test'", "'https://REDACTED@a.test','me@b.test'"),
-        ('{"url":"https://a.test","by":"me@b.test"}', '{"url":"https://a.test","by":"me@b.test"}'),
-        (
-            'GET https://a.test "HTTP/1.1 200 OK" me@b.test',
-            'GET https://a.test "HTTP/1.1 200 OK" me@b.test',
-        ),
-    ],
-)
-def test_a_password_can_have_a_quote_and_a_quoted_url_ends_at_its_own(text, shown):
-    assert without_userinfo(text) == shown
-
-
-def test_the_repr_of_a_request_hides_credentials_and_nothing_else():
+def test_the_repr_of_a_request_names_its_headers_without_their_values():
     request = Request(
         "post",
-        "https://user:pa55word@social.test/x?Access_Token=s3cret",
-        {"key": ["s3cret", "s3cret"], "page_token": "abc"},
-        {"authorization": "Bearer s3cret", "X-Foo-Api-Key": "s3cret", "Accept": "text/html"},
-        json={
-            "Password": "s3cret",
-            "auth": [{"token": {"value": "s3cret"}, "id": 1}],
-            "password": None,
-            "secret": True,
-            1: "a",
-        },
-        data={"client_secret": "s3cret", "refresh_token": ["s3cret"], "q": "cats"},
+        "https://social.test/x?page_token=abc",
+        {"q": ["cats", "dogs"]},
+        {"authorization": "Bearer s3cret", "X-Mine": "s3cret"},
+        json={"id": 1},
     )
     assert repr(request) == (
-        "Request(method='POST', url='https://REDACTED@social.test/x', "
-        "params={'Access_Token': 'REDACTED', 'key': 'REDACTED', 'page_token': 'abc'}, "
-        "headers={'authorization': 'REDACTED', 'X-Foo-Api-Key': 'REDACTED', "
-        "'Accept': 'text/html'}, "
-        "json={'Password': 'REDACTED', 'auth': [{'token': 'REDACTED', 'id': 1}], "
-        "'password': None, 'secret': True, 1: 'a'}, "
-        "data={'client_secret': 'REDACTED', 'refresh_token': 'REDACTED', 'q': 'cats'})"
+        "Request(method='POST', url='https://social.test/x', "
+        "params={'page_token': 'abc', 'q': ['cats', 'dogs']}, "
+        "headers=['authorization', 'X-Mine'], json={'id': 1}, data=None)"
     )
 
 
@@ -1552,59 +1469,6 @@ def test_credentials_go_over_https_or_to_the_base_urls_own_address():
     ]
 
 
-@pytest.mark.parametrize("address", ["api.test", "api.test:8443", "[::1]:8443"])
-def test_a_password_in_the_base_url_does_not_keep_the_key_from_its_host(address):
-    class Named(Client):
-        def _credential_hosts(self):
-            return {f"user:pa55@{address}"}
-
-    for kind in (Client, Named):
-        transport = MockTransport(lambda request: json_response({}))
-        base_url = f"https://user:pa55@{address}"
-        client = kind(HeaderAuth("X-Api-Key", "k"), base_url=base_url, transport=transport)
-        client.fetch("posts")
-        client.fetch(f"https://{address}/posts")
-        client.fetch("https://user:pa55@api.test:9443/posts")
-        assert ["X-Api-Key" in r.headers for r in transport.requests] == [True, True, False]
-
-
-def test_a_password_in_the_base_url_and_a_key_both_reach_the_api(mode):
-    with serve(Answer) as (address, server):
-        base_url = address.replace("http://", "http://user:pa55@")
-        run(Client(HeaderAuth("X-Api-Key", "k"), base_url=base_url), mode, "posts")
-    (_, headers), *_ = server.seen
-    assert (headers["authorization"], headers["x-api-key"]) == ("Basic dXNlcjpwYTU1", "k")
-
-
-@pytest.mark.parametrize("login", ["user:pa55'word", "pa55'word", ":pa55'word"])
-def test_a_password_in_the_base_url_is_refused_next_to_a_token(fetch, login):
-    def tokens(request: Request):
-        return json_response({"access_token": "t", "expires_in": 3600})
-
-    for auth, sent in [
-        (BearerAuth("tok"), 0),
-        (HeaderAuth("authorization", "tok"), 0),
-        # Whether it sends the header is known once it has a token.
-        (ClientCredentialsAuth("https://id.test/token", "id", "secret"), 1),
-    ]:
-        transport = MockTransport(tokens)
-        client = Client(auth, base_url=f"https://{login}@gw.test:8443/v1", transport=transport)
-        with pytest.raises(ConfigurationError, match=r"request to gw\.test:8443\.") as caught:
-            fetch(client, "posts")
-        assert "pa55" not in str(caught.value)
-        assert len(transport.requests) == sent
-
-
-def test_a_password_in_the_base_url_is_for_clients_without_a_token():
-    transport = MockTransport(lambda request: json_response({}))
-    client = Client(base_url="https://user:pa55@gw.test/v1", transport=transport)
-    client.fetch("posts")
-    assert transport.requests[0].url == "https://user:pa55@gw.test/v1/posts"
-    # The caller's own header would be replaced as well.
-    with pytest.raises(ConfigurationError, match="Authorization"):
-        client.fetch("posts", headers={"Authorization": "Bearer tok"})
-
-
 @pytest.mark.parametrize(
     ("base_url", "location"),
     [
@@ -1680,23 +1544,23 @@ def test_how_redirects_are_followed():
 
 
 @pytest.mark.parametrize(
-    ("location", "shown"),
+    ("location", "problem"),
     [
-        ("https://[bad", "https://[bad"),
-        ("//[bad/x", "//[bad/x"),
-        ("https://user:pa55@[bad/x?api_key=s3cret-key", "https://REDACTED@[bad/x"),
-        ("https://user:pa55@ex\u2100mple.test/x", "https://REDACTED@ex\u2100mple.test/x"),
+        ("https://[bad", "is malformed"),
+        ("//[bad/x", "is malformed"),
+        ("https://user:pa55@ex\u2100mple.test/x", "is malformed"),
+        ("https://user:pa55@new.test/x", "has a user name or a password in it"),
+        ("//pa55@api.test/x", "has a user name or a password in it"),
     ],
 )
-def test_a_redirect_to_a_malformed_url_is_a_network_error(fetch, location, shown):
+def test_a_redirect_to_a_url_that_is_refused_is_a_network_error(fetch, location, problem):
     transport = redirecting(location)
-    client = Client(
-        QueryAuth("api_key", "s3cret-key"), base_url="https://api.test", transport=transport
-    )
+    client = Client(BearerAuth("s3cret-key"), base_url="https://api.test", transport=transport)
     clock = instant(client)
-    with pytest.raises(NetworkError) as caught:
+    with pytest.raises(NetworkError, match=f"^redirected to a URL that {problem}") as caught:
         fetch(client, "start")
-    assert str(caught.value) == f"redirected to a malformed URL, {shown!r} [GET start]"
+    assert str(caught.value).endswith(" [GET start]")
+    assert "pa55" not in str(caught.value)
     assert (len(transport.requests), clock.sleeps) == (1, [])
 
 
@@ -1715,15 +1579,15 @@ def test_a_redirect_to_a_malformed_url_is_a_network_error(fetch, location, shown
     ],
     ids=lambda client: client.name or "client",
 )
-def test_a_malformed_url_is_a_network_error(collect, fetch, client):
+def test_a_malformed_url_is_a_configuration_error(fetch, client):
     client._transport = MockTransport([])
     for url in ("https://[bad/x", "https://user:pa55@ex\u2100mple.test/x"):
-        with pytest.raises(NetworkError, match="the URL is malformed") as caught:
+        with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
             fetch(client, url)
-        assert "pa55" not in str(caught.value)
-        assert not caught.value.__cause__.retryable
-        with pytest.raises(NetworkError, match="the URL is malformed"):
-            collect(client.paginate(url))
+        with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
+            client.send(Request.get(url))
+        with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
+            client.paginate(url)
 
 
 def test_a_query_stopped_by_a_malformed_redirect_has_a_checkpoint():
@@ -1749,7 +1613,7 @@ CALLERS_HEADERS = {
     "Authorization": "Bearer user-secret",
     "Cookie": "session=user-session",
     "X-Api-Key": "user-key",
-    "X-Foo-Api-Key": "user-foo-key",
+    "X-Mine": "1",
     "Accept": "application/json",
 }
 
@@ -1901,7 +1765,12 @@ def test_what_the_client_holds_goes_to_no_other_host_wherever_the_caller_put_it(
     transport = MockTransport(lambda request: json_response({}))
     client = Linked(BearerAuth("s3cret-token"), transport=transport)
     given = {
-        "params": {"access_token": "s3cret-token", "q": "s3cret-token"},
+        "params": {
+            "access_token": "s3cret-token",
+            "q": "about s3cret-token",
+            "continue": "https://api.test/y?key=s3cret-token&page=2",
+            "page": "2",
+        },
         "json": {
             "auth": [{"token": ["s3cret-token"], "id": 1}],
             "secret": {"value": "s3cret-token"},
@@ -1909,13 +1778,15 @@ def test_what_the_client_holds_goes_to_no_other_host_wherever_the_caller_put_it(
         "data": {"api_key": "s3cret-token", "password": "mine", "secret": ["s3cret-token", "mine"]},
     }
     client.send(Request("POST", url, **given))
+    client.send(Request("POST", url, json="s3cret-token"))
     client.send(Request("POST", "x", **given))
-    other, own = transport.requests
+    other, text, own = transport.requests
     assert (other.params, other.json, other.data) == (
-        {"q": "s3cret-token"},
+        {"page": "2"},
         {"auth": [{"id": 1}], "secret": {}},
         {"password": "mine", "secret": ["mine"]},
     )
+    assert text.json is None
     assert (own.params, own.json, own.data) == tuple(given.values())
 
 
@@ -2124,16 +1995,6 @@ def test_tokens_fetched_while_recording_are_scrubbed():
     assert "fresh-token-123" not in json.dumps(cassette.interactions)
 
 
-def test_credentials_in_urls_are_hidden_from_httpx_logs(caplog):
-    caplog.set_level(logging.INFO, logger="httpx")
-    logging.getLogger("httpx").info(
-        'HTTP Request: %s %s "%s"', "GET", "https://api.test/posts?api_key=s3cret-value&q=1", "200"
-    )
-    logging.getLogger("httpx").info("GET https://api.test/posts?subscription-key=s3cret-value")
-    assert "s3cret-value" not in caplog.text
-    assert "api_key=REDACTED&q=1" in caplog.text
-
-
 @pytest.mark.parametrize(
     ("name", "sent"),
     [
@@ -2153,19 +2014,6 @@ def test_a_query_auths_parameter_is_hidden_from_httpx_logs_whatever_its_name(cap
     assert server.seen[0][0] == f"/x?q=1&{sent}=abc%2B%2F%3Ds3cret"
     assert "s3cret" not in caplog.text
     assert f"x?q=1&{sent}=REDACTED " in caplog.text
-
-
-def test_a_token_given_as_a_parameter_is_hidden_from_logs_and_errors(caplog):
-    caplog.set_level(logging.DEBUG)
-    logging.getLogger("httpx").info(
-        'HTTP Request: %s %s "%s"', "GET", "https://api.test/debug_token?input_token=s3cret", "400"
-    )
-    client = Client(base_url="https://api.test", transport=MockTransport([json_response({}, 400)]))
-    with pytest.raises(BadRequestError) as caught:
-        client.fetch("debug_token", params={"input_token": "s3cret-token", "fields": "a"})
-    assert "s3cret" not in caplog.text
-    assert "s3cret" not in str(caught.value)
-    assert "debug_token?input_token=REDACTED&fields=a" in str(caught.value)
 
 
 TOKEN = "s3cret|token+1"
@@ -2192,30 +2040,6 @@ def test_a_credential_the_api_repeats_is_hidden_from_its_error(fetch, answer, sh
     assert "s3cret" not in f"{error} {error!r} {error.message} {error.code} {error.args}"
     # What the API sent is there for whoever asks for it.
     assert "s3cret" in error.response.text
-
-
-@pytest.mark.parametrize(
-    "given",
-    [
-        {"params": {"input_token": "s3cret-token"}},
-        {"headers": {"Authorization": "Bearer s3cret-token"}},
-    ],
-)
-def test_a_credential_of_the_caller_that_the_api_repeats_is_hidden_from_its_error(given):
-    answers = [json_response({"message": "bad token s3cret-token"}, 400)]
-    client = Client(base_url="https://api.test", transport=MockTransport(answers))
-    with pytest.raises(BadRequestError, match="bad token REDACTED"):
-        client.fetch("debug_token", **given)
-
-
-def test_a_header_of_the_caller_that_the_http_library_refuses_is_not_shown():
-    with (
-        serve(Answer) as (address, _),
-        Client(base_url=address) as client,
-        pytest.raises(NetworkError, match="LocalProtocolError") as caught,
-    ):
-        client.fetch("a", headers={"Authorization": "Bearer s3cret-token\n"})
-    assert "s3cret" not in str(caught.value)
 
 
 def test_a_credential_is_hidden_from_an_error_that_a_platform_builds_itself(fetch):

@@ -172,18 +172,23 @@ except ApiError as error:
 `error.request` and `error.response` are `None` where there was none, as in the
 `NotFoundError` of `one()` on a query without items.
 
-Error messages and logs never contain the credentials the client adds. Nor does
-`error.request`, unless the API put one into its link to the next page, and then
-its text hides it. If the API repeats one in its answer, `error.message` and
-`error.code` have `REDACTED` in its place, while `error.response` holds the
-answer as it came. A credential that you put into a request yourself stays in
-`error.request` as you gave it, but messages and logs hide passwords in URLs and
-the values of parameters, headers and fields of a body with names such as
-`access_token`, `key` and `input_token`, also where the API repeats them.
+Error messages and logs never contain the credentials that you gave to the client,
+and neither does the log of httpx. They have `REDACTED` in their place, also where the
+API repeats a credential in its answer or in its link to the next page.
+`error.response` holds the answer as it came.
 
-A password in a URL has to be percent-encoded: `/` is `%2F`, `?` is `%3F` and `#`
-is `%23`. Without that the URL ends in the middle of the password. If its port is
-invalid because of that, the error says so and does not show the URL.
+The client goes by the values that it holds. A token that you put into `params=`,
+`headers=` or `json=` yourself is like any other value to it, and can show in errors,
+logs and checkpoints. Give it to the client if you can. The plain `Client` takes an
+`auth`, such as {class}`~socialreaper.auth.BearerAuth`, for an API that has no client
+here.
+
+A URL with a user name or a password in it, as in `https://user:password@host`,
+raises `ConfigurationError`, and the message shows no part of it. Give them to the
+client instead: `Client(BasicAuth("user", "password"), base_url="https://host")`. If
+an API gives such a URL as the next page or in a redirect, the query stops with a
+`ResponseError` or a `NetworkError`. The address of a `proxy` can have a password. In
+it, `/` is written `%2F`, `?` is `%3F` and `#` is `%23`.
 
 Credentials lose any whitespace around them, such as the line break at the
 end of a token read from a file. One with a line break or another control

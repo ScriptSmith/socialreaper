@@ -22,7 +22,7 @@ from typing import Any, TypeAlias, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .exceptions import ResponseError, SchemaError
-from .redact import BY_NAME, Redactor, bad_port, hide_url, url_secrets
+from .redact import NOTHING, Redactor
 
 __all__ = ["Call", "Effect", "Headers", "Request", "Response", "Send", "Sleep"]
 
@@ -86,18 +86,22 @@ def lower_scheme(url: str) -> str:
     return _SCHEME.sub(lambda scheme: scheme[0].lower(), url)
 
 
-def url_problem(url: str) -> str | None:
-    """What is wrong with ``url`` if nothing can be sent there, without any part of it.
+def url_problem(url: str, *, proxy: bool = False) -> str | None:
+    """Why ``url`` is refused, if it is, without any part of it.
 
-    It can hold a password, which may be the reason that it cannot be read.
+    URLs are shown in errors and logs and saved in checkpoints, so none can have a user
+    name or a password in it. The address of a proxy can, which has no other place for them.
+
+    :param proxy: Whether it is the address of a proxy.
     """
-    if bad_port(url):
-        return "has an invalid port; a password in a URL has to be percent-encoded"
     try:
-        urlsplit(url)
+        parts = urlsplit(url)
+        # Raises for https://user:pass/word@host/, where the host ends before the password.
+        _ = parts.port
     except ValueError:
-        # Such as https://[half
         return "is malformed"
+    if "@" in parts.netloc and not proxy:
+        return "has a user name or a password in it; use BasicAuth(user, password) instead"
     return None
 
 
@@ -116,8 +120,9 @@ class Request:
     string. The fragment is dropped, since it never reaches the server. The
     scheme of ``url`` is written in lower case.
 
-    Its ``repr`` hides credentials in the URL, the parameters, the headers and
-    the body, in case a caller puts one there.
+    Its ``repr`` names the headers without their values. Once a client has
+    sent it, the credentials of that client are hidden in its ``repr`` and in
+    :meth:`describe`, and a pickle has ``REDACTED`` in their place.
     """
 
     method: str
@@ -127,7 +132,7 @@ class Request:
     json: Any = None
     data: Mapping[str, Any] | None = None
     # That of the client that sends it.
-    _redactor: Redactor = field(default=BY_NAME, init=False, compare=False)
+    _redactor: Redactor = field(default=NOTHING, init=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "method", self.method.upper())
@@ -142,13 +147,22 @@ class Request:
             object.__setattr__(self, "data", clean_params(self.data))
 
     def __repr__(self) -> str:
-        hide = self._redactor
-        return hide.text(
-            f"Request(method={self.method!r}, url={hide_url(self.url)!r}, "
-            f"params={self._shown_params()!r}, "
-            f"headers={hide.fields(self.headers, header=True)!r}, "
-            f"json={hide.body(self.json)!r}, data={hide.body(self.data)!r})"
+        return self._redactor.text(
+            f"Request(method={self.method!r}, url={self.url!r}, params={self.params!r}, "
+            f"headers={list(self.headers)!r}, json={self.json!r}, data={self.data!r})"
         )
+
+    def __copy__(self) -> Request:
+        return self.replace()
+
+    def __deepcopy__(self, memo: Any) -> Request:
+        return self.replace(json=copy.deepcopy(self.json, memo))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Job queues and multiprocessing pickle errors. The credentials stay here.
+        hidden = self._redactor.hidden
+        parts = (self.url, self.params, self.headers, self.json, self.data)
+        return Request, (self.method, *map(hidden, parts))
 
     @classmethod
     def get(cls, url: str, **params: Any) -> Request:
@@ -195,36 +209,14 @@ class Request:
 
     def _hiding(self, redactor: Redactor) -> Request:
         """A copy whose text has no credentials of the client that ``redactor`` belongs to."""
-        hiding = copy.copy(self)
+        hiding = Request(self.method, self.url, self.params, self.headers, self.json, self.data)
         object.__setattr__(hiding, "_redactor", redactor)
         return hiding
 
-    def _secrets(self) -> list[str]:
-        """The credentials that the caller put in it, going by their names, and any in the URL."""
-        find = self._redactor.credentials
-        headers = list(find(self.headers, header=True))
-        return [
-            *url_secrets(self.url),
-            *find(self.params),
-            *headers,
-            # An API may repeat the token of "Bearer <token>" alone.
-            *(value.rpartition(" ")[2] for value in headers),
-            *find(self.json),
-            *find(self.data),
-        ]
-
-    def _shown_params(self) -> dict[str, Any]:
-        """The parameters for a text, with credentials hidden.
-
-        After a ``?`` in a password that is not encoded, the rest of it is in the parameters.
-        """
-        return {} if bad_port(self.url) else self._redactor.fields(self.params)
-
     def describe(self) -> str:
-        """``METHOD url?query`` for messages and logs, with credentials in the URL hidden."""
-        query = urlencode(self._shown_params(), doseq=True)
-        text = f"{self.method} {hide_url(self.url)}{'?' + query if query else ''}"
-        return self._redactor.text(text)
+        """``METHOD url?query`` for messages and logs, without the credentials of the client."""
+        query = urlencode(self.params, doseq=True)
+        return self._redactor.text(f"{self.method} {self.url}{'?' + query if query else ''}")
 
     def to_dict(self) -> dict[str, Any]:
         """A JSON-serialisable form, as used in checkpoints and cassettes."""
@@ -257,7 +249,8 @@ class Headers(Mapping[str, str]):
 
     A header that appears more than once is joined with ``", "``. Its
     separate values are in :meth:`get_all`, for a header such as
-    ``Set-Cookie`` whose values cannot be told apart once joined.
+    ``Set-Cookie`` whose values cannot be told apart once joined. The ``repr``
+    has the names alone.
     """
 
     __slots__ = ("_all", "_values")
@@ -301,12 +294,7 @@ class Headers(Mapping[str, str]):
         return len(self._values)
 
     def __repr__(self) -> str:
-        return f"Headers({self._shown(BY_NAME)!r})"
-
-    def _shown(self, redactor: Redactor) -> dict[str, Any]:
-        """The headers for a text, with credentials hidden, also those in links."""
-        shown = redactor.fields(self._values, header=True)
-        return {name: redactor.links(value) for name, value in shown.items()}
+        return f"Headers({list(self)!r})"
 
 
 class _UNSET:
@@ -322,8 +310,8 @@ class Response:
     when the client added its credentials to the request that got this
     response.
 
-    Its ``repr`` has the size of the content and not the content, which can hold
-    a token, and hides credentials in the headers and in the request.
+    Its ``repr`` has the size of the content and the names of the headers, since
+    either can hold a token.
     """
 
     status: int
@@ -338,12 +326,10 @@ class Response:
             self.headers = Headers(self.headers)
 
     def __repr__(self) -> str:
-        hide = self.request._redactor
-        return hide.text(
-            f"Response(status={self.status!r}, headers={self.headers._shown(hide)!r}, "
+        return (
+            f"Response(status={self.status!r}, headers={list(self.headers)!r}, "
             f"content=<{len(self.content)} bytes>, request={self.request!r}, "
-            f"credentials_sent={self.credentials_sent!r})",
-            *self.request._secrets(),
+            f"credentials_sent={self.credentials_sent!r})"
         )
 
     def __getstate__(self) -> tuple[Any, dict[str, Any]]:
@@ -362,12 +348,11 @@ class Response:
         return self.content.decode("utf-8", errors="replace")
 
     def _preview(self) -> str:
-        """The start of the body for an error message, without credentials.
+        """The start of the body for an error message, without the credentials of the client.
 
         They are hidden first, since the cut could leave part of one.
         """
-        request = self.request
-        return request._redactor.text(self.text.strip(), *request._secrets())[:200]
+        return self.request._redactor.text(self.text.strip())[:200]
 
     def json(self) -> Any:
         """The body parsed as JSON.

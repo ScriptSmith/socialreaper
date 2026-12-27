@@ -306,30 +306,27 @@ does the client for any error that `_error` returns or an auth's `acquire`
 raises. Use `_failure` for an error that `_page` or a step of your own raises, or
 that a `Page` holds as its `problem`, if its message has text from the response.
 
-`_follow`, `_credentials_for`, `_without_secrets`, `_ensure_credentials`,
-`_outgoing` and `_redactor` cannot be overridden: a class that defines one, or inherits one
+`_follow`, `_credentials_for`, `_onward`, `_without_secrets`,
+`_ensure_credentials`, `_outgoing` and `_redactor` cannot be overridden: a class that defines one, or inherits one
 from a class other than `Client`, is refused when it is created. Together
 they fetch credentials, keep them to the hosts allowed to receive them and
 keep them out of messages.
 
 ## What is hidden
 
-The client hides credentials in logs, error messages and the `repr` of requests
-and responses, and leaves them out of checkpoints. It knows them by their value and
-by their name.
+The client knows its credentials by the values that
+{meth}`~socialreaper.auth.Auth.secrets` of the auth returns. It finds them as they are,
+URL-encoded and as in a `repr`, inside longer text too, and does this with them:
 
-The values are those that {meth}`~socialreaper.auth.Auth.secrets` of the auth
-returns. They are found as they are, URL-encoded and as in a `repr`. An auth of
-your own returns every credential it holds, and those that it has replaced.
+- In error messages, in logs and in the text of requests it writes `REDACTED` in their
+  place.
+- It leaves a parameter, a header or a field of the body out of a checkpoint if it has
+  one of at least eight characters in it.
+- It leaves a parameter or a field of the body out of a request to a host that may not
+  receive credentials.
 
-The names are those of parameters, of headers and of fields in a body: `key`,
-`token`, `secret`, `password`, `signature` and the like, and any name that ends in
-`_api_key`, `_access_token`, `_password` or another ending that only credentials
-have. Case does not count, and `Api-Key` and `apiKey` are `api_key`. Names such as
-`page_token` and `next_token` are not those of credentials.
-
-{class}`~socialreaper.auth.QueryAuth` adds the name of its own parameter to these.
-An auth of your own that adds a parameter under another name says so in
+An auth of your own returns every credential it holds, and those that it has
+replaced. If it adds a parameter to requests, it also gives the name of that in
 {meth}`~socialreaper.auth.Auth.credential_params`:
 
 ```python
@@ -344,15 +341,13 @@ class Signed(Auth):
         return ("proof",)
 ```
 
-APIs often repeat such parameters in the link to the next page. Without
-`credential_params` they would be in the checkpoint, and would go along if the link
-leads to a host that may not receive credentials. The value alone does not
-decide there, since a value that is not a credential can be the same as one by
-chance, such as the id of a user that is also in a cookie.
+APIs often repeat such a parameter in the link to the next page. A checkpoint leaves
+it out by its name, so one that was saved before the credential was renewed has no old
+value in it.
 
-A page cursor can be a parameter called `token` or `key`. A checkpoint keeps the
-value of one of those two, unless the client holds it as a credential or the first
-request of the list had the same. In messages and logs it is hidden.
+A parameter or a header that a caller adds is not known as a credential, whatever its
+name is. The `repr` of a request names its headers without their values, and that of a
+response has the size of the content.
 
 A checkpoint keeps these as they are, so take a credential out of them yourself:
 
