@@ -36,9 +36,7 @@ logging.getLogger("socialreaper").setLevel(logging.INFO)
 
 Setting the level of the `socialreaper` logger alone keeps out the HTTP
 library's own log, which lists every URL. Neither log shows the credentials that
-you give to a client, or the value of a parameter with the name of a credential,
-such as `access_token`. The logs of other libraries are out of socialreaper's
-reach.
+you give to a client. The logs of other libraries are out of socialreaper's reach.
 
 For a progress display of your own, `client.stats` counts the requests and
 retries so far and says what the client is waiting for, and until when:
