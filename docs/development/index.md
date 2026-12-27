@@ -74,6 +74,33 @@ data, and one driver runs it synchronously while another runs it with
 asyncio. That is how one implementation serves both APIs without the two
 drifting apart. [](platforms.md) explains how to add a platform.
 
+## What we do not handle
+
+The library refuses these or leaves them as they are. Handling them has cost more code
+and more faults than they were worth, so please don't add it.
+
+- An output file that something else changed between two runs with a checkpoint. The
+  next run refuses it before the first request.
+- Adding to a file that is not in UTF-8.
+- A credential that a caller puts into `params=` or `headers=`. It is a value like any
+  other, and shows in errors, logs and checkpoints.
+- A user name or a password in a URL. It is refused, except for a proxy.
+- What other libraries log at `DEBUG`, such as the headers that httpcore writes there.
+- The address of a web page with a port in it.
+- Half of an emoji in the summaries that the `operations` command prints, where the API
+  description cut the text off.
+
+Before you file an issue for another edge case, ask these questions in order:
+
+1. Can the input be refused, in one place?
+2. Can the feature that lets it in be dropped?
+3. Has a user hit it, or does it lose data or leak a credential in normal use of a
+   built-in platform?
+
+If the answer to one of the first two is yes, do that. Otherwise file the issue only if
+the answer to the third is yes. Without that rule most issues came up while another was
+being fixed, and the list never got shorter.
+
 ## Releasing
 
 1. Run `uv run pytest` on a machine that has the recordings, and check that it
