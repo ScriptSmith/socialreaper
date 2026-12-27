@@ -40,6 +40,7 @@ from ..query import (
     Paged,
     Query,
     Skippable,
+    TakeWhile,
 )
 from ..ratelimit import RateLimit
 from ..util import (
@@ -189,21 +190,27 @@ class Blogs(_Query):
         ``liked_timestamp``.
 
         :param limit: Most posts per blog.
-        :param since: Only posts liked after this time.
+        :param since: Only posts liked after this time. The query stops at the
+            first that is older, as Tumblr takes only one end of the range.
         :param until: Only posts liked before this time.
         :param npf: Return posts in the Neue Post Format rather than the legacy
             one.
         """
         client = self._client
-        options = {
-            **_post_options(npf),
-            **compact({"before": epoch(until), "after": epoch(since)}),
-            **params,
-        }
-        return self._each(
-            lambda blog: client._list(f"blog/{_path(self._key(blog))}/likes", limit, options),
-            Posts,
-        )
+        after = epoch(since)
+        if isinstance(after, str):
+            raise ConfigurationError(f"since={since!r} is not a time")
+        options = {**_post_options(npf), **compact({"before": epoch(until)}), **params}
+
+        def child(blog: Item) -> Node[Item]:
+            path = f"blog/{_path(self._key(blog))}/likes"
+            request = Request("GET", path, {"limit": client._page_size(limit, PAGE), **options})
+            likes: Node[Item] = Paged(request, client._page)
+            if after is not None:
+                likes = TakeWhile(likes, lambda post: post["liked_timestamp"] > after)
+            return Limited(likes, limit)
+
+        return self._each(child, Posts)
 
 
 class Posts(_Query):

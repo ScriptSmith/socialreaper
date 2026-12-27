@@ -279,6 +279,8 @@ code and commands written for 2.0.0b1.
   it.
 - With a proxy as GitHub's `base_url`, later pages and the comments of issues go
   through it too. They went to api.github.com without the token.
+- `likes(since=...)` on Tumblr stops at that time, also together with `until`. It went
+  on to the first like of the blog.
 - Tumblr's client trusts the same certificates as the others. It used those of the
   system, which some Python builds do not find.
 - `KEY= # a comment` in a `.env` file is an empty value.

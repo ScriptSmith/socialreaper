@@ -192,7 +192,8 @@ put in them.
 - Embed codes: 1,000 requests an hour.
 - Posts are identified by a numeric media id. The shortcode in a post's
   address cannot be turned into one through the API.
-- Times go to the API as Unix seconds. `since` cannot be earlier than
+- A `date`, a `datetime` or a number goes to the API as Unix seconds, and a string
+  as it is. `since` cannot be earlier than
   2023-07-05, and insights do not go back past 2024-04-13.
 - Media and profile picture addresses point at Meta's content servers and
   look like the signed, temporary kind. Download what you need to keep.

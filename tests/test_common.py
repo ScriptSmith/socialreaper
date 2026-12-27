@@ -716,6 +716,7 @@ def test_posts_of_several_platforms_go_into_one_table(tmp_path):
         ("meta.superuser", "meta.superuser.com"),
         ("math", "math.stackexchange.com"),
         ("meta", "meta.stackexchange.com"),
+        ("meta.stackexchange", "meta.stackexchange.com"),
         ("math.meta", "math.meta.stackexchange.com"),
         ("mathoverflow", "mathoverflow.net"),
         ("math.stackexchange.com", "math.stackexchange.com"),

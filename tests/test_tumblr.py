@@ -601,13 +601,32 @@ def test_a_next_link_replaces_the_place_the_request_started_from():
     client, transport, _ = offline(
         ok({"liked_posts": [{"id": 1}], "_links": link}), ok({"liked_posts": []})
     )
-    client.blog("staff").likes(since=1600000000, params={"offset": 0}).collect()
+    client.blog("staff").likes(params={"offset": 0}).collect()
     assert transport.requests[1].params == {
         "limit": "20",
         "npf": "true",
         "before": "1700000000",
         "api_key": "the-api-key",
     }
+
+
+@pytest.mark.parametrize("until", [None, 1000])
+def test_likes_stop_at_since_which_tumblr_does_not_take_with_until(until):
+    def answer(request):
+        assert "after" not in request.params
+        before = int(request.params.get("before", 1001))
+        liked = [{"id": n, "liked_timestamp": n} for n in range(before - 1, before - 21, -1)]
+        link = next_link("blog/staff/likes", before=str(before - 20))
+        return ok({"liked_posts": liked, "_links": link})
+
+    transport = MockTransport(answer)
+    client = Tumblr("the-api-key", transport=transport)
+    likes = client.blog("staff").likes(since=950, until=until)
+    assert [post["id"] for post in likes] == list(range(1000 if until is None else 999, 950, -1))
+    assert len(transport.requests) == 3
+    assert len(client.blog("staff").likes(since=950, limit=5).collect()) == 5
+    with pytest.raises(ConfigurationError, match="is not a time"):
+        client.blog("staff").likes(since="last week")
 
 
 def test_oldest_first_lists_are_paged_by_time_not_by_their_link():
@@ -735,9 +754,10 @@ def test_times_become_unix_seconds():
     blog.posts(since=datetime(2025, 1, 1), until=date(2026, 1, 1)).collect()
     blog.likes(since="1735689600", until=1767225600.9).collect()
     client.tagged("gif", until="2026-01-01T00:00:00+00:00").collect()
-    for sent in transport.requests[:3]:
+    for sent in transport.requests[:2]:
         assert (sent.params["before"], sent.params["after"]) == ("1767225600", "1735689600")
-    assert transport.requests[3].params["before"] == "1767225600"
+    for sent in transport.requests[2:]:
+        assert sent.params["before"] == "1767225600"
 
 
 def test_a_post_that_is_not_there():

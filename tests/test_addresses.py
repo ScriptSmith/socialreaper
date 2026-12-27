@@ -459,6 +459,7 @@ def test_the_community_user_of_stackexchange_has_a_negative_id():
         ("math.stackexchange.com", "math.stackexchange.com"),
         ("math.meta", "math.meta.stackexchange.com"),
         ("meta", "meta.stackexchange.com"),
+        ("meta.stackexchange", "meta.stackexchange.com"),
         ("meta.stackoverflow", "meta.stackoverflow.com"),
         ("pt.stackoverflow", "pt.stackoverflow.com"),
         ("mathoverflow.net", "mathoverflow.net"),

@@ -118,7 +118,9 @@ _NARROWING = ("fromdate", "todate", "min", "max")
 _IDS = re.compile(r"-?\d+(;-?\d+)*")
 _SECONDS = re.compile(r"(\d+) seconds?")
 #: The sites with a domain of their own. The others are at NAME.stackexchange.com.
-_OWN_DOMAINS = frozenset({"askubuntu", "serverfault", "stackapps", "stackoverflow", "superuser"})
+_OWN_DOMAINS = frozenset(
+    {"askubuntu", "serverfault", "stackapps", "stackexchange", "stackoverflow", "superuser"}
+)
 #: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
 _ADDRESSES = {
     "question": ("/questions/{id:d}/*", "/q/{id:d}/*"),
