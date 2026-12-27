@@ -129,10 +129,9 @@ class ClientOptions(TypedDict, total=False):
     """Keyword arguments every platform client accepts.
 
     :param base_url: Send requests to this address instead of the platform's
-        usual one, such as a sandbox or a self-hosted server. A user name and
-        password in it go out in the ``Authorization`` header, so a client
-        that sends a token there raises
-        :class:`~socialreaper.ConfigurationError` at its first request.
+        usual one, such as a sandbox or a self-hosted server. One with a user
+        name or a password in it raises
+        :class:`~socialreaper.ConfigurationError`.
     :param min_interval: Least seconds between requests. Each platform has a
         default that suits its documented limits.
     :param retry: When to send a failed request again and how long to wait
@@ -915,10 +914,12 @@ class Client:
             _check_url(request.url)
             outgoing = request
             trusted = False
+            held = 0
             if credentials:
                 if self._auth.needs(request) and self._credentials_for(request):
                     if ensure:
                         yield from self._ensure_credentials()
+                    held = self._renewals
                     outgoing = self._auth.apply(request)
                     if outgoing.url != request.url and not self._credentials_for(outgoing):
                         raise ConfigurationError(
@@ -927,12 +928,14 @@ class Client:
                         )
                     trusted = True
                     if applied is not None:
-                        applied.append(self._renewals)
+                        applied.append(held)
                 elif ensure and not self._credentials_for(request):
                     outgoing = request = _without_held(self, request)
                 self.stats.requests += 1
             response: Response = yield Send(outgoing)
-            if trusted:
+            # A late answer to a request with older credentials says nothing about the new
+            # ones. It could take away the cookies of a session that was started since.
+            if trusted and held == self._renewals:
                 self._auth.observe(outgoing, response)
             following = _redirect(request, response, outgoing.url)
             if following is None:

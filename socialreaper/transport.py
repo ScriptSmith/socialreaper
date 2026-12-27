@@ -158,7 +158,7 @@ def tls_context(*, session_tickets: bool = True) -> ssl.SSLContext:
     connections from OpenSSL 3.0, which many Python builds still bundle, when
     it offers them; Tumblr's API is one.
     """
-    context = ssl.create_default_context()
+    context = httpx.create_ssl_context()
     if not session_tickets:
         context.options |= ssl.OP_NO_TICKET
     return context

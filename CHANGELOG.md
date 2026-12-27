@@ -83,9 +83,10 @@ code and commands written for 2.0.0b1.
 #### Credentials
 
 - A URL with a user name or a password in it raises `ConfigurationError`, as
-  `base_url` and in `fetch()`, `paginate()` and `download()`. Give them to the client
-  with the new `BasicAuth(user, password)`. The address of a proxy can still have a
-  password.
+  `base_url`, as the `token_url` of `ClientCredentialsAuth`, and in `fetch()`,
+  `paginate()` and `download()`. Give them to the client with the new
+  `BasicAuth(user, password)`. The address of a proxy can still have a password, and
+  has to begin with its scheme, such as `http://`.
 - Errors, logs and checkpoints hide the credentials that the client holds. A token
   that you put into `params=` or `headers=` yourself is no longer hidden by its name,
   and it is part of what a query is known by. Give it to the client instead.
@@ -142,6 +143,9 @@ code and commands written for 2.0.0b1.
   carried credentials.
 - A client whose `name` has anything but letters a to z, digits and `_`, or whose
   `env` is a string, raises `TypeError` when the class is created.
+- A checkpoint cannot be continued from if the cursor in it had a value from `secrets()`
+  as a part of it, such as a cookie with the id of the account. Resuming then raises
+  `ConfigurationError`. Leave out of `secrets()` what is no credential.
 - `Anonymiser`, `Rule` and the argument `anonymised` of `Cassette` are gone from
   `socialreaper.testing`.
 
@@ -275,6 +279,9 @@ code and commands written for 2.0.0b1.
   it.
 - With a proxy as GitHub's `base_url`, later pages and the comments of issues go
   through it too. They went to api.github.com without the token.
+- Tumblr's client trusts the same certificates as the others. It used those of the
+  system, which some Python builds do not find.
+- `KEY= # a comment` in a `.env` file is an empty value.
 - `since` and `until` take `time.time()` on every platform, where any number raised
   `AttributeError` on some.
 - `--variables` of `socialreaper github graphql` takes a JSON object. `--select` works

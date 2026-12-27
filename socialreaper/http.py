@@ -100,6 +100,8 @@ def url_problem(url: str, *, proxy: bool = False) -> str | None:
         _ = parts.port
     except ValueError:
         return "is malformed"
+    if proxy and url and not parts.netloc:
+        return "has no scheme in front of the host, such as http://"
     if "@" in parts.netloc and not proxy:
         return "has a user name or a password in it; use BasicAuth(user, password) instead"
     return None

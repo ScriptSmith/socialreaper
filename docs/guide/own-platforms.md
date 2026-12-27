@@ -361,6 +361,11 @@ APIs often repeat such a parameter in the link to the next page. A checkpoint le
 it out by its name, so one that was saved before the credential was renewed has no old
 value in it.
 
+If a cursor, or a field of the body that has the cursor in it, also has a credential in
+it, the checkpoint has no place to continue from, and resuming raises
+`ConfigurationError`. This happens with a cookie that holds the id of the account. Such
+an id is no credential, so leave it out of what `secrets()` returns.
+
 A parameter or a header that a caller adds is not known as a credential, whatever its
 name is. The `repr` of a request names its headers without their values, and that of a
 response has the size of the content.

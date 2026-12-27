@@ -1275,6 +1275,13 @@ def test_from_env_reads_the_env_file_in_the_current_directory(tmp_path, monkeypa
     assert Toy.from_env()._auth.value == "from file"
 
 
+def test_a_value_in_an_env_file_ends_at_a_comment(tmp_path):
+    env_file = tmp_path / "toy.env"
+    env_file.write_text("A= # optional\nB=#1 # first\nC='a # b' # c\nD = it's\nE=\n")
+    held = {"A": "", "B": "#1", "C": "a # b", "D": "it's", "E": ""}
+    assert credentials.parse_env_file(env_file) == held
+
+
 def test_an_empty_variable_does_not_hide_the_env_files_value(tmp_path):
     env_file = tmp_path / "toy.env"
     env_file.write_text("SOCIALREAPER_TOY_TOKEN=from-file\nSOCIALREAPER_TOY_REGION=eu\n")

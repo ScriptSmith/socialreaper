@@ -84,8 +84,9 @@ for operation in github.operations("stargazers"):
 
 The description is downloaded from the platform the first time it is needed
 and kept in your cache directory for a week, so it stays current without
-socialreaper having to be released again. To use a description of your own,
-or to work offline, pass a file or a parsed document:
+socialreaper having to be released again. A download that fails is not tried
+again. To use a description of your own, or to work offline, pass a file or a
+parsed document:
 
 ```python
 github = GitHub(spec="api.github.com.json")

@@ -201,6 +201,44 @@ def test_a_rejected_session_is_started_again_when_the_refusal_sets_a_cookie(coll
     assert client._auth.starts == 2
 
 
+def test_a_late_refusal_does_not_end_the_session_that_was_started_since():
+    class Slow(MockTransport):
+        async def asend(self, request):
+            old = "sid=old" in request.headers.get("Cookie", "")
+            for _ in range(50 if old and request.url.endswith("slow") else 1):
+                await asyncio.sleep(0)
+            return self._answer(request)
+
+    def answer(request):
+        if request.url.endswith("/start"):
+            return json_response({}, headers=[("Set-Cookie", "sid=new-session")])
+        if request.headers.get("Cookie") == "sid=new-session":
+            return json_response({"ok": True})
+        return json_response({}, 401, headers=[("Set-Cookie", "sid=; Max-Age=0")])
+
+    class Session(CookieAuth):
+        refreshable = True
+
+        def ready(self, now):
+            return "sid" in self
+
+        def acquire(self, client):
+            yield from client._follow(Request.get("https://app.test/start"), ensure=False)
+
+        def invalidate(self):
+            self.clear()
+
+    client = Client(
+        Session({"sid": "old-session"}), base_url="https://app.test", transport=Slow(answer)
+    )
+    instant(client)
+
+    async def together():
+        return await asyncio.gather(client.afetch("fast"), client.afetch("slow"))
+
+    assert asyncio.run(together()) == [{"ok": True}, {"ok": True}]
+
+
 def test_concurrent_queries_refused_the_same_session_start_it_again_once():
     server = SessionServer()
 

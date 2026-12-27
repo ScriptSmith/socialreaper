@@ -550,7 +550,7 @@ class Paged(Node[T]):
             stop: str | None = None
             if following is not None and problem is None:
                 # A checkpoint holds this one, so it is made without credentials.
-                mark = _mark(_storable(client, following))
+                mark = _mark(_storable(client, following, self.request))
                 ends = following == request
                 circles = (
                     same > 0 if ends else _mark(following.to_dict()) in sent or same >= _SAME_PAGES
@@ -561,10 +561,10 @@ class Paged(Node[T]):
                     following = None
             if following is not None:
                 following = self._sized(client, following, size)
-            here = _storable(client, request)
+            here = _storable(client, request, self.request)
             after = DONE
             if following is not None:
-                after = self._place(_storable(client, following), moved, page.carry)
+                after = self._place(_storable(client, following, self.request), moved, page.carry)
             if page.partial and not warned:
                 # Before the first item, as what is missing can come before that.
                 warned = True
@@ -621,16 +621,20 @@ class Paged(Node[T]):
         return place if refused is None else {**place, "refused": refused}
 
 
-def _storable(client: Client, request: Request) -> dict[str, Any]:
+def _storable(client: Client, request: Request, first: Request) -> dict[str, Any]:
     """``request`` for a checkpoint, without the credentials of ``client``.
 
-    An API can repeat them in the link to the next page.
+    An API can repeat them in the link to the next page. ``lost`` names what is left out
+    and :func:`_restored` cannot get from ``first``, the first request of the same step.
     """
     kept = request.to_dict()
+    given = first.to_dict()
+    lost: list[str] = []
     for part in ("params", "headers", "json", "data"):
         if isinstance(kept.get(part), dict):
+            lost += client._redactor.lost(kept[part], given.get(part) or {})
             kept[part] = client._redactor.kept(kept[part])
-    return kept
+    return {**kept, "lost": lost} if lost else kept
 
 
 def _restored(client: Client, saved: Mapping[str, Any], first: Request) -> Request:
@@ -638,8 +642,15 @@ def _restored(client: Client, saved: Mapping[str, Any], first: Request) -> Reque
 
     :param first: The first request of the same step, which has what the caller gave of
         the credentials of the client. The auth adds them to any request by itself.
+    :raises ConfigurationError: If something was left out that ``first`` does not have.
     """
     request = dict(saved)
+    if lost := request.pop("lost", None):
+        raise ConfigurationError(
+            f"this checkpoint has no place to continue from: {', '.join(lost)} of the next "
+            "request had a credential of the client in it, which a checkpoint does not keep. "
+            "Start again without the checkpoint"
+        )
     for part, given in first.to_dict().items():
         if isinstance(given, dict):
             kept = client._redactor.kept(given)

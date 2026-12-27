@@ -125,6 +125,23 @@ class Redactor:
             and not any(without_secrets(text, held) != text for text in _strings(value))
         }
 
+    def lost(self, values: Mapping[str, Any], first: Mapping[str, Any]) -> list[str]:
+        """The names in ``values`` that :meth:`kept` leaves out and nothing gives back.
+
+        That is a value with a credential as a part of it, such as a cursor. The auth adds
+        one that is a credential and no more, and ``first``, the fields of the first
+        request, has what the caller gave.
+        """
+        kept, held = self.kept(values), set(self._held())
+        return [
+            name
+            for name, value in values.items()
+            if name not in kept
+            and name not in self._names
+            and value != first.get(name)
+            and str(value) not in held
+        ]
+
     @contextlib.contextmanager
     def active(self) -> Generator[None]:
         """Hide the same in what httpx logs meanwhile."""

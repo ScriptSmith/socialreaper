@@ -22,11 +22,12 @@ from urllib.parse import urlsplit
 from .exceptions import (
     ApiError,
     AuthenticationError,
+    ConfigurationError,
     RateLimitError,
     ServerError,
     _CredentialsError,
 )
-from .http import Effect, Request, Response, Send
+from .http import Effect, Request, Response, Send, url_problem
 
 if TYPE_CHECKING:
     from .client import Client
@@ -204,6 +205,8 @@ class BasicAuth(HeaderAuth):
     """
 
     def __init__(self, user: str, password: str = "") -> None:
+        user = clean_credential(user, "user name")
+        password = clean_credential(password, "password")
         if ":" in user:
             raise _CredentialsError("the user name has a colon in it")
         given = base64.b64encode(f"{user}:{password}".encode()).decode()
@@ -479,6 +482,8 @@ class ClientCredentialsAuth(Auth):
         headers: Mapping[str, str] | None = None,
         leeway: float = 60.0,
     ) -> None:
+        if problem := url_problem(token_url):
+            raise ConfigurationError(f"token_url {problem}")
         self.token_url = token_url
         self.client_id = clean_credential(client_id, "client id")
         self.client_secret = clean_credential(client_secret, "client secret")

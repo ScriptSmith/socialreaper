@@ -2021,7 +2021,7 @@ def test_checkpoints_keep_no_credential_that_the_client_holds(tmp_path, part):
                 return page
             cursor = page.next.params["cursor"]
             key = self.key
-            more = {"cursor": cursor, "app_key": key, "copy": f"key {key}", "tag": "x"}
+            more = {"cursor": cursor, "app_key": key, "copy": key, "tag": "x"}
             if part == "params":
                 return Page(page.items, page.next.replace(params=more))
             return Page(page.items, page.next.replace(**{part: more}))

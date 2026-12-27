@@ -351,6 +351,15 @@ def test_the_address_of_a_proxy_can_have_a_password():
         with pytest.raises(ConfigurationError, match=r"^proxy is malformed; a password") as caught:
             Listed(proxy=proxy)
         assert "s3c" not in str(caught.value)
+    with pytest.raises(ConfigurationError, match=r"^proxy has no scheme") as caught:
+        Listed(proxy="me:s3cret@proxy.test:8080")
+    assert "s3cret" not in str(caught.value)
+
+
+def test_the_address_for_tokens_cannot_have_a_password():
+    with pytest.raises(ConfigurationError, match=r"^token_url has a user name") as caught:
+        ClientCredentialsAuth("https://me:s3cret@id.test/token", "id", "secret")
+    assert "s3cret" not in str(caught.value)
 
 
 def test_basic_auth_sends_the_user_name_and_the_password():
@@ -360,9 +369,11 @@ def test_basic_auth_sends_the_user_name_and_the_password():
                 client.fetch("a")
     headers = [headers["authorization"] for _, headers in server.seen]
     assert headers == ["Basic dXNlcjpwYTU1", "Basic dXNlcjpww6QgOg==", "Basic a2V5Og=="]
-    with pytest.raises(ConfigurationError, match="colon") as caught:
-        BasicAuth("us:er", SECRET)
-    assert "s3cret" not in str(caught.value)
+    assert BasicAuth("user\n", " pa55\n").value == BasicAuth("user", "pa55").value
+    for user, password in (("us:er", SECRET), ("user", "s3cret\nmore")):
+        with pytest.raises(ConfigurationError, match=r"colon|line break") as caught:
+            BasicAuth(user, password)
+        assert "s3cret" not in str(caught.value)
 
 
 class Listed(Client):
@@ -524,6 +535,37 @@ def test_what_the_client_holds_is_not_in_a_checkpoint_if_the_caller_gave_it():
     client.requests.clear()
     client.paginate("x", params={"q": SECRET, "sort": "new"}).resume(saved).collect()
     assert {str(request.params["q"]) for request in client.requests} == {SECRET}
+
+
+@pytest.mark.parametrize("cursor", ["{user}_{page}", ["{user}", "{page}"]])
+def test_a_place_with_a_credential_in_it_is_not_continued_from(cursor):
+    def answer(request):
+        given = request.params.get("cursor") or ["0"]
+        page = int(str(given if isinstance(given, str) else given[-1]).split("_")[-1])
+        following = json.loads(
+            json.dumps(cursor).replace("{user}", "1234567890").replace("{page}", str(page + 1))
+        )
+        return json_response({"items": [{"id": page}], "next": following if page < 3 else None})
+
+    class Site(Client):
+        def _page(self, response):
+            found = response.json()["next"]
+            following = response.request.with_params(cursor=found) if found else None
+            return Page(response.json()["items"], following)
+
+    client = Site(
+        CookieAuth({"user": "1234567890"}),
+        base_url="https://site.test",
+        transport=MockTransport(answer),
+    )
+    query = client.paginate("posts", params={"of": "1234567890"})
+    assert [item["id"] for item in query] == [0, 1, 2, 3]
+    iterator = iter(query)
+    assert [next(iterator)["id"], next(iterator)["id"]] == [0, 1]
+    saved = json.loads(json.dumps(iterator.checkpoint))
+    assert "1234567890" not in json.dumps(saved)
+    with pytest.raises(ConfigurationError, match="no place to continue from: cursor of"):
+        query.resume(saved).collect()
 
 
 def test_a_transport_of_httpx_is_covered_whoever_makes_it(caplog):

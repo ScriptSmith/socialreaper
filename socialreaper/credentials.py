@@ -51,12 +51,11 @@ def parse_env_file(path: str | os.PathLike[str]) -> dict[str, str]:
             continue
         name, _, value = line.partition("=")
         name = name.strip().removeprefix("export ").strip()
-        value = value.strip()
-        quote = value[:1]
-        if quote in ('"', "'") and quote in value[1:]:
-            value = value[1 : value.index(quote, 1)]
-        elif " #" in value:
-            value = value.split(" #", 1)[0].rstrip()
+        quote = value.strip()[:1]
+        if quote in ('"', "'") and quote in value.strip()[1:]:
+            value = value.split(quote, 2)[1]
+        else:
+            value = value.split(" #", 1)[0].strip()
         if name:
             values[name] = value
     return values
