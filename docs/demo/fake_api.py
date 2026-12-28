@@ -7,8 +7,8 @@ and makes httpx's own transports refuse to send anything. A request it has no an
 raises an error.
 
 The channel, accounts, videos, posts, pins, streams, stories, comments and people are
-invented, from seeded random generators, so every recording gets the same ones. The one
-comment whose id the demo shows is a real one, on the first video on YouTube. X allows
+invented, from seeded random generators, so every recording gets the same ones. Only the ids
+of the newest video and the first comment on it, which the demo shows, are real. X allows
 1500 requests for a user's posts in 15 minutes; the first window has 4 requests left and
 ends 8 seconds after the first request, so that the demo sees a wait for the rate limit.
 The window is kept in a file in /tmp, so that a command that is run again finds it as the
@@ -69,15 +69,12 @@ VIDEOS = [
     "Workshop tour, winter edition",
 ]
 
-# The id of the newest video and the first comment on it, which the demo shows. They are real,
-# so that the address in the recording isn't by chance that of somebody else's video.
+# The ids of the newest video and the first comment on it, which the demo shows. They are those
+# of the first video on YouTube and a comment there, so that the address in the recording isn't
+# by chance that of somebody else's video. FIRST_SEED is what the comments are made from.
 FIRST_VIDEO = "jNQXAC9IVRw"
-FIRST_COMMENT = {
-    "id": "UgzuC3zzpRZkjc5Qzsd4AaABAg",
-    "author": "@SanDiegoZoo",
-    "posted": "2020-02-17T18:58:15Z",
-    "text": "We're so honored that the first ever YouTube video was filmed here!",
-}
+FIRST_COMMENT = "UgzuC3zzpRZkjc5Qzsd4AaABAg"
+FIRST_SEED = "BxBaaN61Azs"
 
 # What the maker posts on X and Bluesky. The first three are the newest, in order.
 POSTS = [
@@ -410,8 +407,8 @@ def channel():
 
 @functools.cache
 def video_comments(video_id):
-    """The comment threads on a video, newest first after the real one."""
-    rng = random.Random(video_id)
+    """The comment threads on a video, newest first."""
+    rng = random.Random(FIRST_SEED if video_id == FIRST_VIDEO else video_id)
     video = next(v for v in channel()[1] if v["id"] == video_id)
     posted = NOW
     threads = []
@@ -436,16 +433,7 @@ def video_comments(video_id):
         snippet |= {"topLevelComment": comment, "totalReplyCount": 0, "isPublic": True}
         threads.append({"kind": "youtube#commentThread", "id": comment["id"], "snippet": snippet})
     if video_id == FIRST_VIDEO:
-        thread = threads[0]
-        comment = thread["snippet"]["topLevelComment"]
-        thread["id"] = comment["id"] = FIRST_COMMENT["id"]
-        comment["snippet"] |= {
-            "textDisplay": FIRST_COMMENT["text"].replace("'", "&#39;"),
-            "textOriginal": FIRST_COMMENT["text"],
-            "authorDisplayName": FIRST_COMMENT["author"],
-            "publishedAt": FIRST_COMMENT["posted"],
-            "updatedAt": FIRST_COMMENT["posted"],
-        }
+        threads[0]["id"] = threads[0]["snippet"]["topLevelComment"]["id"] = FIRST_COMMENT
     return threads
 
 

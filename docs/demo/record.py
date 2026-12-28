@@ -166,7 +166,7 @@ def demo(r):
         "to comments.csv",
         1.2,
     )
-    run(r, "head -2 comments.csv", "@SanDiegoZoo", 3)
+    run(r, "head -2 comments.csv", "@slowbaud", 3)
     r.type(
         "socialreaper x user ExampleWorkshop posts --limit 1200 -o posts.jsonl "
         "--checkpoint posts.state"
