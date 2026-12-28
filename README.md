@@ -6,7 +6,9 @@
 
 socialreaper collects public data from social media platforms through their
 official APIs: Bluesky, Facebook, GitHub, Hacker News, Kick, Mastodon,
-Pinterest, Stack Exchange, Threads, Tumblr, Twitch, X, and YouTube.
+Pinterest, Stack Exchange, Threads, Tumblr, Twitch, X, and YouTube. The clients for
+Facebook and Threads follow Meta's documentation, and most of what they do has not
+been run against the live API.
 
 ![On the command line, socialreaper writes the comments on every video of a YouTube channel to a CSV file while a progress line counts them. It saves an X account's posts to a JSON Lines file with a checkpoint: it waits out the rate limit and stops at Ctrl-C, saving its progress, and the same command run again continues to the end. Then, in Python's asyncio REPL, it prints a Bluesky account's three newest posts, collects pins from Pinterest, livestreams on Kick, posts on a Mastodon hashtag and the top 30 Hacker News stories at the same time with asyncio.gather, and prints the top three stories](https://raw.githubusercontent.com/ScriptSmith/socialreaper/main/docs/demo.svg)
 
