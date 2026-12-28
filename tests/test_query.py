@@ -877,6 +877,22 @@ def new(item: dict[str, Any]) -> bool:
     return item["id"][:2] in ("p0", "p1", "p2")
 
 
+def test_a_query_with_a_checkpoint_file_cannot_start_elsewhere(tmp_path):
+    client, _, _ = toy()
+    posts = client.posts()
+    iterator = iter(posts)
+    next(iterator)
+    checkpoint = iterator.checkpoint
+    for both in (
+        lambda: posts.resume(checkpoint).resumable(tmp_path / "state"),
+        lambda: posts.resumable(tmp_path / "state").resume(checkpoint),
+    ):
+        with pytest.raises(ConfigurationError, match="cannot be combined"):
+            both()
+    # Without a checkpoint there is no place to start from but the file's.
+    assert len(posts.resume(None).resumable(tmp_path / "state").resume(None).collect()) == 5
+
+
 def test_take_while_stops_at_the_first_item_a_function_turns_down(collect):
     client, server, _ = toy(ToyServer(posts=20, page_size=2))
     query = client.posts().take_while(new)

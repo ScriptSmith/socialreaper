@@ -6,7 +6,8 @@
 
 - The writers raise `ConfigurationError` for a query from `resume()` if the file has
   something in it. They replaced it with only the items after the checkpoint, and those
-  of the first run were lost. Give `append=True`, or use `resumable()`.
+  of the first run were lost. Give `append=True`, or use `resumable()`. A query with both
+  `resume()` and `resumable()` is an error, since it did the same.
 - When `collect()` fails, `error.checkpoint` is where that call started, and `None` for
   the beginning. It was after the last item collected, so a query that resumed from it left
   out everything that `collect()` had dropped. The same goes for `acollect()`, `one()` and

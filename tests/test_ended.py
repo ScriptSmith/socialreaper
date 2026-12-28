@@ -574,8 +574,6 @@ def test_a_run_that_starts_from_a_checkpoint_counts_from_zero(iterate, tmp_path)
     file = tmp_path / "run.checkpoint"
     iterate(query.resumable(file))
     assert saved(file)["skipped"] == 2
-    iterate(query.resume(iterator.checkpoint).resumable(file))
-    assert saved(file)["skipped"] == 1
 
 
 def test_notes_pass_through_flows_driven_by_hand(iterate):

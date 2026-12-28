@@ -221,8 +221,8 @@ write_jsonl(query.resume(checkpoint), "comments.jsonl", append=True)
 `write_csv` needs `fields` for that, and `write_json` cannot add to a file.
 
 `resume()` takes the checkpoint and `resumable()` the path of a file that it
-keeps by itself. The two do not mix: the file of `resumable()` holds more than
-the checkpoint.
+keeps by itself. The file of `resumable()` holds more than the checkpoint, and a
+query cannot have both.
 
 The resumed query continues with the item after the last one you received.
 It fetches the page it stopped on again and leaves out the items it has

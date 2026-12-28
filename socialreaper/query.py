@@ -1518,6 +1518,11 @@ class _LeftOut:
         return cls(bool(data.get("capped")), int(data.get("skipped") or 0), first)
 
 
+_NOT_BOTH = (
+    "resume() and resumable() cannot be combined: a checkpoint file has a place of its own to "
+    "continue from. Use resumable() alone, from the first run on"
+)
+
 #: The version of the checkpoint file's format. Files of another version are refused.
 _FILE_VERSION = 4
 
@@ -2124,7 +2129,7 @@ class Query(Generic[T]):
             self._refuse_gaps(self._start, "start again without the checkpoint")
             return self._start, None
         file = _CheckpointFile(*self._file, _fingerprint(self), self._all_limits())
-        start = self._start if self._start is not None else file.load()
+        start = file.load()
         self._refuse_gaps(start, f"delete {file.path} to start again")
         return start, file
 
@@ -2329,7 +2334,7 @@ class Query(Generic[T]):
         a checkpoint file, give its path to :meth:`resumable`.
 
         :raises ConfigurationError: At once, if the checkpoint is a string or a
-            path. When iterated, if it is not one that this query makes, or if a
+            path, or if the query is :meth:`resumable`. When iterated, if it is not one that this query makes, or if a
             step has a higher limit than the one that made the query leave items
             out before the checkpoint.
         """
@@ -2339,6 +2344,8 @@ class Query(Generic[T]):
                 f"resume() takes a checkpoint, which is a dictionary, not a {kind}; to continue "
                 "from a checkpoint file, give its path to resumable()"
             )
+        if checkpoint is not None and self._file is not None:
+            raise ConfigurationError(_NOT_BOTH)
         query = self._copy(self._node)
         query._start = checkpoint
         return query
@@ -2378,6 +2385,8 @@ class Query(Generic[T]):
             step has a higher limit now, and the lower one has already made
             the query leave items out.
         """
+        if self._start is not None:
+            raise ConfigurationError(_NOT_BOTH)
         query = self._copy(self._node)
         query._file = (Path(path), max(0.0, every))
         return query
