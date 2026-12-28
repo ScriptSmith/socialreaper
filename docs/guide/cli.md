@@ -346,11 +346,11 @@ skipped again.
 ```
 
 It turns off the lines that ask nothing of you: how many items were written, that
-a run goes on from a checkpoint or had finished before, waits for a rate limit,
-and requests that were sent again. On a terminal it turns off the progress line. A
-run that fails still says why, how many items it wrote and how to go on. Skipped
-errors, a platform that may have more than it gives and paths of `--select` that no
-item had are still named. What you ask for by name shows as well: the log with `-v`,
+a run goes on from a checkpoint, waits for a rate limit, and requests that were sent
+again. On a terminal it turns off the progress line. A run that fails still says why,
+how many items it wrote and how to go on. One that collects nothing because its
+checkpoint is of a finished run says so too. Skipped errors, a platform that may have
+more than it gives and paths of `--select` that no item had are still named. What you ask for by name shows as well: the log with `-v`,
 and the progress line with `--progress always`.
 
 ## Exit status

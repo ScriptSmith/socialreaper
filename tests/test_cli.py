@@ -2342,10 +2342,16 @@ def test_quiet_says_nothing_when_all_is_well(tmp_path, monkeypatch, caplog, opti
     assert caplog.messages == ["toy: failed with 500; retrying in 1.0s"]
 
 
-def test_quiet_says_nothing_of_a_checkpoint_that_goes_well(tmp_path):
-    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
-    for more, count in ((["--total", "2"], 2), (["--total", "2"], 2), ([], 5), ([], 5)):
-        assert run(*argv, *more, "-q") == (0, "", "")
+def test_quiet_says_of_a_checkpoint_only_that_there_is_nothing_to_do(tmp_path):
+    argv = ["toy", "posts", "-o", "p.jsonl", "--checkpoint", "state.json", "-q"]
+    for more, count, says in (
+        (["--total", "2"], 2, "state.json records 2 items, which reaches --total 2;"),
+        ([], 5, "state.json records a finished run of this command;"),
+    ):
+        assert run(*argv, *more) == (0, "", "")
+        status, out, err = run(*argv, *more)
+        assert (status, out) == (0, "")
+        assert err.startswith(says)
         assert len(file_ids(tmp_path / "p.jsonl")) == count
 
 

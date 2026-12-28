@@ -2120,16 +2120,17 @@ def _run(
     before = file.before if file else 0
     skipped_before = iterator.skipped
     if file is not None and file.output_is_made:
+        # Also with --quiet: a job that runs this every day would never collect anything again.
         if _reaches(iterator.checkpoint, total):
-            tell(
+            stderr.write(
                 f"{checkpoint_path} records {_plural(before, 'item', 'items')}, which "
-                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more"
+                f"reaches {total_option} {total:,}; give a higher {total_option} to collect more\n"
             )
             return 0
         if iterator._finished:
-            tell(
+            stderr.write(
                 f"{checkpoint_path} records a finished run of this command; "
-                "delete it to run the command again"
+                "delete it to run the command again\n"
             )
             return 0
     if iterator.checkpoint is not None:
