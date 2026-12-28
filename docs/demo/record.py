@@ -12,8 +12,9 @@ News.
 
 It needs bwrap, which gives the sandbox its own /home and /tmp and no network; Python 3.14
 or later at /usr/bin/python3 (or named with --python, outside /home), whose REPL the demo
-types into; uv, which installs socialreaper from this checkout into a virtual environment
-for the sandbox; and npx, which runs svg-term-cli to turn the recording into an SVG.
+types into; jq in /usr/bin, which the demo runs; uv, which installs socialreaper from this
+checkout into a virtual environment for the sandbox; and npx, which runs svg-term-cli to turn
+the recording into an SVG.
 """
 
 import argparse
@@ -90,7 +91,13 @@ class Recorder:
                 return
             with self.lock:
                 now = round(time.monotonic() - self.start, 3)
-                self.events.append([now, "o", self.decoder.decode(data)])
+                text = self.decoder.decode(data)
+                # The REPL's redraw of a line can come in two pieces, the first without the
+                # cursor. They go into one frame, so that the cursor doesn't flicker.
+                if self.events and now - self.events[-1][0] < 0.01:
+                    self.events[-1][2] += text
+                else:
+                    self.events.append([now, "o", text])
                 self.stream.feed(data)
 
     def text(self):
@@ -155,10 +162,11 @@ def demo(r):
     time.sleep(0.6)
     run(
         r,
-        "socialreaper youtube channel @ExampleWorkshop videos comments -o comments.csv",
+        "socialreaper youtube channel @ExampleWorkshop videos comments --common -o comments.csv",
         "to comments.csv",
-        1.5,
+        1.2,
     )
+    run(r, "head -2 comments.csv", "@SanDiegoZoo", 3)
     r.type(
         "socialreaper x user ExampleWorkshop posts --limit 1200 -o posts.jsonl "
         "--checkpoint posts.state"
@@ -177,7 +185,13 @@ def demo(r):
     r.wait_for("continuing from")
     r.wait_for("items to posts.jsonl", times=2)
     r.wait_prompt(PROMPT)
-    time.sleep(2)
+    time.sleep(1.5)
+    run(
+        r,
+        "tail -1 posts.jsonl | jq '{created_at, text, likes: .public_metrics.like_count}'",
+        '"likes":',
+        3,
+    )
     # svg-term scrolls one line too few at the bottom of the screen, so the Python part
     # starts at the top and fits on it.
     r.send("\x0c")
@@ -205,22 +219,27 @@ def demo(r):
     time.sleep(1)
     line("from socialreaper import Bluesky, Pinterest, Kick, Mastodon, HackerNews", pause=0.5)
     block(
-        'for item in Bluesky().profile("workshop.example").posts(limit=3):',
-        'print(item["post"]["record"]["text"])',
+        'for post in Bluesky().profile("workshop.example").posts(limit=3).common():',
+        'print(post["text"])',
         "",
         pause=2,
     )
     block(
         "pins, streams, toots, stories = await asyncio.gather(",
-        "    Pinterest.from_env().pins().acollect(),",
+        "    Pinterest.from_env().pins().common().acollect(),",
         "Kick.from_env().livestreams(limit=50).acollect(),",
-        'Mastodon.from_env().hashtag("python", limit=100).acollect(),',
-        "HackerNews().top(limit=30).acollect(),",
+        'Mastodon.from_env().hashtag("python", limit=100).common().acollect(),',
+        "HackerNews().top(limit=30).common().acollect(),",
         "\x7f)",
         pause=0.6,
     )
     line("len(pins), len(streams), len(toots), len(stories)", pause=1.2)
-    block("for story in stories[:3]:", 'print(story["score"], story["title"])', "", pause=4.5)
+    block(
+        "for post in pins[0], toots[0], stories[0]:",
+        'print(post["platform"], post["author"], post["created_at"])',
+        "",
+        pause=4.5,
+    )
 
 
 def venv(root, python):
@@ -273,7 +292,7 @@ def draw_progress(svg):
     """Adds a bar below the terminal that fills as the recording plays, so that readers can see
     when it will start again. It takes as long as svg-term's animation, and starts with it."""
     text = svg.read_text()
-    duration = re.search(r"animation-duration:([\d.]+)s", text).group(1)
+    duration = re.search(r'\bdur="([\d.]+s)"', text).group(1)
     # The terminal is the <svg> with a viewBox; the bar goes 3 below it, as wide as its columns.
     term = re.search(r"<svg[^>]*viewBox[^>]*>", text).group(0)
 
@@ -282,12 +301,11 @@ def draw_progress(svg):
 
     scale = attr("width") / float(re.search(r'viewBox="0 0 ([\d.]+)', term).group(1))
     x, y, w, h = attr("x"), attr("y") + attr("height") + 3, COLS * CELL * scale, 3
+    rect = f'<rect x="{x:g}" y="{y:.2f}" width="{w:.2f}" height="{h}" rx="1.5"'
     bar = (
-        "<style>@keyframes progress{from{transform:scaleX(0)}to{transform:scaleX(1)}}"
-        f".progress{{animation:progress {duration}s linear infinite;transform-box:fill-box;transform-origin:0 0}}"
-        "</style>"
-        f'<rect x="{x:g}" y="{y:.2f}" width="{w:.2f}" height="{h}" rx="1.5" fill="rgb(55,61,71)"/>'
-        f'<rect class="progress" x="{x:g}" y="{y:.2f}" width="{w:.2f}" height="{h}" rx="1.5" fill="rgb(111,119,131)"/>'
+        f'{rect} fill="rgb(55,61,71)"/>{rect} fill="rgb(111,119,131)">'
+        f'<animate attributeName="width" from="0" to="{w:.2f}" dur="{duration}" repeatCount="indefinite"/>'
+        "</rect>"
     )
     end = text.rindex("</svg>")
     svg.write_text(text[:end] + bar + text[end:])
@@ -296,15 +314,10 @@ def draw_progress(svg):
 def compact(svg):
     """Rounds svg-term's coordinates to thousandths of a column or line and writes its
     references the short way, which makes the file about a third smaller and the picture
-    no different.
-
-    It also moves the cursor in column 0 to column 0. svg-term puts it a hair to the left,
-    which is inside the frame before, and Chromium draws it there as a thin line at the
-    right edge."""
+    no different."""
     text = re.sub(
         r'(?<=")-?\d+\.\d{4,}(?=")', lambda m: f"{float(m.group(0)):.3f}", svg.read_text()
     )
-    text = re.sub(r'(?<= x=")-0\.\d+(?=")', "0", text)
     svg.write_text(text.replace('<use xlink:href="', '<use href="').replace("></use>", "/>"))
 
 
@@ -346,6 +359,46 @@ def share(svg):
     svg.write_text(text.replace("</defs>", defined + "</defs>", 1))
 
 
+def stack(svg):
+    """Draws every frame in the same place, and animates which of them is shown. svg-term puts
+    them side by side and slides them past, so in a picture that is scaled each one starts at
+    another fraction of a pixel, and lines that don't change jump up and down. What doesn't
+    play animations shows the last frame.
+
+    svg-term's columns are a little wider than it takes them to be, so a full line is let out
+    over the edge of the terminal, into the window's margin."""
+    text = svg.read_text()
+    strip = re.search(r'<g class="(\w+)"><svg x="0" y="0" width="\d+">(.*)</svg></g>', text, re.S)
+    frames = re.findall(r'<svg x="\d+">(.*?)</svg>', strip.group(2), re.S)
+    rule = re.search(rf"\.{strip.group(1)}\{{animation-duration:([\d.]+s);[^}}]*\}}", text)
+    keyframes = re.search(r"@keyframes \w+\{((?:[^{}]*\{[^{}]*\})*)\}", text)
+    times = [float(percent) / 100 for percent in re.findall(r"([\d.]+)%\{", keyframes.group(1))]
+    if len(times) != len(frames):
+        sys.exit(f"svg-term made {len(frames)} frames but {len(times)} times for them")
+    shown = (
+        f'<use href="#f{len(frames) - 1}"><animate attributeName="href" calcMode="discrete" '
+        f'values="{";".join(f"#f{n}" for n in range(len(frames)))}" '
+        f'keyTimes="{";".join(f"{t:.4f}" for t in times)}" '
+        f'dur="{rule.group(1)}" repeatCount="indefinite"/></use>'
+    )
+    defined = "".join(f'<g id="f{n}">{frame}</g>' for n, frame in enumerate(frames))
+    text = text.replace(strip.group(0), shown).replace("</defs>", defined + "</defs>", 1)
+    text = text.replace(keyframes.group(0), "")
+    svg.write_text(text.replace(rule.group(0), "svg,symbol{overflow:visible}"))
+
+
+def draw(cast, out):
+    """Turns the asciicast into the SVG."""
+    # svg-term's optimizer gives different styles the same class name, so it is left out.
+    svg_term = ["npx", "-y", "svg-term-cli@2.1.1", "--in", str(cast), "--out", str(out), "--window"]
+    svg_term += ["--width", str(COLS), "--height", str(ROWS), "--no-optimize"]
+    subprocess.run(svg_term, check=True, env={**os.environ, "npm_config_loglevel": "error"})
+    compact(out)
+    share(out)
+    stack(out)
+    draw_progress(out)
+
+
 def record(work, environment, out, cast):
     root = work / "sandbox"
     r = Recorder(sandbox(root, environment), {"PATH": os.environ["PATH"]})
@@ -358,14 +411,7 @@ def record(work, environment, out, cast):
         event[2] = event[2].replace("\x1b[2m", "\x1b[38;2;111;119;131m")
     cast = cast or root / "demo.cast"
     r.save(cast)
-    # svg-term's optimizer gives different styles the same class name, so it is left out. Its
-    # frames are a column apart too few, which one more column than the recording makes up for.
-    svg_term = ["npx", "-y", "svg-term-cli@2.1.1", "--in", str(cast), "--out", str(out), "--window"]
-    svg_term += ["--width", str(COLS + 1), "--height", str(ROWS), "--no-optimize"]
-    subprocess.run(svg_term, check=True, env={**os.environ, "npm_config_loglevel": "error"})
-    compact(out)
-    share(out)
-    draw_progress(out)
+    draw(cast, out)
     sys.stdout.write(f"wrote {out}\n")
 
 
@@ -375,7 +421,7 @@ def main():
     parser.add_argument("--python", type=Path, default=python, help="the Python to run")
     parser.add_argument("--cast", type=Path, help="also keep the asciicast in this file")
     args = parser.parse_args()
-    for tool in ["bwrap", "npx", "uv"]:
+    for tool in ["bwrap", "jq", "npx", "uv"]:
         if not shutil.which(tool):
             sys.exit(f"{tool} isn't installed")
     version = subprocess.run(
