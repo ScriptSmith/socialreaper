@@ -514,6 +514,9 @@ def test_each_wait_for_a_rate_limit_is_logged_once(fetch, caplog):
         "toy: waiting 90s for the rate limit",
     ]
     assert clock.sleeps == [6.0, 12.0, 42.0, 90.0]
+    # Only a wait of a minute or more shows where logging is not set up.
+    levels = [record.levelno for record in caplog.records]
+    assert levels == [logging.INFO, logging.INFO, logging.INFO, logging.WARNING]
 
 
 def test_a_throttle_that_ends_the_run_is_not_logged_as_a_wait(caplog):

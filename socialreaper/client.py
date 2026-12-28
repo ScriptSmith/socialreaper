@@ -93,6 +93,9 @@ except metadata.PackageNotFoundError:  # pragma: no cover - running from a sourc
 #: Most redirects followed for one request, as many as httpx follows.
 MAX_REDIRECTS = 20
 
+#: The seconds from which a wait for a rate limit is logged as a warning. A script that
+#: says nothing for that long looks as if it hangs.
+_LONG_WAIT = 60
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -777,11 +780,12 @@ class Client:
             asked = self._clock()
             wait = self._limiter.acquire(asked, bucket)
             # A wait has one line. After a throttle it has one however short it is.
+            level = logging.WARNING if wait >= _LONG_WAIT else logging.INFO
             if just_throttled:
-                log.info("%s: throttled; waiting %.0fs", self.name, wait)
+                log.log(level, "%s: throttled; waiting %.0fs", self.name, wait)
                 just_throttled = False
             elif wait >= 5:
-                log.info("%s: waiting %.0fs for the rate limit", self.name, wait)
+                log.log(level, "%s: waiting %.0fs for the rate limit", self.name, wait)
             if wait > 0:
                 yield from self._pause(wait, "rate limit")
                 # Another request may have closed the window meanwhile. The

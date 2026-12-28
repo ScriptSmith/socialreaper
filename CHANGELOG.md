@@ -26,6 +26,9 @@
 - `-q` no longer hides that a run collected nothing because its checkpoint is of a finished
   run, or has reached `--total` already. A daily job with such a checkpoint did nothing from
   then on, and nobody was told.
+- A wait of a minute or more for a rate limit is logged as a warning, which Python prints
+  to standard error unless logging is set up otherwise. It can last 15 minutes, and a
+  script that waited looked as if it hung.
 
 ## 2.0.0b2 (2026-12-27)
 

@@ -2295,6 +2295,11 @@ def _announce_waits(client: Client, stderr: IO[str]) -> None:
     client._sleep = announced
 
 
+def _is_no_wait(record: logging.LogRecord) -> bool:
+    """Whether a line of the log is not about a wait, which has a line of its own here."""
+    return "waiting %" not in str(record.msg)
+
+
 def _is_no_retry(record: logging.LogRecord) -> bool:
     """Whether a line of the log is about something other than a request that is sent again."""
     return "retrying in" not in str(record.msg)
@@ -3098,8 +3103,10 @@ def _main(
             log.addHandler(handler)
         if settings.verbose:
             log.setLevel(logging.DEBUG if settings.verbose > 1 else logging.INFO)
-        elif settings.quiet:
-            log.addFilter(_is_no_retry)
+        else:
+            log.addFilter(_is_no_wait)
+            if settings.quiet:
+                log.addFilter(_is_no_retry)
         if settings.max_wait is not None:
             client.max_wait = None if settings.max_wait < 0 else settings.max_wait
         if query is not None:
@@ -3134,6 +3141,7 @@ def _main(
         if handler is not None:
             log.removeHandler(handler)
             log.setLevel(level)
+        log.removeFilter(_is_no_wait)
         log.removeFilter(_is_no_retry)
         if client is not None:
             client.close()

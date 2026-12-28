@@ -20,9 +20,9 @@ Before raising anything, a client:
   tokens. When the service that issues them is down or busy, that request
   is retried like any other.
 
-All of this is logged under the `socialreaper` logger: waits for rate limits
-and throttling at `INFO`, retries after a failure at `WARNING`, and every
-request at `DEBUG`. A parent that a query skips, a list that ends at a cap of the
+All of this is logged under the `socialreaper` logger: retries after a failure and
+waits of a minute or more at `WARNING`, shorter waits for rate limits and
+throttling at `INFO`, and every request at `DEBUG`. A parent that a query skips, a list that ends at a cap of the
 platform and a search that ran out of time are warnings too, and the query's iterator
 says the same afterwards (see [](resuming.md#why-a-run-stopped)). Python prints
 warnings to standard error even when logging is not set up. To see the rest:
