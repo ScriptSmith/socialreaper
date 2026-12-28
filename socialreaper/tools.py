@@ -172,6 +172,23 @@ def _checkpointed(
     return _Checkpointed(iterator, iterator._file)
 
 
+def _refuse_the_rest(
+    path: Path, iterator: QueryIterator[Any] | AsyncQueryIterator[Any] | None, adding: str
+) -> None:
+    """Refuse to replace what is in ``path`` with what a query from ``resume()`` still gives.
+
+    :param adding: How the writer adds to a file instead, for the error, if it can.
+    """
+    if iterator is None or iterator._file is not None or iterator._began[0] is None:
+        return
+    if path.is_file() and path.stat().st_size:
+        raise ConfigurationError(
+            f"{path} has something in it, and a query from resume() gives only the items after "
+            f"its checkpoint, which would replace it. {adding}Write them to another file, or use "
+            "resumable(), which adds to its file by itself."
+        )
+
+
 def _in_utf_8(path: Path, encoding: str) -> None:
     """Refuse to add to ``path`` in any encoding but UTF-8."""
     if codecs.lookup(encoding).name not in ("utf-8", "utf-8-sig"):
@@ -185,6 +202,8 @@ class _Writer:
     _lines: LateFile
     #: Whether an earlier run finished the query, so that the output is as it is to be.
     _done = False
+    #: How to add to a file, for an error that says so.
+    _adding = "Give append=True to add them. "
 
     def __init__(self, path: StrPath, checkpoint: _Checkpointed | None) -> None:
         self.path = Path(path)
@@ -278,8 +297,10 @@ class JsonlWriter(_Writer):
                 out.write(post)
 
     If something else has changed the file since the last run, that is a
-    :class:`~socialreaper.ConfigurationError` at once. :func:`write_jsonl`
-    does all this by itself.
+    :class:`~socialreaper.ConfigurationError` at once. So is a query from
+    :meth:`~socialreaper.Query.resume` for a file with something in it,
+    unless ``append`` is given, since it has only the items after its
+    checkpoint. :func:`write_jsonl` does all this by itself.
 
     :param path: The file to write.
     :param append: Add to an existing file instead of replacing it, in UTF-8.
@@ -301,6 +322,8 @@ class JsonlWriter(_Writer):
         super().__init__(path, None if is_special(Path(path)) else _checkpointed(iterator))
         self._encoding = encoding
         check_writable(self.path)
+        if not append:
+            _refuse_the_rest(self.path, iterator, self._adding)
         if append or self._checkpoint is not None:
             _in_utf_8(self.path, encoding)
         if self._checkpoint is not None and self._checkpoint.iterator._finished:
@@ -370,6 +393,8 @@ class _MadeAtEnd(_Writer):
     ) -> None:
         super().__init__(path, _checkpointed(iterator))
         self._encoding = encoding
+        if not append:
+            _refuse_the_rest(self.path, iterator, self._adding)
         self._special = self._open_special()
         # Whether the output has rows already, which stay.
         self._adds = (
@@ -578,7 +603,9 @@ class CsvWriter(_MadeAtEnd):
 
     If something else has changed the CSV since the last run, that is a
     :class:`~socialreaper.ConfigurationError` at once, and it stays as it is.
-    :func:`write_csv` does all this by itself.
+    So is a query from :meth:`~socialreaper.Query.resume` for a file with
+    something in it, unless ``append`` is given, since it has only the items
+    after its checkpoint. :func:`write_csv` does all this by itself.
 
     :param path: The file to write.
     :param fields: The columns, in order, each a key of the item or a path
@@ -599,6 +626,8 @@ class CsvWriter(_MadeAtEnd):
     :param iterator: The iterator of a resumable query whose items are
         written here, synchronous or asynchronous.
     """
+
+    _adding = "Give append=True and fields to add them. "
 
     def __init__(
         self,
@@ -692,6 +721,7 @@ class _ArrayWriter(_MadeAtEnd):
     """Writes items to a file as one JSON array."""
 
     _what = "items"
+    _adding = ""
 
     def __init__(
         self, path: StrPath, *, indent: int | None, iterator: QueryIterator[Any] | None
@@ -774,7 +804,9 @@ def write_json(items: Iterable[Any], path: StrPath, *, indent: int | None = 2) -
     with what was collected. If that is nothing, a file already at ``path``
     stays as it was. Until then the items wait in a temporary file, or in one
     beside the checkpoint file of a :meth:`~socialreaper.Query.resumable`
-    query, as for :class:`CsvWriter`. If the file cannot be written, for
+    query, as for :class:`CsvWriter`. A query from
+    :meth:`~socialreaper.Query.resume` is refused if the file has something in
+    it, since it has only the items after its checkpoint. If the file cannot be written, for
     example because the disk is full, the error says where they are.
     """
     iterator = iter(items)

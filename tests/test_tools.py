@@ -31,6 +31,7 @@ from socialreaper import (
     Retry,
     tools,
 )
+from socialreaper.query import DONE
 from socialreaper.testing import json_response
 from socialreaper.tools import (
     CsvWriter,
@@ -563,6 +564,56 @@ def test_a_selected_query_still_adds_to_its_file_when_it_continues(tmp_path):
 def test_a_json_array_is_made_again_when_a_query_continues(tmp_path):
     assert _interrupted(tmp_path, write_json, "items.json") == 4
     assert [item["id"] for item in json.loads((tmp_path / "items.json").read_text())] == EVERYTHING
+
+
+def _stopped_after_three(write, path):
+    """The query, its requests, and the checkpoint of a run that wrote three of five posts."""
+    client, server, _ = toy(ToyServer(posts=5, page_size=3), retry=Retry(attempts=0))
+    query = client.posts()
+
+    def fail_later(post):
+        server.failures = [500]
+        return post
+
+    with pytest.raises(ApiError) as caught:
+        write(query.map(fail_later), path)
+    server.failures.clear()
+    return query, server.paths, caught.value.checkpoint
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+@pytest.mark.parametrize("finished", [False, True])
+def test_the_rest_of_a_query_does_not_replace_what_the_file_has(tmp_path, write, name, finished):
+    path = tmp_path / name
+    query, requests, checkpoint = _stopped_after_three(write, path)
+    before, sent = path.read_bytes(), len(requests)
+    with pytest.raises(ConfigurationError, match=rf"{name} has something in it.*resumable\(\)"):
+        write(query.resume(dict(DONE) if finished else checkpoint), path)
+    assert path.read_bytes() == before
+    assert len(requests) == sent
+
+
+@pytest.mark.parametrize(("write", "name"), WRITERS)
+def test_the_rest_of_a_query_goes_into_a_file_of_its_own(tmp_path, write, name):
+    query, _, checkpoint = _stopped_after_three(write, tmp_path / name)
+    empty = tmp_path / f"empty-{name}"
+    empty.touch()
+    for path in (empty, tmp_path / f"new-{name}"):
+        assert write(query.resume(checkpoint), path) == 2
+    # Without a checkpoint to go on from, the query gives everything again.
+    assert write(query.resume(None), tmp_path / name) == 5
+
+
+def test_the_rest_of_a_query_is_added_with_append(tmp_path):
+    lines, table = tmp_path / "items.jsonl", tmp_path / "items.csv"
+    query, _, checkpoint = _stopped_after_three(write_jsonl, lines)
+    write_jsonl(query.resume(checkpoint), lines, append=True)
+    assert saved_ids(lines) == [f"p{n}" for n in range(5)]
+
+    write = partial(write_csv, fields=["id"])
+    query, _, checkpoint = _stopped_after_three(write, table)
+    write(query.resume(checkpoint), table, append=True)
+    assert saved_ids(table) == [f"p{n}" for n in range(5)]
 
 
 #: What a run of a collection does in a process of its own, killed after so many requests.

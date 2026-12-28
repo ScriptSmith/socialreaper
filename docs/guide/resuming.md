@@ -200,6 +200,17 @@ for comment in query.resume(checkpoint):
     save(comment)
 ```
 
+A query from `resume()` gives only the items that are still to come. The writers in
+`socialreaper.tools` refuse to replace a file that has something in it with those. Give
+them `append=True` to add the rest to what the first run wrote, or use `resumable()`,
+which does that by itself:
+
+```python
+write_jsonl(query.resume(checkpoint), "comments.jsonl", append=True)
+```
+
+`write_csv` needs `fields` for that, and `write_json` cannot add to a file.
+
 `resume()` takes the checkpoint and `resumable()` the path of a file that it
 keeps by itself. The two do not mix: the file of `resumable()` holds more than
 the checkpoint.

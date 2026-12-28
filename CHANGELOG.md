@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 (not released yet)
+
+### What breaks
+
+- The writers raise `ConfigurationError` for a query from `resume()` if the file has
+  something in it. They replaced it with only the items after the checkpoint, and those
+  of the first run were lost. Give `append=True`, or use `resumable()`.
+
 ## 2.0.0b2 (2026-12-27)
 
 Many names and rules change before 2.0 is final, so that every platform uses the same
