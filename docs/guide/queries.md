@@ -336,8 +336,11 @@ for status in statuses.take_while(lambda status: status["created_at"] >= "2026-1
 - On the posts of several accounts it ends the list of one account at its first old
   post, and goes on with the next account. After two steps, as in
   `.posts().comments()`, the comments of each post are a list.
-- Call it before a step that gives one item for each parent, such as `.thread()` on
-  Bluesky. After that step every list has one item, so it reads on like `where`.
+- On Stack Exchange, the parents of a step without a `limit` share a request, whose
+  items are one list. Give the step a `limit` for a list each.
+- Call it before a step that gives one item for each parent, such as `.authors()` on
+  Hacker News. Those items are in no order of their own, so it can end early or never.
+- `.limit()` goes after it if there are several accounts or other parents.
 - A `.resumable()` query whose lists it has ended is finished, and a later run
   collects nothing, also if the function would accept more by then.
 

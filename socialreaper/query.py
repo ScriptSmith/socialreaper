@@ -1033,8 +1033,8 @@ class Lookup(Node[U], Generic[T, U]):
                     end = step
                     break
                 place = step.state
-                if isinstance(step, Emit):
-                    latest = step.source
+                # The answer is to an item. After a place, a step in between can be at another.
+                latest = step.source if isinstance(step, Emit) else None
                 if isinstance(step, Emit) and latest not in over:
                     id = _plain(self.wants(step.value))
                     if id is not None and self._form(id) not in map(self._form, asked):
@@ -1277,7 +1277,6 @@ class Limited(Node[T]):
         if limit is not None and count >= limit:
             return state or {"inner": None, "count": 0}
         inner = self.node.flow(client, state.get("inner") if state else None)
-        before = state or {"inner": None, "count": 0}
         answer = None
         while True:
             emit = yield from _next(inner, answer=answer)
@@ -1288,11 +1287,7 @@ class Limited(Node[T]):
             answer = yield replace(emit, state=position)
             if limit is not None and count >= limit:
                 inner.close()
-                if position is DONE:
-                    return None
-                # A run with a higher limit is to turn that item down as well.
-                return before if answer is ENOUGH else position
-            before = position
+                return None if position is DONE else position
 
 
 @dataclass(frozen=True)
@@ -1382,11 +1377,20 @@ class TakeWhile(Node[T]):
 
 def _has_sources(node: Node[Any]) -> bool:
     """Whether the items of ``node`` are from a list for each parent, and not from one list."""
-    if isinstance(node, (Limited, Mapped, Filtered, TakeWhile, Ending, Skippable)):
-        return _has_sources(node.node)
-    if isinstance(node, Lookup):
-        return _has_sources(node.parent)
-    return isinstance(node, Nested) and node.key is not None
+    *_, last = _down(node)
+    return isinstance(last, Nested) and last.key is not None
+
+
+def _down(node: Node[Any]) -> Iterator[Node[Any]]:
+    """``node`` and what it takes its items from, down to the node that makes the lists."""
+    while True:
+        yield node
+        if isinstance(node, (Limited, Mapped, Filtered, TakeWhile, Ending, Skippable)):
+            node = node.node
+        elif isinstance(node, Lookup):
+            node = node.parent
+        else:
+            return
 
 
 def run_sync(steps: Generator[Effect | _Note, Any, R], client: Client) -> R:
@@ -2536,17 +2540,26 @@ class Query(Generic[T]):
 
         Each parent has a list of its own, as for the ``limit`` of a step: at
         the first old post of one account, the query goes on with the next
-        account. Lists of a single item have nothing to end, so after a step
-        that gives one item for each parent this reads on like :meth:`where`.
-        Call it before such a step. Parents that share a request have one list
-        between them.
+        account. Call it before a step that gives one item for each parent, such
+        as ``.authors()``: those items are in no order of their own, so it can
+        end early or never. Parents that share a request have one list between
+        them, as on Stack Exchange where the step has no ``limit``.
 
         Like :meth:`where`, it keeps the query's type and takes an ordinary
         function. A :meth:`resumable` query that has stopped this way has
         finished.
 
-        :raises ConfigurationError: As :meth:`where` does.
+        :raises ConfigurationError: As :meth:`where` does. Also after
+            :meth:`limit` if there are several parents, since that would count
+            the items that end their lists. Call :meth:`limit` after it.
         """
+        if _has_sources(self._node) and any(
+            isinstance(node, Limited) and node.limit is not None for node in _down(self._node)
+        ):
+            raise ConfigurationError(
+                "limit() goes after take_while() here: it counts the items of all parents, and "
+                "take_while() ends the list of each"
+            )
         return self._copy(TakeWhile(self._node, _test("take_while", keep)))
 
     def map(self, fn: Callable[[T], U]) -> Query[U]:

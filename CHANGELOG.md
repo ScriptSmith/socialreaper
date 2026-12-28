@@ -22,7 +22,8 @@
   Twitch, Kick, YouTube, Bluesky and Stack Exchange, said nothing.
 - `take_while()` after a step with several parents, such as the posts of several accounts,
   ends the list of one parent and goes on with the next. It ended the whole query at the
-  first old post of the first account.
+  first old post of the first account. `limit()` goes after it there, and before it is an
+  error.
 - `-q` no longer hides that a run collected nothing because its checkpoint is of a finished
   run, or has reached `--total` already. A daily job with such a checkpoint did nothing from
   then on, and nobody was told.

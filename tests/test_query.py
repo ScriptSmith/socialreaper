@@ -920,20 +920,33 @@ def test_take_while_ends_the_list_of_one_parent_and_goes_on_with_the_next(collec
     assert ids(collect(later.take_while(early))) == want[2:]
     assert ids(collect(comments.map(dict).take_while(early))) == want
     assert ids(collect(comments.take_while(early).take_while(bool).limit(4))) == want[:4]
-    # A limit before it counts the items that it turns down.
-    assert ids(collect(comments.limit(4).take_while(early))) == want[:2]
 
 
-def test_a_limit_before_take_while_can_go_up_after_an_item_that_was_turned_down():
-    client, _, _ = toy(ToyServer(posts=3, comments=3))
+def test_a_limit_over_several_lists_goes_after_take_while():
+    client, _, _ = toy()
+    comments = client.posts().comments()
+    looked_up = Query(client, Lookup(comments.limit(4)._node, Fixed, 2))
+    for query in (comments.limit(4), comments.limit(4).where(bool), looked_up):
+        with pytest.raises(ConfigurationError, match=r"limit\(\) goes after take_while\(\)"):
+            query.take_while(bool)
+    # These count in one list, or before the step that has several.
+    assert len(client.posts().limit(2).take_while(bool).collect()) == 2
+    assert client.posts().limit(2).comments().take_while(bool).collect()
 
-    def comments(limit: int) -> Query[Any]:
-        return client.posts().comments().limit(limit).take_while(lambda c: c["id"][3] == "0")
 
-    iterator = iter(comments(2))
-    assert ids(iterator) == ["p0c0"]
-    assert iterator.ended == "limit"
-    assert ids(comments(5).resume(iterator.checkpoint)) == ["p1c0", "p2c0"]
+def test_an_item_that_where_drops_does_not_end_the_list_of_its_parent(collect):
+    lists = {"a": [9, 8, 2, 1], "b": [7, 6, 5], "c": [7, 3], "d": [7, 6]}
+    client, _, _ = toy()
+    numbers = Nested(
+        Fixed([{"id": name} for name in lists]),
+        lambda item: Fixed([f"{item['id']}{n}" for n in lists[item["id"]]]),
+        key=lambda item: item["id"],
+    )
+    for size in (1, 2, 3, 4, 50):
+        kept = Query(client, numbers).where(lambda name: name[1] != "7")
+        lookup = Lookup(kept._node, lambda names: Fixed([{"id": name} for name in names]), size)
+        query = Query(client, lookup).take_while(lambda item: item["id"][1] > "4")
+        assert ids(collect(query)) == ["a9", "a8", "b6", "b5", "d6"], size
 
 
 @pytest.mark.parametrize("size", [1, 2, 3, 4, 50])
