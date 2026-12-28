@@ -868,10 +868,13 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path:
     :raises ConfigurationError: If the URL is malformed or has a password in it.
     :raises NetworkError: If the file did not arrive whole, or the server redirected to
         such a URL.
+
+    These errors name the URL without its query, which can have a token in it.
     """
     target = Path(path)
     if problem := url_problem(url):
         raise ConfigurationError(f"the URL {problem}")
+    named = Request.get(url.partition("?")[0])
 
     def check(request: httpx.Request) -> None:
         if problem := url_problem(str(request.url)):
@@ -886,12 +889,12 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path:
         ):
             if response.status_code != 200:
                 headers = Headers(response.headers.multi_items())
-                answer = Response(response.status_code, headers, b"", Request.from_url(url))
+                answer = Response(response.status_code, headers, b"", named)
                 kind = ResponseError if response.status_code < 400 else None
                 raise Client()._failure(answer, kind, message="the download failed")
             with replacing(target, "wb") as file:
                 for chunk in response.iter_bytes():
                     file.write(chunk)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        raise NetworkError(f"{type(exc).__name__}: {exc}", request=Request.from_url(url)) from exc
+        raise NetworkError(f"{type(exc).__name__}: {exc}", request=named) from exc
     return target

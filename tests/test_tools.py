@@ -432,14 +432,14 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", "/image.png")
             self.end_headers()
-        elif self.path == "/cut":
+        elif self.path.partition("?")[0] == "/cut":
             # Announces more than it sends, as when the connection drops.
             self.send_response(200)
             self.send_header("Content-Length", "100000")
             self.end_headers()
             self.wfile.write(b"x" * 1000)
         else:
-            status = self.path.removeprefix("/status/")
+            status = self.path.partition("?")[0].removeprefix("/status/")
             self.send_response(int(status) if status.isdigit() else 404)
             self.send_header("Retry-After", "7")
             self.end_headers()
@@ -499,6 +499,14 @@ def test_a_download_that_fails_keeps_the_file_that_was_there(tmp_path, file_serv
         download(f"{file_server}/missing", path)
     assert path.read_bytes() == b"the earlier download"
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_the_errors_of_a_download_leave_out_the_query_of_the_url(tmp_path, file_server):
+    for path in ("status/404", "cut"):
+        with pytest.raises(ApiError) as caught:
+            download(f"{file_server}/{path}?access_token=s3cret", tmp_path / "a.png")
+        assert f"[GET {file_server}/{path}]" in str(caught.value)
+        assert "s3cret" not in repr(caught.value.request) + str(caught.value)
 
 
 def test_a_download_keeps_the_permissions_and_the_link_of_the_earlier_one(tmp_path, file_server):
