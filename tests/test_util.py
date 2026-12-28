@@ -297,7 +297,7 @@ NAMED = {
     "kick user": lambda typed, **kw: Kick("i", "s", **kw).user(typed),
     "kick users": lambda typed, **kw: Kick("i", "s", **kw).users(typed),
     "kick category": lambda typed, **kw: Kick("i", "s", **kw).category(typed),
-    "kick categories": lambda typed, **kw: Kick("i", "s", **kw).categories(typed),
+    "kick categories": lambda typed, **kw: Kick("i", "s", **kw).search_categories(typed),
     "kick categories by id": lambda typed, **kw: Kick("i", "s", **kw).categories(ids=[typed]),
     "kick streams category": lambda typed, **kw: Kick("i", "s", **kw).livestreams(
         category_id=typed
@@ -601,7 +601,10 @@ def test_twitch_takes_lists_with_commas(start, sent):
             {"language_code": ["en", "de"]},
         ),
         # The names of categories can have commas in them.
-        (lambda client: client.categories("Warhammer 40,000"), {"name": ["Warhammer 40,000"]}),
+        (
+            lambda client: client.search_categories("Warhammer 40,000"),
+            {"name": ["Warhammer 40,000"]},
+        ),
     ],
 )
 def test_kick_takes_lists_with_commas(start, sent):

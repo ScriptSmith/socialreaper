@@ -29,6 +29,8 @@
 - A wait of a minute or more for a rate limit is logged as a warning, which Python prints
   to standard error unless logging is set up otherwise. It can last 15 minutes, and a
   script that waited looked as if it hung.
+- On Kick, `search_categories(query)` finds categories by name, as on Twitch.
+  `categories()` takes no name any more, and lists them all or looks up `ids`.
 
 ## 2.0.0b2 (2026-12-27)
 

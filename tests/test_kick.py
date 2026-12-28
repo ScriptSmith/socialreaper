@@ -190,7 +190,7 @@ def test_categories_follow_pages_and_resume(kick, collect):
 
 
 def test_category_search_and_lookup(kick, first, collect):
-    found = collect(kick.categories("chess", limit=3))
+    found = collect(kick.search_categories("chess", limit=3))
     assert len(found) == 3
     assert all("chess" in category["name"].lower() for category in found)
     # Kick's tag filter has no keyword: what it matches is not documented,
@@ -328,8 +328,9 @@ def test_credentials_and_arguments_are_checked():
         client.channel()
     with pytest.raises(ConfigurationError):
         client.channel("someone", id=1)
-    with pytest.raises(ConfigurationError):
-        client.categories("chess", ids=[1])
+    for nothing in ("", [], [""]):
+        with pytest.raises(ConfigurationError):
+            client.search_categories(nothing)
     with pytest.raises(ConfigurationError):
         client.livestreams(category_id=1, broadcaster_user_id=2)
 
@@ -474,7 +475,7 @@ def test_the_page_size_follows_the_limit():
 def test_filters_are_sent_as_repeated_parameters():
     client, transport = offline(TOKEN, ok([]), ok([]))
     client.livestreams(category_id=[15, 68], language="en", limit=3).collect()
-    client.categories(["chess", "rust"], limit=3, params={"tag": "IRL"}).collect()
+    client.search_categories(["chess", "rust"], limit=3, params={"tag": "IRL"}).collect()
     assert path(transport.requests[1]) == "v2/livestreams"
     assert transport.requests[1].params == {
         "limit": "3",
@@ -622,5 +623,5 @@ def test_query_types():
     assert isinstance(client.user(1).channels(), Channels)
     assert isinstance(client.users([1]).livestreams(), Livestreams)
     assert isinstance(client.livestreams().categories(), Categories)
-    assert isinstance(client.categories("chess").livestreams(), Livestreams)
+    assert isinstance(client.search_categories("chess").livestreams(), Livestreams)
     assert isinstance(client.category(1).livestreams().channels().categories(), Categories)

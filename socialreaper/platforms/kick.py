@@ -9,7 +9,7 @@ follower lists, and no search for channels.
 ::
 
     kick = Kick(client_id="...", client_secret="...")
-    for stream in kick.categories("chess").livestreams(limit=50):
+    for stream in kick.search_categories("chess").livestreams(limit=50):
         print(stream["channel"]["slug"], stream["viewer_count"])
 """
 
@@ -214,7 +214,7 @@ class Kick(Client):
 
     On the command line::
 
-        socialreaper kick categories chess livestreams --limit 20
+        socialreaper kick search-categories chess livestreams --limit 20
 
     :param client_id: The app's client id.
     :param client_secret: The app's client secret. The client uses the two to
@@ -409,8 +409,8 @@ class Kick(Client):
     def category(self, id: int | str, /, *, params: Mapping[str, Any] = {}) -> Categories:
         """One category by id.
 
-        :param id: The category's numeric id. :meth:`categories` finds it by
-            name.
+        :param id: The category's numeric id. :meth:`search_categories` finds
+            it by name.
         :raises NotFoundError: When iterated, if there is no such category.
         """
         node = self._one(
@@ -419,34 +419,40 @@ class Kick(Client):
         return Categories(self, node, known=Fixed([{"id": id}]))
 
     def categories(
-        self,
-        name: Many = None,
-        *,
-        ids: Ids = None,
-        limit: int | None = None,
-        params: Mapping[str, Any] = {},
+        self, *, ids: Ids = None, limit: int | None = None, params: Mapping[str, Any] = {}
     ) -> Categories:
-        """Categories, in order of id: all of them, those found by name, or a lookup by id.
+        """Categories, in order of id: all of them, or a lookup by id.
 
         Kick also takes a ``tag`` parameter here. What it matches is not
         documented, and it can return categories that do not list the tag, so it
         is not among the arguments here. It can be given in ``params``.
 
-        :param name: Only categories whose name starts with this text, or with
-            any of several. Case is ignored. Kick asks for at least three
-            characters.
         :param ids: Only the categories with these ids. Unknown ones are left
-            out. Cannot be combined with ``name``.
+            out. :meth:`search_categories` finds categories by name.
         :param limit: Most categories to return.
         """
-        names = filled_list(name)
         if ids is not None:
-            if names:
-                raise ConfigurationError("ids cannot be combined with name")
             node = self._lookup(CATEGORIES, "id", split_list(ids), CATEGORY_BATCH, params)
             return Categories(self, Limited(node, limit))
-        filters = {"name": names or None, **params}
-        return Categories(self, self._list(CATEGORIES, limit, filters))
+        return Categories(self, self._list(CATEGORIES, limit, params))
+
+    def search_categories(
+        self,
+        query: str | Iterable[str],
+        *,
+        limit: int | None = None,
+        params: Mapping[str, Any] = {},
+    ) -> Categories:
+        """Categories whose name starts with ``query``, in order of id.
+
+        :param query: The start of a name, or of any of several. Case is
+            ignored. Kick asks for at least three characters.
+        :param limit: Most categories to return.
+        """
+        names = filled_list(query)
+        if not names:
+            raise ConfigurationError("give the start of a name to search for")
+        return Categories(self, self._list(CATEGORIES, limit, {"name": names, **params}))
 
     def livestreams(
         self,

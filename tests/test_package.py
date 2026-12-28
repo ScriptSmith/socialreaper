@@ -247,7 +247,7 @@ def test_steps_that_take_several_values_take_them_as_words():
         "github users",
         "hackernews items",
         "hackernews users",
-        "kick categories",
+        "kick search_categories",
         "kick channels",
         "kick users",
         "mastodon accounts",
@@ -279,7 +279,6 @@ def test_what_a_step_starts_from_is_given_by_position_only():
         "pinterest trending_keywords(region)",
         "stackexchange similar(title)",
         # These can be given an id or another name by keyword instead.
-        "kick categories(name)",
         "kick channel(slug)",
         "kick channels(slugs)",
         "mastodon account(account)",

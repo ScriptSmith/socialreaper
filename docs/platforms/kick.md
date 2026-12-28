@@ -51,7 +51,7 @@ The livestreams in every category whose name starts with "chess", with the
 category each one came from:
 
 ```python
-streams = kick.categories("chess").livestreams(limit=20).with_parent("category_id")
+streams = kick.search_categories("chess").livestreams(limit=20).with_parent("category_id")
 for stream in streams:
     print(stream["category"]["name"], stream["channel"]["slug"], stream["viewer_count"])
 ```
@@ -86,7 +86,7 @@ ranked = sorted(kick.livestreams(), key=lambda stream: stream["viewer_count"], r
 | --- | --- |
 | `channel(slug)`, `channel(id=...)`, `channels(slugs, ids=...)` | channels |
 | `user(id)`, `users(ids)` | users |
-| `category(id)`, `categories(name, ids=...)` | categories |
+| `category(id)`, `categories(ids=...)`, `search_categories(query)` | categories |
 | `livestreams(category_id=, language=, broadcaster_user_id=)` | livestreams |
 | `livestream_stats()` | one item, `{"total_count": ...}` |
 
@@ -99,7 +99,7 @@ ranked = sorted(kick.livestreams(), key=lambda stream: stream["viewer_count"], r
 
 A channel is named by its slug, with or without an `@`, or by its address,
 `https://kick.com/<slug>`. Users and categories are named by their ids, which
-are not in any address. `categories(name)` finds the id of a category.
+are not in any address. `search_categories(query)` finds the id of a category.
 
 A channel and its user are two views of one account: a channel's
 `broadcaster_user_id` is its user's `user_id`. Ids are user ids throughout;
@@ -111,9 +111,9 @@ be looked up by name, so to get from a name to a user start from the channel:
 when only their edges are used. Edges from several items look them up
 together: 50 channels or users, 100 livestreams or 25 categories per request.
 
-`categories()` and `livestreams()` take `limit`, the most items to return.
-Each request asks for as many as `limit` needs, up to 1,000. The client's
-`page_size` option sets a lower cap.
+`categories()`, `search_categories()` and `livestreams()` take `limit`, the most
+items to return. Each request asks for as many as `limit` needs, up to 1,000. The
+client's `page_size` option sets a lower cap.
 
 ### Other endpoints
 
@@ -158,7 +158,7 @@ through it use Kick's default page size.
   livestreams come after the group before's, so the list as a whole is not
   longest-running first. With a `limit`, the later groups may never be asked
   for.
-- `categories(name)` matches the start of a name, ignoring case: `"chess"`
+- `search_categories(query)` matches the start of a name, ignoring case: `"chess"`
   finds "Chess Arena" but `"chatting"` does not find "Just Chatting". Kick also
   has a `tag` filter, which can be passed as
   `categories(params={"tag": "..."})`. What it matches is not documented, and it

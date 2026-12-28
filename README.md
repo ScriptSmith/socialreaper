@@ -43,7 +43,7 @@ From the command line:
 socialreaper youtube search chess --limit 10 comments --limit 100 -o youtube.jsonl
 socialreaper x search "#chess" --limit 100 -o x.jsonl
 socialreaper bluesky search "#chess" --limit 100 -o bluesky.jsonl
-socialreaper kick categories chess livestreams --limit 50 -o kick.jsonl
+socialreaper kick search-categories chess livestreams --limit 50 -o kick.jsonl
 socialreaper twitch game Chess clips --limit 100 --select title,view_count,url -o clips.csv
 ```
 
@@ -117,7 +117,7 @@ kick = Kick.from_env()
 
 categories = [
     *twitch.search_categories("chess", limit=20).map(lambda game: {"platform": "twitch", **game}),
-    *kick.categories("chess", limit=20).map(lambda category: {"platform": "kick", **category}),
+    *kick.search_categories("chess", limit=20).map(lambda game: {"platform": "kick", **game}),
 ]
 write_json(categories, "categories.json")
 write_csv(categories, "categories.csv")
