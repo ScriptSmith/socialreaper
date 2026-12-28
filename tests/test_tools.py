@@ -26,9 +26,13 @@ import pytest
 from socialreaper import (
     ApiError,
     ConfigurationError,
+    ForbiddenError,
     NetworkError,
     NotFoundError,
+    RateLimitError,
+    ResponseError,
     Retry,
+    ServerError,
     tools,
 )
 from socialreaper.query import DONE
@@ -435,7 +439,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"x" * 1000)
         else:
-            self.send_response(404)
+            status = self.path.removeprefix("/status/")
+            self.send_response(int(status) if status.isdigit() else 404)
+            self.send_header("Retry-After", "7")
             self.end_headers()
 
     def log_message(self, *args):
@@ -458,10 +464,28 @@ def test_download_into_a_new_folder(tmp_path, file_server):
     assert saved.read_bytes() == b"\x89PNG fake image bytes"
 
 
-def test_download_follows_redirects_and_skips_missing_files(tmp_path, file_server):
+def test_download_follows_redirects(tmp_path, file_server):
     assert download(f"{file_server}/moved", tmp_path / "b.png").exists()
-    assert download(f"{file_server}/missing", tmp_path / "c.png") is None
-    assert not (tmp_path / "c.png").exists()
+
+
+@pytest.mark.parametrize(
+    ("status", "error"),
+    [
+        (204, ResponseError),
+        (403, ForbiddenError),
+        (404, NotFoundError),
+        (429, RateLimitError),
+        (503, ServerError),
+    ],
+)
+def test_a_download_that_is_refused_raises_what_a_client_would(
+    tmp_path, file_server, status, error
+):
+    with pytest.raises(error, match=rf"the download failed \(HTTP {status}.*/status/") as caught:
+        download(f"{file_server}/status/{status}", tmp_path / "folder" / "c.png")
+    assert type(caught.value) is error
+    assert (caught.value.status, caught.value.retry_after) == (status, 7.0)
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_download_that_fails_keeps_the_file_that_was_there(tmp_path, file_server):
@@ -471,7 +495,8 @@ def test_a_download_that_fails_keeps_the_file_that_was_there(tmp_path, file_serv
         download(f"{file_server}/cut", path)
     assert caught.value.request is not None
     assert caught.value.request.url == f"{file_server}/cut"
-    assert download(f"{file_server}/missing", path) is None
+    with pytest.raises(NotFoundError):
+        download(f"{file_server}/missing", path)
     assert path.read_bytes() == b"the earlier download"
     assert list(tmp_path.iterdir()) == [path]
 

@@ -11,6 +11,8 @@
   the beginning. It was after the last item collected, so a query that resumed from it left
   out everything that `collect()` had dropped. The same goes for `acollect()`, `one()` and
   `aone()`.
+- `tools.download()` raises an `ApiError` if the server answers with anything but 200, such
+  as `NotFoundError` for a 404. It returned `None`, which was easy to miss.
 
 ## 2.0.0b2 (2026-12-27)
 

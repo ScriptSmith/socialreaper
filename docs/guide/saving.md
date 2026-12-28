@@ -201,8 +201,21 @@ from socialreaper.tools import download
 download(video["thumbnail_url"], "thumbnails/video.jpg")
 ```
 
-It returns `None` if the server answers with anything but 200. The file
-appears at the path only once all of it has arrived. A download that fails
+It returns the path, and raises an {class}`~socialreaper.ApiError` if the server answers
+with anything but 200, of the same class as for any other request. Images and videos
+are deleted over time, so a loop over many of them should go past those that are gone:
+
+```python
+from socialreaper import NotFoundError
+
+for video in videos:
+    try:
+        download(video["thumbnail_url"], f"thumbnails/{video['id']}.jpg")
+    except NotFoundError as error:
+        print(error)
+```
+
+The file appears at the path only once all of it has arrived. A download that fails
 part way raises {class}`~socialreaper.NetworkError` and leaves a file already
 at the path as it was. No client sends the request, so a failed download is
 not retried.

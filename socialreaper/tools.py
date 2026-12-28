@@ -29,9 +29,10 @@ from typing import IO, TYPE_CHECKING, Any
 
 import httpx
 
-from .exceptions import ConfigurationError, NetworkError
+from .client import Client
+from .exceptions import ConfigurationError, NetworkError, ResponseError
 from .files import LateFile, check_writable, ends_line, is_special, replacing
-from .http import Request, url_problem
+from .http import Headers, Request, Response, url_problem
 from .query import AsyncQueryIterator, QueryIterator
 from .util import get
 
@@ -845,7 +846,7 @@ def _json_text(
     return text
 
 
-def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
+def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path:
     """Download a file, such as an image or video an item links to.
 
     The file is written to a temporary file beside ``path``, which takes its
@@ -859,7 +860,11 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
     :param url: The address of the file.
     :param path: Where to save it. Missing directories are created.
     :param timeout: Seconds to wait for the server.
-    :return: The path written, or ``None`` if the server did not answer 200.
+    :return: The path written.
+    :raises ApiError: If the server answers with anything but 200. The class goes
+        by the status, as for any request: :class:`~socialreaper.NotFoundError`
+        for a file that is gone, :class:`~socialreaper.RateLimitError` with its
+        ``retry_after`` for a 429, :class:`~socialreaper.ServerError` for a 503.
     :raises ConfigurationError: If the URL is malformed or has a password in it.
     :raises NetworkError: If the file did not arrive whole, or the server redirected to
         such a URL.
@@ -880,7 +885,10 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path | None:
             client.stream("GET", url) as response,
         ):
             if response.status_code != 200:
-                return None
+                headers = Headers(response.headers.multi_items())
+                answer = Response(response.status_code, headers, b"", Request.from_url(url))
+                kind = ResponseError if response.status_code < 400 else None
+                raise Client()._failure(answer, kind, message="the download failed")
             with replacing(target, "wb") as file:
                 for chunk in response.iter_bytes():
                     file.write(chunk)
