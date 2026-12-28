@@ -200,6 +200,10 @@ for comment in query.resume(checkpoint):
     save(comment)
 ```
 
+This needs a loop that keeps each item as it comes. If `collect()` fails, you get none of
+the items, and the checkpoint of its error is where that `collect()` started, which is
+`None` for the beginning. `resume(None)` starts there.
+
 A query from `resume()` gives only the items that are still to come. The writers in
 `socialreaper.tools` refuse to replace a file that has something in it with those. Give
 them `append=True` to add the rest to what the first run wrote, or use `resumable()`,

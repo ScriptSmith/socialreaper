@@ -509,8 +509,10 @@ def test_a_spent_quota_is_not_waited_out():
         page({"question_id": 1}, more=True, quota_remaining=0),
         error(502, "throttle_violation", "Violation of backoff parameter"),
     )
+    iterator = iter(client.questions())
+    next(iterator)
     with pytest.raises(QuotaExceededError) as caught:
-        client.questions().collect()
+        next(iterator)
     assert caught.value.code == 502
     assert caught.value.checkpoint is not None
     assert sleeps(client) == []

@@ -1803,12 +1803,17 @@ class _Cursor(Generic[T]):
 
     @contextlib.contextmanager
     def _all_or_nothing(self) -> Generator[None]:
-        """Save no place until the block ends, for items that the caller gets only then."""
+        """Save no place until the block ends, for items that the caller gets only then.
+
+        An error in it has the place that this run started from.
+        """
         if self._file is not None:
             self._file.every = math.inf
         try:
             yield
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, ApiError):
+                exc.checkpoint = self._began[0]
             self._take_back()
             raise
 
@@ -2123,8 +2128,10 @@ class Query(Generic[T]):
     def collect(self) -> list[T]:
         """Collect every item into a list.
 
-        If that fails, you get none of them, so a :meth:`resumable` query starts
-        the next run where this one did.
+        If that fails, you get none of them. The checkpoint of the error is
+        then where this call started, or ``None`` for the beginning, and a
+        :meth:`resumable` query starts the next run there too. Use a loop or
+        a writer to keep what was collected before an error.
         """
         iterator = iter(self)
         with iterator._all_or_nothing():
@@ -2166,7 +2173,9 @@ class Query(Generic[T]):
         """
         iterator = iter(self._without_file())
         try:
-            return self._only(list(itertools.islice(iterator, 2)))
+            with iterator._all_or_nothing():
+                found = list(itertools.islice(iterator, 2))
+            return self._only(found)
         finally:
             iterator.close()
 
@@ -2175,10 +2184,11 @@ class Query(Generic[T]):
         iterator = self._without_file().__aiter__()
         found: list[T] = []
         try:
-            async for item in iterator:
-                found.append(item)
-                if len(found) > 1:
-                    break
+            with iterator._all_or_nothing():
+                async for item in iterator:
+                    found.append(item)
+                    if len(found) > 1:
+                        break
             return self._only(found)
         finally:
             iterator.close()

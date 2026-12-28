@@ -169,8 +169,8 @@ The options have these names now:
 
 1.x printed errors and raised an `IterError`, and 0.3 printed them and gave
 them as the last item. 2.0 raises them, and retries what is worth retrying
-first. An error raised part way through a collection carries a checkpoint, so
-nothing already collected is lost; see [](guide/resuming.md).
+first. An error raised part way through a loop or a writer carries a checkpoint, from
+which the query continues after the items you have; see [](guide/resuming.md).
 
 ## Behaviour that changed
 

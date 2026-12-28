@@ -197,4 +197,5 @@ refuses to send a request, the `NetworkError` says so without showing the
 value, and the request is not retried.
 
 An error raised while iterating a query also carries `error.checkpoint`, from
-which the query can continue. See [](resuming.md).
+which the query can continue. `collect()` gives you nothing when it fails, so the
+checkpoint of its error is where it started. See [](resuming.md).
