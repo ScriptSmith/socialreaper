@@ -49,7 +49,7 @@ The job posts in December 2026's "Who is hiring?" thread, which are its
 top-level comments, without the deleted ones:
 
 ```python
-for post in hn.item(50716606).comments(direct=True):
+for post in hn.item(50716606).replies():
     if not post.get("deleted") and not post.get("dead"):
         print(post["by"], post["text"][:80])
 ```
@@ -93,7 +93,7 @@ async for comment in hn.user("jl").submissions(limit=10).comments(limit=20):
 
 | From | Edges |
 | --- | --- |
-| items | `comments(direct=)`, `conversation()`, `authors()` |
+| items | `comments()`, `replies()`, `conversation()`, `authors()` |
 | users | `submissions()` |
 
 The lists, `search()` and the edges other than `authors()` take `limit`. The
@@ -132,7 +132,7 @@ There are two ways to get the comments under an item.
 `comments()` reads them from the official API, one request each, depth first
 in the order the site shows them: a comment, the replies under it, then the
 next comment. It includes dead and deleted comments, and the replies under a
-deleted one. `direct=True` stops at the replies to the item itself. A thread
+deleted one. `replies()` gives only the replies to the item itself. A thread
 of a thousand comments takes a thousand requests, which the official API
 allows, but it takes a while. A checkpoint holds the ids still to visit, so a
 collection that stops can resume without repeating any request.

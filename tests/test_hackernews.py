@@ -167,7 +167,7 @@ def test_comments_come_in_thread_order(hn, first, collect):
 def test_comments_limit_and_direct_replies(hn, first, collect):
     story = first(hn.item(STORY))
     assert len(collect(hn.item(STORY).comments(limit=2))) == 2
-    direct = collect(hn.item(STORY).comments(direct=True))
+    direct = collect(hn.item(STORY).replies())
     assert [comment["id"] for comment in direct] == story["kids"]
     assert all(comment["parent"] == STORY for comment in direct)
 
@@ -538,7 +538,8 @@ def test_comments_walk_the_thread_depth_first():
     }
     client, transport = routed(answers)
     assert [c["id"] for c in client.item(1).comments()] == [2, 4, 5, 3]
-    assert [c["id"] for c in client.item(1).comments(direct=True)] == [2, 3]
+    assert [c["id"] for c in client.item(1).replies()] == [2, 3]
+    assert [c["id"] for c in client.item(1).replies().replies()] == [4]
 
     client, transport = routed(answers)
     assert [c["id"] for c in client.item(1).comments(limit=2)] == [2, 4]

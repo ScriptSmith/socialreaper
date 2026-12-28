@@ -35,6 +35,8 @@
   `exclude="reposts"` on X, Mastodon and Bluesky. On Mastodon it replaces
   `exclude_replies=True` and `exclude_reblogs=True`, and on Bluesky the filters
   `posts_no_replies` and `posts_and_replies_only`. Another word in it is an error.
+- On Hacker News, `replies()` gives the direct replies to an item, as on the other
+  platforms. It replaces `comments(direct=True)`.
 
 ## 2.0.0b2 (2026-12-27)
 

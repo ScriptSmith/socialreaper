@@ -118,9 +118,7 @@ class Items(_Query):
     def _key(self, item: Item) -> Any:
         return _item_id(item)
 
-    def comments(
-        self, *, limit: int | None = None, direct: bool = False, params: Mapping[str, Any] = {}
-    ) -> Items:
+    def comments(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """Every comment under each item, in the order Hacker News shows them.
 
         The comments come from the official API, one request each, depth
@@ -128,12 +126,23 @@ class Items(_Query):
         Dead and deleted comments are included as the API returns them, with
         ``dead`` or ``deleted`` set to true; a deleted one has no ``by`` or
         ``text``. Replies to a deleted comment are still collected. For a
-        long thread, :meth:`conversation` is much faster.
+        long thread, :meth:`conversation` is much faster, and for the
+        comments on the item itself there is :meth:`replies`.
 
         :param limit: Most comments per item. The requests stop there too.
-        :param direct: Only the replies to the item itself, without the replies to those.
         """
-        return self._each(lambda item: Limited(_Walk(item, direct, params), limit), Items)
+        return self._each(lambda item: Limited(_Walk(item, False, params), limit), Items)
+
+    def replies(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
+        """The direct replies to each item, not the replies to those.
+
+        Those of a story are its top-level comments. They come from the
+        official API as in :meth:`comments`, one request each, in the order
+        Hacker News shows them.
+
+        :param limit: Most replies per item. The requests stop there too.
+        """
+        return self._each(lambda item: Limited(_Walk(item, True, params), limit), Items)
 
     def conversation(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Items:
         """Every comment under each item, from the search API in one request per item.
