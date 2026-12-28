@@ -10,7 +10,8 @@ Two older versions are in use, and their names differ. 1.0.3 is what
 of 1.x asked for to run its examples. The tables say which of them a name is
 from.
 
-If you have used 2.0.0b1, only [the last section](#from-200b1) is for you.
+If you have used a beta of 2.0, only the last sections are for you:
+[](#from-200b1) and [](#from-200b2).
 
 ## Staying on the old version
 
@@ -23,7 +24,9 @@ pip install "socialreaper==0.3.0"
 ```
 
 On Python 3.10 and later, `tools.flatten` fails with an `AttributeError` in
-both, and so do `CSV` and `to_csv`, which use it.
+both, and so do `CSV` and `to_csv`, which use it. In 1.0.3 the methods that go
+through several lists, such as `page_posts_comments()`, use it too and fail in the
+same way. The old versions need Python 3.9 or earlier for these.
 
 ## In short
 
@@ -157,7 +160,7 @@ The options have these names now:
 | `file_name="data.csv"` | `filename="data.csv"` | `path`, which has no default |
 | `field_names=[...]` | `field_names=[...]` | `fields=[...]`, each a path such as `"user.name"` |
 | `write_headers=False` | `write_headers=False` | `headers=False` |
-| `append=True` | `append=True` | `append=True` |
+| `append=True` | `append=True` | `append=True`, which needs `fields` |
 | `flat=False` | `flat=False` | `flat=False` |
 | `encoding=` | | `encoding=` |
 | `fill_gaps=` | | Always. A value that an item does not have is an empty cell. |
@@ -208,3 +211,25 @@ On X, `params` takes the names that the API has. `poll_fields=["options"]` becom
 
 On the command line `-P first=50` works as before. `-P` with the name of one of the
 step's options is no longer refused: it goes to the API under that name.
+
+## From 2.0.0b2
+
+These have other names or arguments now:
+
+| 2.0.0b2 | 2.0 |
+| --- | --- |
+| `kick.categories("chess")` | `kick.search_categories("chess")` |
+| `statuses(exclude_replies=True)` on Mastodon | `statuses(exclude="replies")` |
+| `statuses(exclude_reblogs=True)` on Mastodon | `statuses(exclude="reposts")` |
+| `posts(filter="posts_no_replies")` on Bluesky | `posts(exclude="replies")` |
+| `posts(filter="posts_and_replies_only")` on Bluesky | `posts(exclude="reposts")` |
+| `comments(direct=True)` on Hacker News | `replies()` |
+| `x.paginate(path)`, and `x.call(...)` for a list | The same with `limit=` |
+
+These have the same name and do something else:
+
+- `tools.download()` raises an error where it returned `None`.
+- After a failed `collect()`, `error.checkpoint` is where that `collect()` started.
+- `take_while()` on the posts of several accounts goes on with the next account.
+
+The [changelog](changelog.md) has the rest.

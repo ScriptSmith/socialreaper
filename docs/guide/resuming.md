@@ -133,6 +133,11 @@ numbers given as limits can change between runs, and so can the client's
 `page_size`, the functions given to `map`, `where` and `take_while`, and the paths
 given to `select`.
 
+So can what is skipped. If every run stops at the same item, because it was deleted or
+made private, add {meth}`~socialreaper.Query.skip_errors` to the query, or
+`--skip-errors` to the command. The checkpoint file still belongs to it, and the
+run goes on after that item.
+
 The credentials of the client can change too, so a collection continues after you
 have renewed a token. One that is typed into the query, in `params=`, in `headers=`
 or as an argument of a step, is a part of the query like any other value, and a new
@@ -231,7 +236,7 @@ retries from the last checkpoint, so a loop can wait and carry on:
 
 ```python
 import time
-from socialreaper import RateLimitError
+from socialreaper import QuotaExceededError, RateLimitError
 
 iterator = iter(query)
 while True:
@@ -239,11 +244,17 @@ while True:
         item = next(iterator)
     except StopIteration:
         break
+    except QuotaExceededError:
+        raise
     except RateLimitError as error:
         time.sleep(error.retry_after or 60)
         continue
     save(item)
 ```
+
+A {class}`~socialreaper.QuotaExceededError` is a `RateLimitError` too, but it lasts
+until a daily or monthly quota resets, or until you buy more credits on X. A loop that
+waited a minute for it would not end.
 
 ## Saving checkpoints yourself
 
