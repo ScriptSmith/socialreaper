@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import functools
 import gc
+import itertools
 import json
 import os
 import subprocess
@@ -898,11 +899,69 @@ def test_take_while_works_with_limits_and_further_steps(collect):
     server.paths.clear()
     assert ids(collect(posts.comments(limit=1))) == ["p0c0", "p1c0", "p2c0"]
     assert "/posts/p3/comments" not in server.paths
-    # The comments on all posts are one list, which ends at the first that is turned down.
-    comments = client.posts().comments().take_while(lambda c: c["id"] != "p1c1")
-    for named in (comments.with_parent("of"), comments):
-        assert ids(collect(named)) == ["p0c0", "p0c1", "p1c0"]
-    assert collect(comments.with_parent("of"))[-1]["of"] == "p1"
+
+
+def test_take_while_ends_the_list_of_one_parent_and_goes_on_with_the_next(collect):
+    client, server, _ = toy(ToyServer(posts=3, comments=5, page_size=2))
+    first_three = {"p0": 1, "p1": 0, "p2": 5}
+
+    def early(comment: dict[str, Any]) -> bool:
+        return int(comment["id"][3]) < first_three[comment["id"][:2]]
+
+    comments = client.posts().comments()
+    want = ["p0c0", "p2c0", "p2c1", "p2c2", "p2c3", "p2c4"]
+    assert ids(collect(comments.take_while(early))) == want
+    # One page each of the lists that end on it, and all three of the last.
+    asked = [path for path in server.paths if "comments" in path]
+    assert [sum(name in path for path in asked) for name in ("p0", "p1", "p2")] == [1, 1, 3]
+    named = collect(comments.take_while(early).with_parent("of"))
+    assert [comment["of"] for comment in named] == ["p0", *["p2"] * 5]
+    later = comments.where(lambda comment: comment["id"][3] != "0")
+    assert ids(collect(later.take_while(early))) == want[2:]
+    assert ids(collect(comments.map(dict).take_while(early))) == want
+    assert ids(collect(comments.take_while(early).take_while(bool).limit(4))) == want[:4]
+    # A limit before it counts the items that it turns down.
+    assert ids(collect(comments.limit(4).take_while(early))) == want[:2]
+
+
+def test_a_limit_before_take_while_can_go_up_after_an_item_that_was_turned_down():
+    client, _, _ = toy(ToyServer(posts=3, comments=3))
+
+    def comments(limit: int) -> Query[Any]:
+        return client.posts().comments().limit(limit).take_while(lambda c: c["id"][3] == "0")
+
+    iterator = iter(comments(2))
+    assert ids(iterator) == ["p0c0"]
+    assert iterator.ended == "limit"
+    assert ids(comments(5).resume(iterator.checkpoint)) == ["p1c0", "p2c0"]
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 4, 50])
+def test_take_while_after_a_lookup_ends_the_list_that_the_object_is_from(collect, size):
+    lists = {"a": [9, 8, 3, 2, 1], "b": [2], "c": [], "d": [7, 6, 5], "e": [4, 9]}
+    asked: list[str] = []
+
+    def fetch(names: list[str]) -> Node[Any]:
+        asked.extend(names)
+        return Fixed([{"id": name, "n": int(name[1])} for name in names])
+
+    client, _, _ = toy()
+    numbers = Nested(
+        Fixed([{"id": name} for name in lists]),
+        lambda item: Fixed([f"{item['id']}{n}" for n in lists[item["id"]]]),
+        key=lambda item: item["id"],
+    )
+    query = Query(client, Lookup(numbers, fetch, size)).take_while(lambda item: item["n"] > 4)
+    want = ["a9", "a8", "d7", "d6", "d5"]
+    assert ids(collect(query)) == want
+    if size == 1:
+        assert set(asked) == {*want, "a3", "b2", "e4"}
+    for taken in range(len(want) + 1):
+        iterator = iter(query)
+        first = ids(itertools.islice(iterator, taken))
+        rest = ids(query.resume(iterator.checkpoint))
+        # The ids in a checkpoint do not say which list they are from.
+        assert [name for name in first + rest if name != "e9"] == want, taken
 
 
 def test_a_query_that_take_while_stopped_is_finished(tmp_path):

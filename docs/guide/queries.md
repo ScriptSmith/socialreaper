@@ -316,7 +316,7 @@ A step's own `limit` counts the items before `where` tests them, and a
 `.limit()` after `where` counts the items it keeps.
 
 `where` reads the list to its end, because an item to keep can come after any
-number of others. {meth}`~socialreaper.Query.take_while` stops at the first item
+number of others. {meth}`~socialreaper.Query.take_while` ends a list at the first item
 that its function does not accept and requests nothing after it. Use it on a
 list that is sorted newest first and has no date filter, such as an account's
 statuses on Mastodon, a user's submissions on Hacker News or an account's posts
@@ -328,15 +328,17 @@ for status in statuses.take_while(lambda status: status["created_at"] >= "2026-1
     ...
 ```
 
-- An item that is out of order stops it too. On some lists that is a pinned
+- An item that is out of order ends the list too. On some lists that is a pinned
   post, which comes first however old it is, and nothing after it is read. Let
   the function accept pinned posts, or leave them out of the list. On Bluesky
   they are left out unless you ask for them with `include_pins=True`. The
   `reason` of one then has a `$type` that ends in `reasonPin`.
-- On the posts of several accounts it stops at the first old post of the first
-  account, and the other accounts are left out. Make a query for each account
-  instead.
-- A `.resumable()` query that it has stopped is finished, and a later run
+- On the posts of several accounts it ends the list of one account at its first old
+  post, and goes on with the next account. After two steps, as in
+  `.posts().comments()`, the comments of each post are a list.
+- Call it before a step that gives one item for each parent, such as `.thread()` on
+  Bluesky. After that step every list has one item, so it reads on like `where`.
+- A `.resumable()` query whose lists it has ended is finished, and a later run
   collects nothing, also if the function would accept more by then.
 
 The result of each is still a query, which a generator expression around the

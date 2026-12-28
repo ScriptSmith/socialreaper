@@ -184,10 +184,16 @@ def _fits(state: State | None, step: str, keys: frozenset[str], required: str) -
 
 @dataclass(frozen=True, slots=True)
 class Emit(Generic[T]):
-    """An item produced by a flow, with the checkpoint to continue after it."""
+    """An item produced by a flow, with the checkpoint to continue after it.
+
+    Where a step has a list for each parent, ``source`` stands for the one that the
+    item is from. Whoever takes the item can answer it with ``ENOUGH``, and gets no
+    more of that list.
+    """
 
     value: T
     state: State
+    source: object = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,18 +270,30 @@ class _End:
     state: State | None = None
 
 
+class _Answer(Enum):
+    """What can be sent into a flow after an item."""
+
+    ENOUGH = "enough"
+
+
+#: The item was turned down, and so is the rest of its list.
+ENOUGH: Final = _Answer.ENOUGH
+
+
 def _next(
     flow: Flow[T],
     before: Callable[[], None] | None = None,
     note: Callable[[_Note], None] | None = None,
+    answer: _Answer | None = None,
 ) -> Generator[Effect | _Note, Any, Emit[T] | Place | _End]:
     """Run ``flow`` up to its next item or place, or to its end.
 
     :param before: Called once, before the first effect is passed on, if
         the item needs one.
     :param note: Takes the notes, which are passed on like effects without it.
+    :param answer: What to answer the item before with.
     """
-    result: Any = None
+    result: Any = answer
     error: BaseException | None = None
     while True:
         try:
@@ -856,6 +874,7 @@ class Nested(Node[U], Generic[T, U]):
             # The parents' own list can be past a place that ``start`` is still before.
             passed = _lowest(cut, _cuts(after))
             children = node.flow(client, place["child"] if place else None)
+            source = object()
             try:
                 while True:
                     produced = yield from _next(children)
@@ -875,7 +894,9 @@ class Nested(Node[U], Generic[T, U]):
                     value = produced.value
                     if self.parent_key and self.key and not self.batch and isinstance(value, dict):
                         value = cast("U", self._with_parent(value, self.key(values[0])))
-                    yield Emit(value, position)
+                    if (yield Emit(value, position, source)) is ENOUGH:
+                        children.close()
+                        break
             except ApiError as exc:
                 if not _skips(self.skip, exc):
                     raise
@@ -962,6 +983,10 @@ class Lookup(Node[U], Generic[T, U]):
     there again. ``skip`` is as in :class:`Nested`, for one request. If the
     parents fail before there are ``size`` of them, the objects of those taken
     so far come first, as with a batch there.
+
+    One request can have ids from the lists of several parents. An object that is
+    turned down with ``ENOUGH`` ends those that its id is from. The ids of a
+    checkpoint do not say where they are from, so there it ends nothing.
     """
 
     parent: Node[T]
@@ -988,12 +1013,17 @@ class Lookup(Node[U], Generic[T, U]):
         asked: list[Any] | None = state.get("asked") if state else []
         parents = self.parent.flow(client, place)
         end: _End | None = None
+        # The lists that each id of a request is from, and those that have been ended.
+        sources: dict[str | None, set[object]] = {}
+        over: set[object] = set()
+        latest: object = None
         while end is None:
             asked = None if asked is None else list(asked)
             problem: ApiError | None = None
             while asked is not None and len(asked) < self.size:
                 try:
-                    step = yield from _next(parents)
+                    answer = ENOUGH if latest in over else None
+                    step = yield from _next(parents, answer=answer)
                 except ApiError as exc:
                     if not left or isinstance(exc, _NO_USE_ASKING):
                         raise
@@ -1004,10 +1034,14 @@ class Lookup(Node[U], Generic[T, U]):
                     break
                 place = step.state
                 if isinstance(step, Emit):
+                    latest = step.source
+                if isinstance(step, Emit) and latest not in over:
                     id = _plain(self.wants(step.value))
                     if id is not None and self._form(id) not in map(self._form, asked):
                         left.append(id)
                     asked.append(id)
+                    if latest is not None and id is not None:
+                        sources.setdefault(self._form(id), set()).add(latest)
                 yield Place(self._place(place, left, asked))
             else:
                 asked = None
@@ -1025,7 +1059,14 @@ class Lookup(Node[U], Generic[T, U]):
                             got = {self._form(id) for id in (has if type(has) is tuple else [has])}
                             left = [id for id in left if self._form(id) not in got]
                             expected = 0 if got == {None} else expected - 1
-                            yield Emit(produced.value, self._place(place, left, asked))
+                            source = set().union(*(sources.get(form, ()) for form in got))
+                            if source and source <= over:
+                                continue
+                            state = self._place(place, left, asked)
+                            one = next(iter(source), None)
+                            if (yield Emit(produced.value, state, one)) is ENOUGH:
+                                over |= source
+                                left = [id for id in left if not self._is_over(id, sources, over)]
                     if left and expected > 0:
                         raise _not_found(client, left)
                 except ApiError as exc:
@@ -1033,6 +1074,7 @@ class Lookup(Node[U], Generic[T, U]):
                         raise
                     yield _pass_over(client, exc, self.cap, left)
                 left = []
+                sources.clear()
                 yield Place(self._place(place, left, asked))
             if problem is not None:
                 raise problem
@@ -1042,6 +1084,13 @@ class Lookup(Node[U], Generic[T, U]):
 
     def _form(self, id: Any) -> str | None:
         return None if id is None else self.same(str(id))
+
+    def _is_over(
+        self, id: Any, sources: Mapping[str | None, set[object]], over: set[object]
+    ) -> bool:
+        """Whether every list that an id is from has been ended."""
+        found = sources.get(self._form(id))
+        return bool(found) and found <= over
 
     @staticmethod
     def _place(parent: State | None, left: list[Any], asked: list[Any] | None) -> State:
@@ -1228,16 +1277,22 @@ class Limited(Node[T]):
         if limit is not None and count >= limit:
             return state or {"inner": None, "count": 0}
         inner = self.node.flow(client, state.get("inner") if state else None)
+        before = state or {"inner": None, "count": 0}
+        answer = None
         while True:
-            emit = yield from _next(inner)
+            emit = yield from _next(inner, answer=answer)
             if isinstance(emit, _End):
                 return None if emit.state is None else {"inner": emit.state, "count": count}
             count += isinstance(emit, Emit)
             position = DONE if _is_done(emit.state) else {"inner": emit.state, "count": count}
-            yield replace(emit, state=position)
+            answer = yield replace(emit, state=position)
             if limit is not None and count >= limit:
                 inner.close()
-                return None if position is DONE else position
+                if position is DONE:
+                    return None
+                # A run with a higher limit is to turn that item down as well.
+                return before if answer is ENOUGH else position
+            before = position
 
 
 @dataclass(frozen=True)
@@ -1258,11 +1313,14 @@ class Mapped(Node[U], Generic[T, U]):
 
     def flow(self, client: Client, state: State | None) -> Flow[U]:
         inner = self.node.flow(client, state)
+        answer = None
         while True:
-            emit = yield from _next(inner)
+            emit = yield from _next(inner, answer=answer)
             if isinstance(emit, _End):
                 return emit.state
-            yield emit if isinstance(emit, Place) else Emit(self.fn(emit.value), emit.state)
+            if isinstance(emit, Emit):
+                emit = Emit(self.fn(emit.value), emit.state, emit.source)
+            answer = yield emit
 
 
 @dataclass(frozen=True)
@@ -1277,22 +1335,23 @@ class Filtered(Node[T]):
 
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         inner = self.node.flow(client, state)
+        answer = None
         while True:
-            emit = yield from _next(inner)
+            emit = yield from _next(inner, answer=answer)
             if isinstance(emit, _End):
                 return emit.state
-            if isinstance(emit, Place) or self.keep(emit.value):
-                yield emit
-            else:
-                yield Place(emit.state)
+            keeps = isinstance(emit, Place) or self.keep(emit.value)
+            answer = yield emit if keeps else Place(emit.state)
 
 
 @dataclass(frozen=True)
 class TakeWhile(Node[T]):
     """Another node's items up to the first that ``keep`` turns down.
 
-    The flow has nothing more after that. If a limit has cut short a list that
-    it went past, it returns the place before that item all the same, as
+    If the items are from a list for each parent, that ends the list which the
+    item is from, and those of the parents after it follow. The flow has nothing
+    more after the end of its only list. If a limit has cut short a list that it
+    went past, it returns the place before that item all the same, as
     :class:`Nested` does, so that :class:`Query` can refuse a higher limit.
     """
 
@@ -1305,15 +1364,29 @@ class TakeWhile(Node[T]):
     def flow(self, client: Client, state: State | None) -> Flow[T]:
         inner = self.node.flow(client, state)
         place = state
+        goes_on = _has_sources(self.node)
+        answer = None
         while True:
-            step = yield from _next(inner)
+            step = yield from _next(inner, answer=answer)
             if isinstance(step, _End):
                 return step.state
             if isinstance(step, Emit) and not self.keep(step.value):
+                if goes_on:
+                    answer = ENOUGH
+                    continue
                 inner.close()
                 return place if _cuts(step.state) else None
             place = step.state
-            yield step
+            answer = yield step
+
+
+def _has_sources(node: Node[Any]) -> bool:
+    """Whether the items of ``node`` are from a list for each parent, and not from one list."""
+    if isinstance(node, (Limited, Mapped, Filtered, TakeWhile, Ending, Skippable)):
+        return _has_sources(node.node)
+    if isinstance(node, Lookup):
+        return _has_sources(node.parent)
+    return isinstance(node, Nested) and node.key is not None
 
 
 def run_sync(steps: Generator[Effect | _Note, Any, R], client: Client) -> R:
@@ -2447,9 +2520,9 @@ class Query(Generic[T]):
         return self._copy(Filtered(self._node, _test("where", keep)))
 
     def take_while(self, keep: Callable[[T], bool]) -> Self:
-        """The items up to the first that ``keep`` returns false for.
+        """The items of each list up to the first that ``keep`` returns false for.
 
-        The query ends there and requests no further pages. That suits a list
+        The list ends there and no further pages are requested. That suits one
         that is sorted newest first and has no date filter, such as an
         account's statuses on Mastodon, where :meth:`where` would read the
         account's whole history::
@@ -2457,13 +2530,16 @@ class Query(Generic[T]):
             statuses = mastodon.account("Mastodon").statuses()
             recent = statuses.take_while(lambda status: status["created_at"] >= "2026-11-01")
 
-        An item that is out of order ends the query too. A pinned post at the
+        An item that is out of order ends the list too. A pinned post at the
         top of a list, which can be old, ends it at once unless ``keep``
         accepts it.
 
-        The items of all parents are one list here: at the first old post of
-        one account, the accounts after it are left out as well. Make a query
-        for each account instead.
+        Each parent has a list of its own, as for the ``limit`` of a step: at
+        the first old post of one account, the query goes on with the next
+        account. Lists of a single item have nothing to end, so after a step
+        that gives one item for each parent this reads on like :meth:`where`.
+        Call it before such a step. Parents that share a request have one list
+        between them.
 
         Like :meth:`where`, it keeps the query's type and takes an ordinary
         function. A :meth:`resumable` query that has stopped this way has

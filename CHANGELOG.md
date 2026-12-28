@@ -20,6 +20,9 @@
   left out with a warning on every platform. `iterator.skipped` counts it, and
   `raise_errors()` makes it a `NotFoundError`. Lookups of many in one request, as on X,
   Twitch, Kick, YouTube, Bluesky and Stack Exchange, said nothing.
+- `take_while()` after a step with several parents, such as the posts of several accounts,
+  ends the list of one parent and goes on with the next. It ended the whole query at the
+  first old post of the first account.
 
 ## 2.0.0b2 (2026-12-27)
 
