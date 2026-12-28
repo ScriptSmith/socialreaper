@@ -134,9 +134,7 @@ def test_missing_account(mastodon, first):
 
 
 def test_account_statuses_follow_pages(pairs, collect):
-    statuses = collect(
-        pairs.account("Mastodon").statuses(exclude_replies=True, exclude_reblogs=True, limit=3)
-    )
+    statuses = collect(pairs.account("Mastodon").statuses(exclude="replies, reposts", limit=3))
     assert len(statuses) == 3
     assert all(status["account"]["id"] == MASTODON for status in statuses)
     assert all(status["reblog"] is None for status in statuses)

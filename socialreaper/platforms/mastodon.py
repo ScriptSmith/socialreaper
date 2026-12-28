@@ -58,6 +58,7 @@ from ..query import (
 from ..ratelimit import RateLimit
 from ..util import (
     address,
+    excluded,
     filled,
     handle,
     link_header,
@@ -113,8 +114,7 @@ class Accounts(_Query):
         self,
         *,
         limit: int | None = None,
-        exclude_replies: bool = False,
-        exclude_reblogs: bool = False,
+        exclude: Many = None,
         only_media: bool = False,
         pinned: bool = False,
         tagged: str | None = None,
@@ -128,17 +128,18 @@ class Accounts(_Query):
         gives a single page: the statuses that come right after that id.
 
         :param limit: Most statuses per account.
-        :param exclude_replies: Leave out replies to other accounts.
-        :param exclude_reblogs: Leave out boosts.
+        :param exclude: Leave out ``replies`` to other accounts, ``reposts``,
+            which Mastodon calls boosts, or both.
         :param only_media: Only statuses with media attached.
         :param pinned: Only the statuses pinned to the profile.
         :param tagged: Only statuses with this hashtag.
         """
         client = self._client
+        kinds = excluded(exclude)
         options = {
             **_flags(
-                exclude_replies=exclude_replies,
-                exclude_reblogs=exclude_reblogs,
+                exclude_replies="replies" in kinds,
+                exclude_reblogs="reposts" in kinds,
                 only_media=only_media,
                 pinned=pinned,
             ),

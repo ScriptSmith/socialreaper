@@ -221,7 +221,7 @@ twitch.streams(language="en", params={"first": 50})  # `first` is Twitch's own p
 
 - A parameter is sent under the name you give it, and nothing checks that the
   API knows that name. An argument that the step does not have, such as
-  `exclude_replys` or another platform's `start_time`, is a `TypeError`.
+  `excludes` or another platform's `start_time`, is a `TypeError`.
 - If `params` has the API's own name for something that an argument also sets,
   the one in `params` wins. Its value is not converted: Stack Exchange's own
   `{"fromdate": 1767225600}` works, but a `datetime` has to be given as `since`.

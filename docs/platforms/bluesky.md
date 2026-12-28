@@ -90,7 +90,7 @@ An account that Bluesky does not host logs in at its own server:
 An account's 50 most recent posts, without its replies:
 
 ```python
-for item in bluesky.profile("bsky.app").posts(filter="posts_no_replies", limit=50):
+for item in bluesky.profile("bsky.app").posts(exclude="replies", limit=50):
     post = item["post"]
     print(post["record"]["createdAt"], post["likeCount"], post["record"]["text"])
 ```
@@ -151,7 +151,7 @@ async for post in bluesky.search("atproto", language="en", since="2026-11-01", u
 
 | From | Edges |
 | --- | --- |
-| profiles | `posts()`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
+| profiles | `posts(exclude=, filter=, include_pins=)`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
 | posts | `replies()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
 | feeds | `posts()` |
 | lists | `members()`, `posts()` |

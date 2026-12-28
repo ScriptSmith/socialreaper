@@ -54,6 +54,7 @@ from ..query import (
 from ..ratelimit import RateLimit
 from ..util import (
     When,
+    excluded,
     get,
     handle,
     listify,
@@ -189,11 +190,14 @@ class Users(_Query):
         """
         client = self._client
         refuse_empty(since_id=since_id, until_id=until_id)
+        kinds = excluded(exclude)
         options = _options(
             {
                 # The API has kept the old word for reposts here.
                 "exclude": [
-                    "retweets" if kind == "reposts" else kind for kind in split_list(exclude)
+                    "retweets" if kind == "reposts" else kind
+                    for kind in ("reposts", "replies")
+                    if kind in kinds
                 ],
                 "start_time": rfc3339(since),
                 "end_time": rfc3339(until),

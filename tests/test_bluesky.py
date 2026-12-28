@@ -189,7 +189,7 @@ def test_missing_items(bluesky, first):
 
 
 def test_profile_posts_follow_pages(paged, collect):
-    items = collect(paged.profile("atproto.com").posts(limit=3, filter="posts_no_replies"))
+    items = collect(paged.profile("atproto.com").posts(limit=3, exclude="replies"))
     assert len(items) == 3
     assert len({item["post"]["uri"] for item in items}) == 3
     post = items[0]["post"]
@@ -269,7 +269,7 @@ def test_search_users(bluesky, collect):
 def test_profile_posts_chain_to_likes(bluesky, collect):
     likes = collect(
         bluesky.profile("atproto.com")
-        .posts(limit=2, filter="posts_no_replies")
+        .posts(limit=2, exclude="replies")
         .likes(limit=2)
         .with_parent("post")
     )

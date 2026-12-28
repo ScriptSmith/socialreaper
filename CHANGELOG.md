@@ -31,6 +31,10 @@
   script that waited looked as if it hung.
 - On Kick, `search_categories(query)` finds categories by name, as on Twitch.
   `categories()` takes no name any more, and lists them all or looks up `ids`.
+- An account's posts without its replies or its reposts are `exclude="replies"` and
+  `exclude="reposts"` on X, Mastodon and Bluesky. On Mastodon it replaces
+  `exclude_replies=True` and `exclude_reblogs=True`, and on Bluesky the filters
+  `posts_no_replies` and `posts_and_replies_only`. Another word in it is an error.
 
 ## 2.0.0b2 (2026-12-27)
 

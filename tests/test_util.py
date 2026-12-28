@@ -553,6 +553,52 @@ COMMA_LISTS = {
 }
 
 
+#: The posts of an account, and what is sent to leave out its replies and its reposts.
+EXCLUDING = {
+    "bluesky": (
+        lambda exclude, **kw: Bluesky(**kw).profile("a.test").posts(exclude=exclude),
+        {"filter": "posts_no_replies"},
+        {"filter": "posts_and_replies_only"},
+    ),
+    "mastodon": (
+        lambda exclude, **kw: Mastodon("m.test", **kw).account(id=1).statuses(exclude=exclude),
+        {"exclude_replies": "true"},
+        {"exclude_reblogs": "true"},
+    ),
+    "x": (
+        lambda exclude, **kw: X("t", **kw).user(id=1).posts(limit=5, exclude=exclude),
+        {"exclude": "replies"},
+        {"exclude": "retweets"},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", EXCLUDING)
+def test_replies_and_reposts_are_excluded_in_the_same_words(name):
+    start, *both = EXCLUDING[name]
+
+    def sent(exclude):
+        transport = MockTransport([json_response([] if name == "mastodon" else {})])
+        start(exclude, transport=transport).collect()
+        return dict(transport.requests[0].params)
+
+    everything = sent(None)
+    for word, expected in zip(("replies", "reposts"), both, strict=True):
+        assert sent(word) == {**everything, **expected}
+        assert sent([word]) == sent(word)
+    for other in ("reblogs", "retweets", "Replies", ["replies", "quotes"]):
+        with pytest.raises(ConfigurationError, match="exclude takes replies and reposts, not"):
+            start(other)
+
+
+def test_bluesky_leaves_out_one_kind_of_post_in_one_request():
+    profile = Bluesky().profile("a.test")
+    with pytest.raises(ConfigurationError, match=r"not both.*where\(\)"):
+        profile.posts(exclude="replies, reposts")
+    with pytest.raises(ConfigurationError, match="cannot be combined"):
+        profile.posts(exclude="replies", filter="posts_with_media")
+
+
 @pytest.mark.parametrize(("start", "sent"), COMMA_LISTS.values(), ids=COMMA_LISTS)
 def test_ids_codes_and_tags_can_have_commas_between_them(start, sent):
     transport = MockTransport([json_response({})])

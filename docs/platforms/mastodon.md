@@ -55,7 +55,7 @@ by everyone at your IP address.
 The 200 most recent posts of an account, without replies and boosts:
 
 ```python
-statuses = masto.account("Mastodon").statuses(exclude_replies=True, exclude_reblogs=True, limit=200)
+statuses = masto.account("Mastodon").statuses(exclude=["replies", "reposts"], limit=200)
 for status in statuses:
     print(status["created_at"], status["url"], status["favourites_count"])
 ```
@@ -88,7 +88,7 @@ for post in posts:
 The accounts that boosted an account's recent posts, asynchronously:
 
 ```python
-boosters = masto.account("Mastodon").statuses(exclude_reblogs=True, limit=10).reblogged_by()
+boosters = masto.account("Mastodon").statuses(exclude="reposts", limit=10).reblogged_by()
 async for account in boosters:
     print(account["acct"])
 ```
@@ -126,7 +126,7 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 
 | From | Edges |
 | --- | --- |
-| accounts | `statuses(exclude_replies=, exclude_reblogs=, only_media=, pinned=, tagged=)`, `followers()`, `following()` |
+| accounts | `statuses(exclude=, only_media=, pinned=, tagged=)`, `followers()`, `following()` |
 | statuses | `replies()`, `conversation()`, `ancestors()`, `reblogged_by()`, `favourited_by()` |
 | hashtags | `statuses(...)`, with the parameters of `hashtag()` |
 | links | `statuses()` |

@@ -196,6 +196,17 @@ def split_list(value: Any, separators: str = ",") -> list[Any]:
     return values
 
 
+def excluded(value: Any) -> set[str]:
+    """What an account's posts are asked for without: ``replies``, ``reposts`` or both.
+
+    :raises ConfigurationError: For any other word.
+    """
+    kinds = set(split_list(value))
+    for kind in kinds - {"replies", "reposts"}:
+        raise ConfigurationError(f"exclude takes replies and reposts, not {kind!r}")
+    return kinds
+
+
 def refuse_empty(**arguments: Any) -> None:
     """Refuse empty text in arguments that can be left out. ``None`` is one that was.
 

@@ -131,6 +131,8 @@ twitch.top_games(limit=5).streams(limit=20).users()
   types are for editors and type checkers: any value still goes to the API.
   Keep `str` for a set that is open or changes often, such as languages and
   metrics, and for text that can hold several values.
+- `exclude=` leaves `replies` or `reposts` out of an account's posts, whatever the API
+  calls them. Read it with `excluded()` from `socialreaper/util.py`.
 - `replies()` gives the direct replies to each item, and `conversation()` every
   reply at any depth, as one flat list.
 - Set the API's page-size parameter with `client._page_size(limit, maximum)`,

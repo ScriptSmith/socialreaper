@@ -64,6 +64,7 @@ from ..util import (
     When,
     address,
     compact,
+    excluded,
     filled,
     handle,
     named,
@@ -377,14 +378,9 @@ class Profiles(_Query):
         self,
         *,
         limit: int | None = None,
-        filter: Literal[
-            "posts_with_replies",
-            "posts_no_replies",
-            "posts_and_replies_only",
-            "posts_with_media",
-            "posts_with_video",
-            "posts_and_author_threads",
-        ] = "posts_with_replies",
+        exclude: Many | None = None,
+        filter: Literal["posts_with_media", "posts_with_video", "posts_and_author_threads"]
+        | None = None,
         include_pins: bool = False,
         params: Mapping[str, Any] = {},
     ) -> Posts:
@@ -395,12 +391,26 @@ class Profiles(_Query):
         ``item["reply"]``.
 
         :param limit: Most items per account.
-        :param filter: ``posts_with_replies``, ``posts_no_replies``,
-            ``posts_and_replies_only`` (no reposts), ``posts_with_media``,
-            ``posts_with_video`` or ``posts_and_author_threads``.
+        :param exclude: Leave out ``replies`` or ``reposts``. Bluesky cannot
+            leave out both: exclude the replies, and give :meth:`where` a
+            function that turns down items with a ``reason``.
+        :param filter: Only posts with media (``posts_with_media``) or video
+            (``posts_with_video``), or everything but the replies to other
+            accounts (``posts_and_author_threads``). Cannot be combined with
+            ``exclude``.
         :param include_pins: Put the account's pinned post first.
         """
-        options = {"filter": filter, "includePins": include_pins or None, **params}
+        kinds = excluded(exclude)
+        if len(kinds) > 1:
+            raise ConfigurationError(
+                "Bluesky leaves out replies or reposts, not both: exclude the replies, and "
+                "drop items that have a reason with where()"
+            )
+        if kinds and filter is not None:
+            raise ConfigurationError("exclude cannot be combined with filter")
+        without = {"replies": "posts_no_replies", "reposts": "posts_and_replies_only"}
+        chosen = without[kinds.pop()] if kinds else filter or "posts_with_replies"
+        options = {"filter": chosen, "includePins": include_pins or None, **params}
         return self._edge(Posts, "app.bsky.feed.getAuthorFeed", "feed", "actor", limit, options)
 
     def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
