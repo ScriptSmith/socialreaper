@@ -44,6 +44,7 @@ __all__ = [
 ]
 
 T = TypeVar("T")
+F = TypeVar("F", bound=Callable[..., Any])
 
 #: The direction of a sorted list, on every platform.
 Order = Literal["asc", "desc"]
@@ -449,6 +450,12 @@ def note_steps(cls: type) -> None:
 
 
 _NOTING: weakref.WeakSet[Callable[..., Any]] = weakref.WeakSet()
+
+
+def notes_itself(function: F) -> F:
+    """Leave a method out of :func:`note_steps`, as what it calls has noted the step."""
+    _NOTING.add(function)
+    return function
 
 
 def _signature(function: Callable[..., Any]) -> inspect.Signature:

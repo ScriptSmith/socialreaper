@@ -1594,7 +1594,7 @@ def test_a_malformed_url_is_a_configuration_error(fetch, client):
         with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
             client.send(Request.get(url))
         with pytest.raises(ConfigurationError, match=r"^the URL is malformed$"):
-            client.paginate(url)
+            client.paginate(url, limit=None)
 
 
 def test_a_query_stopped_by_a_malformed_redirect_has_a_checkpoint():

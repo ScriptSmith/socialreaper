@@ -9,7 +9,7 @@ are not covered here.
 X bills every object it returns, from credits bought in advance: a post and a
 user each have a price, and so does every object that an expansion adds to a
 response. Nothing here asks for more than it was told to, which is why
-``limit`` has no default on methods that list posts.
+``limit`` has no default on methods that return lists.
 
 ::
 
@@ -22,7 +22,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack
+from types import EllipsisType
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Unpack, cast
 from urllib.parse import urlsplit
 
 from ..auth import BearerAuth
@@ -58,6 +59,7 @@ from ..util import (
     handle,
     listify,
     named,
+    notes_itself,
     refuse_empty,
     rfc3339,
     segment,
@@ -112,6 +114,8 @@ DEFAULT_USER_FIELDS = (
 
 #: Most ids or usernames X accepts in one lookup.
 BATCH = 100
+#: The parameters for the next page, which only the operations that have pages take.
+PAGE_TOKENS = frozenset({"pagination_token", "next_token", "token"})
 #: The rate-limit bucket of full-archive search.
 ARCHIVE = "tweets/search/all"
 
@@ -363,6 +367,15 @@ def _post_id(value: Any) -> Any:
     return named(value, "post", _ADDRESSES, *SITES)
 
 
+def _needs_limit(operation: Operation) -> None:
+    """Refuse an operation that has pages, for a call that does not say how many items it wants."""
+    if any(parameter.name in PAGE_TOKENS for parameter in operation.parameters):
+        raise ConfigurationError(
+            f"{operation.id} has pages, and X bills every item on them, so it needs a limit: "
+            "a number, or None for all of them"
+        )
+
+
 def _left(remaining: Any) -> bool:
     """Whether a window's ``remaining``, as X gave it, says requests are left."""
     try:
@@ -583,6 +596,57 @@ class X(Client):
             return Page(page.items[:1])
 
         return Skippable(Paged(Request("GET", path, options), parse))
+
+    # -- any endpoint --------------------------------------------------------
+
+    @notes_itself
+    def paginate(  # ty: ignore[incompatible-method-override]
+        self,
+        url: str,
+        *,
+        limit: int | None,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Query[Item]:
+        """Query any list endpoint. See :meth:`socialreaper.Client.paginate`.
+
+        :param url: A path relative to the API's base URL, or a full URL.
+        :param limit: Stop after this many items. It has no default because X
+            bills every item it returns: give a number, or ``None`` for all of
+            them. It does not set the size of a page, all of which is billed.
+        :param params: Query parameters, such as ``max_results`` for the size
+            of a page.
+        :param headers: Extra headers.
+        """
+        return super().paginate(url, params=params, limit=limit, headers=headers)
+
+    @notes_itself
+    def call(
+        self,
+        operation: str,
+        /,
+        *,
+        limit: int | EllipsisType | None = ...,
+        params: Mapping[str, Any] | None = None,
+        **arguments: Any,
+    ) -> Query[Item]:
+        """Query any operation in X's OpenAPI description. See :meth:`socialreaper.Client.call`.
+
+        :param operation: The operation id, such as ``"getUsersFollowers"``.
+        :param limit: Stop after this many items. An operation that has pages
+            needs it, because X bills every item it returns: give a number, or
+            ``None`` for all of them. A lookup can do without.
+        :param params: Parameters given as a mapping, for an operation whose own
+            parameter is called ``limit`` or ``params``.
+        :param arguments: The operation's path, query and header parameters.
+        :raises ConfigurationError: When iterated, if the operation has pages
+            and ``limit`` was not given.
+        """
+        if not isinstance(limit, EllipsisType):
+            return super().call(operation, limit=limit, params=params, **arguments)
+        query = super().call(operation, params=params, **arguments)
+        query._node = replace(cast("Any", query._node), check=_needs_limit)
+        return query
 
     # -- starting points -----------------------------------------------------
 

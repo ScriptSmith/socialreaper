@@ -51,8 +51,9 @@ month. Users that an expansion adds are presumably charged as users.
 
 Three things in this module follow from that:
 
-- `limit` has no default on `search()` and `.posts()`. Give a number, or
-  `None` to say that you want everything.
+- `limit` has no default on `search()`, `.posts()` and `paginate()`, and `call()` needs
+  it for an operation that has pages. Give a number, or `None` to say that you want
+  everything.
 - Pages are made as small as the limit allows, but X sells posts in pages of
   at least 5 from a timeline and at least 10 from a search. `limit=3` on a
   search pays for 10 posts. X often returns a few posts fewer than a page
@@ -213,7 +214,9 @@ x.operations("lists")
 
 `call()` checks its arguments against the description, so it wants
 `post_fields` where the methods above take `fields`, and its results use the
-second set of names. Everything read this way is billed in the same way.
+second set of names. Everything read this way is billed in the same way, so lists
+need a `limit` here too. It does not change the size of a page: give the API's
+`max_results` for that.
 
 ## Limits
 

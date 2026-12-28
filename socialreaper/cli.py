@@ -825,7 +825,7 @@ def _taking(name: str, kind: Any = inspect.Parameter.POSITIONAL_ONLY, **rest: An
 
 #: The name=value words of the commands for any endpoint.
 _PAIRS = _taking("parameters", inspect.Parameter.VAR_POSITIONAL)
-_LIMIT = _taking("limit", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=int)
+_LIMIT = _taking("limit", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=int | None)
 #: The commands that are no steps, with what each takes. They are read as steps are.
 _COMMANDS = {
     "platforms": [],
@@ -1448,8 +1448,16 @@ _HARMLESS = {
 }
 
 
+def _needs_limit(cls: type[Client]) -> bool:
+    """Whether ``paginate`` has to be told how many items to ask for, since they cost money."""
+    return _signature(cls.paginate).parameters["limit"].default is inspect.Parameter.empty
+
+
 def _endpoint_help(cls: type[Client], command: str, width: int = WIDTH) -> list[str]:
     usage, text = _ENDPOINT_HELP[command]
+    if command in ("paginate", "call") and _needs_limit(cls):
+        lists = "It" if command == "paginate" else "An operation that has pages"
+        text += f" {lists} needs one of them, as {cls.title} bills every item: --limit none is all."
     return [
         *_usage(f"{_program()} [options] {cls.name} {usage}", width),
         "",
@@ -3063,7 +3071,13 @@ def _main(
             raise _Help
         first, is_command = steps[0], steps[0].method is None
         if is_command:
+            says_limit = "limit" in first.kwargs or settings.total is not None
             settings.limit = first.kwargs.pop("limit", None)
+            if first.name in ("paginate", "call") and says_limit:
+                # The run counts the items itself, so that the number can change between runs.
+                first.kwargs["limit"] = None
+            elif first.name == "paginate" and _needs_limit(line.cls):
+                raise UsageError("paginate needs a value for --limit")
             _refuse_unused(first.name, settings)
         if settings.output in STANDARD_OUTPUT:
             settings.output = None

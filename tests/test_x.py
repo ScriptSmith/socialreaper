@@ -13,6 +13,7 @@ for errors, throttling and paging that cannot be recorded on demand.
 from __future__ import annotations
 
 import asyncio
+import io
 from datetime import date
 
 import pytest
@@ -27,6 +28,7 @@ from socialreaper import (
     RateLimitError,
     Request,
 )
+from socialreaper.cli import main
 from socialreaper.platforms.x import (
     DEFAULT_POST_FIELDS,
     DEFAULT_USER_FIELDS,
@@ -68,7 +70,15 @@ SPEC = {
                     },
                 ],
             }
-        }
+        },
+        "/2/users/{id}": {
+            "get": {
+                "operationId": "getUsersById",
+                "parameters": [
+                    {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}},
+                ],
+            }
+        },
     },
 }
 
@@ -558,7 +568,7 @@ def test_rate_limits_are_kept_per_endpoint():
 def test_archive_search_by_full_url_is_spaced_under_another_base(base, url):
     client, transport = offline(*[json_response(page(str(n))) for n in range(3)], base_url=base)
     for _ in range(3):
-        client.paginate(url, params={"query": "python"}).collect()
+        client.paginate(url, params={"query": "python"}, limit=None).collect()
     assert [r.url for r in transport.requests] == [url] * 3
     assert client._sleep.__self__.sleeps == [1.0, 1.0]
 
@@ -587,7 +597,7 @@ def test_an_empty_page_with_a_token_is_not_the_end():
 
 def test_user_search_takes_its_cursor_as_next_token():
     client, transport = offline(json_response(page("1", next_token="t1")), json_response(page("2")))
-    found = client.paginate("users/search", params={"query": "developers"}).collect()
+    found = client.paginate("users/search", params={"query": "developers"}, limit=None).collect()
     assert [user["id"] for user in found] == ["1", "2"]
     assert transport.requests[1].params == {"query": "developers", "next_token": "t1"}
 
@@ -595,7 +605,7 @@ def test_user_search_takes_its_cursor_as_next_token():
 def test_a_cursor_given_as_next_token_stays_next_token():
     client, transport = offline(json_response(page("1", next_token="t1")), json_response(page("2")))
     start = {"query": "python", "next_token": "t0"}
-    client.paginate("tweets/search/recent", params=start).collect()
+    client.paginate("tweets/search/recent", params=start, limit=None).collect()
     assert transport.requests[1].params == {"query": "python", "next_token": "t1"}
 
 
@@ -1004,14 +1014,16 @@ def test_call_uses_the_names_in_the_openapi_description():
     client, transport = offline(
         json_response(page("1", "2", next_token="t1")), json_response(page("3")), spec=SPEC
     )
-    posts = client.call("getUsersPosts", id="5", max_results=5, post_fields=["created_at", "lang"])
+    posts = client.call(
+        "getUsersPosts", id="5", max_results=5, post_fields=["created_at", "lang"], limit=None
+    )
     assert [post["id"] for post in posts] == ["1", "2", "3"]
     first, second = transport.requests
     assert first.url == "https://api.x.com/2/users/5/tweets"
     assert first.params == {"max_results": "5", "post.fields": "created_at,lang"}
     assert second.params["pagination_token"] == "t1"
     with pytest.raises(ConfigurationError, match="no parameter 'tweet_fields'"):
-        client.call("getUsersPosts", id="5", tweet_fields=["created_at"]).collect()
+        client.call("getUsersPosts", id="5", tweet_fields=["created_at"], limit=5).collect()
 
 
 @pytest.mark.parametrize(
@@ -1026,8 +1038,55 @@ def test_call_with_another_base_url_names_the_version_once(base_url, expected):
         json_response(page("1")), json_response(page("2")), spec=SPEC, base_url=base_url
     )
     client.user(id=5).posts(limit=5).collect()
-    client.call("getUsersPosts", id="5").collect()
+    client.call("getUsersPosts", id="5", limit=None).collect()
     assert [r.url for r in transport.requests] == [expected, expected]
+
+
+def test_a_list_from_any_endpoint_needs_a_limit():
+    client, transport = offline(spec=SPEC)
+    with pytest.raises(TypeError, match="'limit'"):
+        client.paginate("users/5/followers")
+    query = client.call("getUsersPosts", id="5")
+    with pytest.raises(ConfigurationError, match=r"getUsersPosts has pages.*needs a limit"):
+        query.collect()
+    with pytest.raises(ConfigurationError, match="needs a limit"):
+        query.limit(5).collect()
+    assert transport.requests == []
+
+
+def test_a_lookup_from_any_endpoint_needs_no_limit():
+    client, transport = offline(json_response({"data": {"id": "5"}}), spec=SPEC)
+    assert client.call("getUsersById", id="5").one() == {"id": "5"}
+    assert transport.requests[0].url == "https://api.x.com/2/users/5"
+
+
+@pytest.mark.parametrize("limit", ["2", "none"])
+@pytest.mark.parametrize("words", ["paginate users/5/tweets", "call getUsersPosts id=5"])
+def test_the_command_asks_for_a_limit_on_any_endpoint(monkeypatch, words, limit):
+    client, transport = offline(
+        json_response(page("1", "2", next_token="t1")), json_response(page("3")), spec=SPEC
+    )
+    monkeypatch.setattr(X, "from_env", lambda **options: client)
+
+    def run(*options):
+        out, err = io.StringIO(), io.StringIO()
+        return main(["x", *words.split(), *options], stdout=out, stderr=err), out, err
+
+    status, out, err = run()
+    assert (status, out.getvalue(), transport.requests) == (2, "", [])
+    assert "limit" in err.getvalue()
+    status, out, _ = run("--limit", limit)
+    assert status == 0
+    assert len(out.getvalue().splitlines()) == (2 if limit == "2" else 3)
+
+
+def test_a_total_is_a_limit_for_the_command(monkeypatch):
+    client, _ = offline(json_response(page("1", "2", next_token="t1")), spec=SPEC)
+    monkeypatch.setattr(X, "from_env", lambda **options: client)
+    out = io.StringIO()
+    words = ["x", "paginate", "users/5/tweets", "--total", "1"]
+    assert main(words, stdout=out, stderr=io.StringIO()) == 0
+    assert len(out.getvalue().splitlines()) == 1
 
 
 def test_query_types():

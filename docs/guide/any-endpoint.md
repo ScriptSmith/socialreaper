@@ -37,7 +37,8 @@ like any other.
 
 `limit` stops the query after that many items but does not change the page
 size, and neither does the client's `page_size` option. Set the API's own
-page-size parameter in `params` to fetch fewer items per request.
+page-size parameter in `params` to fetch fewer items per request. X bills every item,
+so there `paginate` needs a `limit`, and `limit=None` reads the whole list.
 
 The client does not know a token that you put into `params=` or `headers=`, so it can
 show in errors, logs and checkpoints. Give it to the client instead. For an API that

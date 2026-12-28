@@ -175,6 +175,8 @@ class _Call(Node[Item]):
     operation: str
     arguments: Mapping[str, Any]
     limit: int | None = None
+    #: Called with the operation before its first request, to refuse it.
+    check: Callable[[Operation], None] | None = None
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         spec = yield from client._load_spec()
@@ -183,6 +185,8 @@ class _Call(Node[Item]):
             raise ConfigurationError(
                 f"{operation.id} is a {operation.method} operation; socialreaper only reads"
             )
+        if self.check is not None:
+            self.check(operation)
         request = client._operation_request(spec, operation, self.arguments)
         return (yield from client._paged(request, self.limit).flow(client, state))
 

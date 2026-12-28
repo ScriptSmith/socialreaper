@@ -13,6 +13,9 @@
   `aone()`.
 - `tools.download()` raises an `ApiError` if the server answers with anything but 200, such
   as `NotFoundError` for a 404. It returned `None`, which was easy to miss.
+- On X, `paginate()` needs a `limit`, as `search()` does, and so does `call()` for an
+  operation that has pages. `limit=None` reads everything, and `--limit none` on the command
+  line. X bills every item, and these read a list to its end if nothing was said.
 
 ## 2.0.0b2 (2026-12-27)
 
