@@ -43,6 +43,7 @@ from ..query import (
     Skippable,
 )
 from ..util import chunks, filled, filled_list, handle, named, split_list, unique
+from ._several import together
 
 __all__ = ["Kick"]
 
@@ -317,10 +318,10 @@ class Kick(Client):
         params: Mapping[str, Any] | None = None,
     ) -> Node[Item]:
         """A node that looks objects up by id or slug, ``size`` per request."""
-        lookup = Lookup(Fixed(unique(values)), self._fetch(path, field, params or {}), size)
+        fetch = self._fetch(path, field, params or {})
         if field == "slug":
-            return replace(lookup, has=lambda item: item.get("slug"), same=str.casefold)
-        return lookup if path == CATEGORIES else replace(lookup, has=_user_id)
+            return together(values, fetch, size, lambda item: item.get("slug"), same=str.casefold)
+        return together(values, fetch, size, None if path == CATEGORIES else _user_id)
 
     def _fetch(
         self, path: str, field: str, params: Mapping[str, Any]
@@ -479,13 +480,10 @@ class Kick(Client):
                 raise ConfigurationError(
                     "broadcaster_user_id cannot be combined with category_id or language"
                 )
-            node = self._lookup(
-                USER_LIVESTREAMS,
-                "user_id",
-                split_list(broadcaster_user_id),
-                LIVESTREAM_BATCH,
-                params,
-            )
+            ids = Fixed(unique(split_list(broadcaster_user_id)))
+            # A user who is off air is not in the answer, which is no mistake in the ids.
+            fetch = self._fetch(USER_LIVESTREAMS, "user_id", params)
+            node = Lookup(ids, fetch, LIVESTREAM_BATCH, has=_user_id)
             return Livestreams(self, Limited(node, limit))
         filters = {"language_code": languages or None, **params}
         if len(categories) <= CATEGORY_FILTER:

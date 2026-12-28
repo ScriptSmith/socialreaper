@@ -58,6 +58,7 @@ from ..util import (
     split_list,
     unique,
 )
+from ._several import together
 
 __all__ = ["Twitch"]
 
@@ -383,7 +384,7 @@ class Teams(_Query):
 
         def members(team: Item) -> Node[Item]:
             ids = unique(member["user_id"] for member in team.get("users") or ())
-            return client._lookup("users", "id", ids, params)
+            return Lookup(Fixed(ids), client._fetch("users", "id", params), BATCH)
 
         def child(team: Item) -> Node[Item]:
             if "users" in team:
@@ -548,11 +549,11 @@ class Twitch(Client):
 
         ``field`` is both the parameter and what the objects have it in.
         """
-        return Lookup(
-            Fixed(unique(values)),
+        return together(
+            values,
             self._fetch(path, field, params or {}),
             BATCH,
-            has=lambda item: item.get(field),
+            lambda item: item.get(field),
             same=str if field == "id" else str.casefold,
         )
 

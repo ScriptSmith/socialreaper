@@ -16,6 +16,10 @@
 - On X, `paginate()` needs a `limit`, as `search()` does, and so does `call()` for an
   operation that has pages. `limit=None` reads everything, and `--limit none` on the command
   line. X bills every item, and these read a list to its end if nothing was said.
+- A name or id that is not found among several, as in `x.users(["NASA", "typo"])`, is
+  left out with a warning on every platform. `iterator.skipped` counts it, and
+  `raise_errors()` makes it a `NotFoundError`. Lookups of many in one request, as on X,
+  Twitch, Kick, YouTube, Bluesky and Stack Exchange, said nothing.
 
 ## 2.0.0b2 (2026-12-27)
 

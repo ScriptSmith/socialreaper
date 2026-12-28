@@ -226,8 +226,9 @@ class Skipped:
     ``step`` is the step that failed, by the name of its method, such as
     ``comments``. It is ``None`` for a step that no such method made.
     ``parent`` is the parent's id, or whatever else its query tells items
-    apart by. For a step that looks things up by id, it is that id, and it is
-    ``None`` for what the query starts from. ``error`` is the text of the
+    apart by. For a step that looks things up by id, it is that id. If a query
+    starts from several things, it is the name or id that one was asked for by,
+    and if it starts from one, it is ``None``. ``error`` is the text of the
     error, without credentials.
     """
 
@@ -947,11 +948,14 @@ class Lookup(Node[U], Generic[T, U]):
     otherwise, and an item that is a number or a string is its own id.
 
     Objects can come back in any order, and an id that brings nothing back is
-    passed over. An id is asked for once for every ``size`` parents, however
-    many of them name it.
+    passed over. With ``named``, for ids that the caller gave, that is a
+    :class:`~socialreaper.NotFoundError` after the objects of the same request,
+    which ``skip`` can match. An id is asked for once for every ``size``
+    parents, however many of them name it.
 
     ``same`` turns an id into the form in which the two are compared, such as
-    ``str.casefold`` for names whose case the API ignores.
+    ``str.casefold`` for names whose case the API ignores. ``has`` can return a
+    tuple, for objects that can be asked for by one of several ids.
 
     A checkpoint holds the ids that are still to be given and the place after
     the parents they came from, so it does not depend on those parents being
@@ -967,6 +971,7 @@ class Lookup(Node[U], Generic[T, U]):
     has: Callable[[Any], Any] = _id
     skip: tuple[SkipRule, ...] = ()
     same: Callable[[str], str] = str
+    named: bool = False
     #: The step that this belongs to, which a :class:`Query` sets.
     cap: _Cap | None = field(default=None, repr=False)
 
@@ -1008,15 +1013,21 @@ class Lookup(Node[U], Generic[T, U]):
                 asked = None
             if left:
                 items = self.fetch(list(left)).flow(client, None)
+                # Without this many objects, and with an id in each, those left were not found.
+                expected = len(left) if self.named else 0
                 try:
                     while True:
                         produced = yield from _next(items)
                         if isinstance(produced, _End):
                             break
                         if isinstance(produced, Emit):
-                            got = self._form(self.has(produced.value))
-                            left = [id for id in left if self._form(id) != got]
+                            has = self.has(produced.value)
+                            got = {self._form(id) for id in (has if type(has) is tuple else [has])}
+                            left = [id for id in left if self._form(id) not in got]
+                            expected = 0 if got == {None} else expected - 1
                             yield Emit(produced.value, self._place(place, left, asked))
+                    if left and expected > 0:
+                        raise _not_found(client, left)
                 except ApiError as exc:
                     if not _skips(self.skip, exc):
                         raise
@@ -1038,6 +1049,13 @@ class Lookup(Node[U], Generic[T, U]):
             return DONE
         place: State = {"parent": parent, "left": list(left)}
         return place if asked is None else {**place, "asked": list(asked)}
+
+
+def _not_found(client: Client, ids: Sequence[Any]) -> NotFoundError:
+    names = ", ".join(map(str, ids[:10]))
+    more = f" and {len(ids) - 10} more" if len(ids) > 10 else ""
+    message = client._redactor.text(f"nothing found for {names}{more}")
+    return NotFoundError(message, platform=client.name)
 
 
 def _keyed(node: Node[T], key: Callable[[Any], Any]) -> Node[T]:

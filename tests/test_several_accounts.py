@@ -1,10 +1,11 @@
-"""Queries that start from several accounts, on the platforms that look them up one at a time."""
+"""Queries that start from several accounts or posts, looked up one at a time or many at once."""
 
 from __future__ import annotations
 
 import io
 import itertools
 import json
+import logging
 import re
 from collections.abc import Callable, Iterable
 from typing import Any, NamedTuple
@@ -13,12 +14,15 @@ import pytest
 
 from socialreaper import (
     AuthenticationError,
+    Bluesky,
+    Client,
     ConfigurationError,
     Facebook,
     ForbiddenError,
     GitHub,
     HackerNews,
     Item,
+    Kick,
     Mastodon,
     NotFoundError,
     Query,
@@ -26,8 +30,11 @@ from socialreaper import (
     Response,
     Retry,
     ServerError,
+    StackExchange,
     Threads,
     Tumblr,
+    Twitch,
+    X,
     YouTube,
 )
 from socialreaper.cli import main
@@ -395,3 +402,199 @@ def test_the_command_takes_accounts_as_words(name, monkeypatch):
     assert main(line, platforms={platform: cls}, stdout=out, stderr=err) == 0, err.getvalue()
     items = [json.loads(line) for line in out.getvalue().splitlines()]
     assert labels(items) == children("cat", "ann", limit=2)
+
+
+# -- many in one request ------------------------------------------------------
+
+DID = "did:plc:ann"
+
+
+def answer(body: Any, status: int = 200) -> Callable[[Request], Response]:
+    return lambda request: json_response(body, status)
+
+
+def items(*ids: Any, key: str = "id", name: str = "data") -> Callable[[Request], Response]:
+    return answer({name: [{key: id} for id in ids]})
+
+
+def sky(request: Request) -> Response:
+    if request.url.endswith("resolveHandle"):
+        if request.params["handle"] == "typo.test":
+            return json_response(
+                {"error": "InvalidRequest", "message": "Unable to resolve handle"}, 400
+            )
+        return json_response({"did": DID})
+    if request.url.endswith("getProfiles"):
+        return json_response({"profiles": [{"did": DID, "handle": "ann.test"}]})
+    return json_response({"posts": [{"uri": f"at://{DID}/app.bsky.feed.post/1"}]})
+
+
+#: A client, its query, what the API answers, and the names that are not found.
+LOOKUPS: dict[str, tuple[Client, Callable[[Any], Query[Any]], Any, list[Any]]] = {
+    "x users": (
+        X("t"),
+        lambda c: c.users(["Ann", "typo"]),
+        items("ann", key="username"),
+        ["typo"],
+    ),
+    "x users by id": (X("t"), lambda c: c.users(ids=[1, 8, 9]), items("1"), ["8", "9"]),
+    "x posts": (X("t"), lambda c: c.posts([1, 9]), items("1"), ["9"]),
+    "twitch users": (
+        Twitch("i", access_token="t"),
+        lambda c: c.users(["Ann", "typo"]),
+        items("ann", key="login"),
+        ["typo"],
+    ),
+    "twitch games": (
+        Twitch("i", access_token="t"),
+        lambda c: c.games(ids=[1, 9]),
+        items("1"),
+        ["9"],
+    ),
+    "kick channels": (
+        Kick(access_token="t"),
+        lambda c: c.channels(["Ann", "typo"]),
+        items("ann", key="slug"),
+        ["typo"],
+    ),
+    "kick users": (
+        Kick(access_token="t"),
+        lambda c: c.users([1, 9]),
+        items(1, key="user_id"),
+        [9],
+    ),
+    "kick categories": (
+        Kick(access_token="t"),
+        lambda c: c.categories(ids=[1, 9]),
+        items(1),
+        [9],
+    ),
+    "youtube videos": (
+        YouTube("k"),
+        lambda c: c.videos(["aaaaaaaaaaa", "bbbbbbbbbbb"]),
+        items("aaaaaaaaaaa", name="items"),
+        ["bbbbbbbbbbb"],
+    ),
+    "youtube channels": (
+        YouTube("k"),
+        lambda c: c.channels(["UC" + "a" * 22, "UC" + "b" * 22]),
+        items("UC" + "a" * 22, name="items"),
+        ["UC" + "b" * 22],
+    ),
+    "mastodon accounts": (
+        Mastodon("m.test"),
+        lambda c: c.accounts(ids=[1, 9]),
+        answer([{"id": "1"}]),
+        ["9"],
+    ),
+    "stackexchange users": (
+        StackExchange(),
+        lambda c: c.users([1, 9], site="stackoverflow"),
+        items(1, key="user_id", name="items"),
+        [9],
+    ),
+    "bluesky profiles": (
+        Bluesky(),
+        lambda c: c.profiles(["Ann.test", "typo.test"]),
+        sky,
+        ["typo.test"],
+    ),
+    "bluesky posts": (
+        Bluesky(),
+        lambda c: c.posts([f"at://{DID}/app.bsky.feed.post/{key}" for key in (1, 9)]),
+        sky,
+        [f"at://{DID}/app.bsky.feed.post/9"],
+    ),
+    "bluesky posts by handle": (
+        Bluesky(),
+        lambda c: c.posts([f"at://{n}.test/app.bsky.feed.post/1" for n in ("ann", "typo")]),
+        sky,
+        ["at://typo.test/app.bsky.feed.post/1"],
+    ),
+    "hackernews items": (
+        HackerNews(),
+        lambda c: c.items([1, 9]),
+        lambda request: json_response(None if request.url.endswith("/9.json") else {"id": 1}),
+        ["9"],
+    ),
+}
+
+
+def offline(client: Client, handler: Callable[[Request], Response]) -> Client:
+    client._transport = MockTransport(handler)
+    instant(client)
+    return client
+
+
+@pytest.fixture(params=LOOKUPS)
+def lookup(request) -> tuple[Query[Any], list[Any]]:
+    client, query, handler, missing = LOOKUPS[request.param]
+    return query(offline(client, handler)), missing
+
+
+def test_a_name_that_is_not_found_is_left_out_with_a_warning(lookup, caplog):
+    query, missing = lookup
+    iterator = iter(query)
+    with caplog.at_level(logging.WARNING, "socialreaper"):
+        assert len(list(iterator)) == 1
+    assert iterator.skipped == len(missing)
+    assert [str(skipped.parent) for skipped in iterator.first_skipped] == [*map(str, missing)]
+    assert len(caplog.messages) == 1
+    assert caplog.messages[0].startswith("skipping after error: ")
+
+
+def test_a_name_that_is_not_found_is_an_error_when_asked(lookup):
+    query, _ = lookup
+    iterator = iter(query.raise_errors())
+    assert next(iterator)
+    with pytest.raises(NotFoundError):
+        next(iterator)
+
+
+def test_the_error_says_which_names_were_not_found():
+    client = offline(X("t"), items("1"))
+    with pytest.raises(NotFoundError, match=r"^x: nothing found for 2, 3, 4$"):
+        client.posts([1, 2, 3, 4]).raise_errors().collect()
+    with pytest.raises(NotFoundError, match=r"for 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 9 more$"):
+        client.posts(range(1, 21)).raise_errors().collect()
+
+
+@pytest.mark.parametrize(
+    ("client", "query", "handler"),
+    [
+        # Off air.
+        (
+            Kick(access_token="t"),
+            lambda c: c.livestreams(broadcaster_user_id=[1, 9]),
+            items(1, key="broadcaster_user_id"),
+        ),
+        # Could be older than that.
+        (
+            StackExchange(),
+            lambda c: c.questions([1, 9], site="stackoverflow", params={"fromdate": 5}),
+            items(1, key="question_id", name="items"),
+        ),
+        # A deleted member.
+        (
+            Twitch("i", access_token="t"),
+            lambda c: c.team("a").users(),
+            lambda request: json_response(
+                {"data": [{"id": "1"}]}
+                if request.url.endswith("/users")
+                else {"data": [{"id": "5", "users": [{"user_id": "1"}, {"user_id": "9"}]}]}
+            ),
+        ),
+        # Found, but without the field that says which it is.
+        (X("t"), lambda c: c.users(["ann", "bob"]), answer({"data": [{"name": "Ann"}]})),
+    ],
+)
+def test_nothing_is_said_where_it_need_not_be_a_mistake(client, query, handler, caplog):
+    iterator = iter(query(offline(client, handler)))
+    assert len(list(iterator)) == 1
+    assert (iterator.skipped, caplog.messages) == (0, [])
+
+
+def test_a_lookup_that_fails_is_not_taken_for_names_that_were_not_found():
+    client = offline(Twitch("i", access_token="t"), answer({"message": "Not Found"}, 404))
+    with pytest.raises(NotFoundError, match="HTTP 404"):
+        client.videos([1, 2]).collect()

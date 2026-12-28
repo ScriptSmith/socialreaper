@@ -49,7 +49,6 @@ from ..query import (
     Fixed,
     Item,
     Limited,
-    Lookup,
     Node,
     Page,
     Paged,
@@ -67,9 +66,8 @@ from ..util import (
     segment,
     split_list,
     split_url,
-    unique,
 )
-from ._several import several
+from ._several import several, together
 
 __all__ = ["Mastodon"]
 
@@ -650,7 +648,7 @@ class Mastodon(Client):
         names = map(self._acct, split_list(accounts))
         nodes = [
             several(names, lambda name: self._account(name, params)),
-            Lookup(Fixed(unique(map(str, split_list(ids)))), fetch, ACCOUNT_BATCH),
+            together(map(str, split_list(ids)), fetch, ACCOUNT_BATCH),
         ]
         return Accounts(self, Concat(nodes))
 

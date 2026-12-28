@@ -926,6 +926,23 @@ def test_a_lookup_resumes_with_the_ids_that_are_left():
     assert asked == [["gone"], ["b", "c"]]
 
 
+def test_a_name_that_brings_nothing_back_counts_once_however_a_lookup_is_resumed():
+    query, _ = looked_up(["gone", "a", "b", "c"], named=True, skip=(NotFoundError,))
+    whole = iter(query)
+    places = [None, *(whole.checkpoint for _ in whole)]
+    assert (whole.skipped, len(places)) == (1, 4)
+    for given, place in enumerate(places):
+        rest = iter(query.resume(place))
+        assert len(list(rest)) == 3 - given
+        # The first item is of the request that did not find it, and comes before the news.
+        assert rest.skipped == (1 if given < 2 else 0)
+    strict = iter(query.raise_errors())
+    assert next(strict) == {"id": "a"}
+    with pytest.raises(NotFoundError, match="nothing found for gone") as caught:
+        next(strict)
+    assert names(query.resume(caught.value.checkpoint)) == ["c", "b"]
+
+
 def test_a_lookup_can_compare_names_without_regard_to_case():
     def fetch(part: list[str]) -> Node[Item]:
         return Fixed([{"name": name.lower()} for name in part])

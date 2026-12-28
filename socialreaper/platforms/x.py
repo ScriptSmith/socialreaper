@@ -44,7 +44,6 @@ from ..query import (
     Fixed,
     Item,
     Limited,
-    Lookup,
     Node,
     Page,
     Paged,
@@ -66,6 +65,7 @@ from ..util import (
     split_list,
     unique,
 )
+from ._several import together
 
 if TYPE_CHECKING:
     from ..openapi import OpenAPI, Operation
@@ -581,10 +581,11 @@ class X(Client):
         def fetch(part: list[str]) -> Node[Item]:
             return Paged(Request("GET", path, {field: ",".join(part), **options}), self._page)
 
-        lookup = Lookup(Fixed(values), fetch, BATCH)
         if field == "usernames":
-            return replace(lookup, has=lambda item: item.get("username"), same=str.casefold)
-        return lookup
+            return together(
+                values, fetch, BATCH, lambda item: item.get("username"), same=str.casefold
+            )
+        return together(values, fetch, BATCH)
 
     def _one(self, path: str, what: str, options: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist."""

@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date
 from typing import Any, ClassVar, Literal, Self, TypeVar, Unpack
 
@@ -62,6 +63,7 @@ from ..util import (
     split_list,
     unique,
 )
+from ._several import together
 
 __all__ = ["StackExchange"]
 
@@ -694,7 +696,7 @@ class StackExchange(Client):
 
     def _lookup(
         self, path: str, key: str, ids: Sequence[Any], site: str, params: Mapping[str, Any]
-    ) -> Node[Item]:
+    ) -> Lookup[Any, Item]:
         """A node that fetches objects by id, 100 per request or the client's smaller page size.
 
         ``path`` has ``{ids}``, and ``key`` is what the objects have their id in.
@@ -706,7 +708,7 @@ class StackExchange(Client):
             )
 
         size = self._page_size(None, BATCH)
-        return Lookup(Fixed(ids), fetch, size, has=lambda item: item.get(key))
+        return together(ids, fetch, size, lambda item: item.get(key))
 
     def _one(self, path: str, what: str, site: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for one object that must exist. The API answers 200 and no items if not."""
@@ -742,9 +744,13 @@ class StackExchange(Client):
         for value in values:
             _segment(value)  # Refuses a bad one before the first request.
         node = self._lookup(path, key, values, site, params)
+        narrowed = any(params.get(name) is not None for name in _NARROWING)
+        if narrowed:
+            # An id that brings nothing back can be one that does not pass.
+            node = replace(node, named=False)
         if limit is not None:
             return self._start(cls, Limited(node, limit), site)
-        if any(params.get(name) is not None for name in _NARROWING):
+        if narrowed:
             # Only the lookup knows which of the ids pass, so the edges follow what it returns.
             return self._start(cls, node, site)
         return self._start(cls, node, site, key, values)

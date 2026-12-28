@@ -93,15 +93,16 @@ The limit of a step counts for each account, and a name that is given twice coun
 once. Where items do not say whose they are, `with_parent()` adds it (see
 [](#keeping-track-of-parents)).
 
-An account that does not exist is left out. Other errors stop the query as they do
-for one account, also in the middle of the list, and
+An account that does not exist is left out. A warning in the log says which,
+`iterator.skipped` counts it (see [](#when-one-parent-fails)), and
+{meth}`~socialreaper.Query.raise_errors` makes it an error. The same goes for
+several posts, videos or other things given by id. Other errors stop the query as they
+do for one account, also in the middle of the list, and
 [resuming](resuming.md) continues at that account.
 
 Some platforms look up many accounts in one request. The others, which are
 Facebook, GitHub, Hacker News, Threads, Tumblr and in part Mastodon and YouTube,
-take a request for each account before those of the steps that follow. There a
-warning in the log says which account was left out, and
-{meth}`~socialreaper.Query.raise_errors` makes it an error.
+take a request for each account before those of the steps that follow.
 
 ## Date ranges
 

@@ -54,7 +54,6 @@ from ..query import (
     Flow,
     Item,
     Limited,
-    Lookup,
     Nested,
     Node,
     Page,
@@ -78,7 +77,7 @@ from ..util import (
     split_list,
     unique,
 )
-from ._several import several
+from ._several import several, together
 
 __all__ = ["CommentsDisabledError", "ResourceNotFoundError", "YouTube"]
 
@@ -854,7 +853,7 @@ class YouTube(Client):
 
         # Without maxResults the API documents five results a page.
         ids = self._by_id("channels", {"maxResults": BATCH, **options})
-        lookup = Lookup(Fixed(unique(named["id"])), ids, BATCH)
+        lookup = together(named["id"], ids, BATCH)
         return Channels(self, Concat([lookup, by_name("forHandle"), by_name("forUsername")]))
 
     def video(self, video: str, /, *, parts: Many = None, params: Mapping[str, Any] = {}) -> Videos:
@@ -884,7 +883,7 @@ class YouTube(Client):
         :param parts: The parts of each video to ask for. See :meth:`video`.
         """
         ids = unique(_typed_id(video, "video") for video in split_list(videos))
-        node = Lookup(Fixed(ids), self._videos(parts, params), BATCH)
+        node = together(ids, self._videos(parts, params), BATCH)
         return Videos(self, node, known=Fixed([{"id": found} for found in ids]))
 
     def popular(

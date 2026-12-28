@@ -322,7 +322,8 @@ wrote 412 items to comments.jsonl; skipped 3 items with errors; there may be mor
 - "skipped 3 items with errors" counts the items whose children are missing or
   incomplete because of an error. `--skip-errors` skips those, and some steps go past
   an error that is normal for them without it, such as `comments` on a video that has
-  them turned off. In a run that continues from a checkpoint, the line has the number
+  them turned off. A name that is not found among several, as in `x users NASA typo`,
+  counts too. In a run that continues from a checkpoint, the line has the number
   for all the runs as well.
 
 Without `-o` the line comes only if something was skipped or the platform may have

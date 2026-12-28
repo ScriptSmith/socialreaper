@@ -44,13 +44,11 @@ from ..openapi import OpenAPI, Operation
 from ..query import (
     DONE,
     Common,
-    Concat,
     Emit,
     Fixed,
     Flow,
     Item,
     Limited,
-    Lookup,
     Nested,
     Node,
     Page,
@@ -65,7 +63,6 @@ from ..transport import TransportError
 from ..util import (
     When,
     address,
-    chunks,
     compact,
     filled,
     handle,
@@ -74,8 +71,8 @@ from ..util import (
     rfc3339,
     split_list,
     split_url,
-    unique,
 )
+from ._several import several, together
 
 __all__ = ["Bluesky"]
 
@@ -301,18 +298,11 @@ class _Located(Node[Item]):
     authority: str
     collection: str
     rkey: str
-    #: Whether an unknown handle is an error or just leaves the record out.
-    required: bool = True
 
     def flow(self, client: Client, state: State | None) -> Flow[Item]:
         if state and state.get("done") is True:
             return
-        try:
-            did = yield from cast("Bluesky", client)._did(self.authority)
-        except NotFoundError:
-            if self.required:
-                raise
-            return
+        did = yield from cast("Bluesky", client)._did(self.authority)
         yield Emit({"uri": f"at://{did}/{self.collection}/{self.rkey}"}, DONE)
 
 
@@ -829,10 +819,10 @@ class Bluesky(Client):
             self._dids[handle] = str(response.json()["did"])
         return self._dids[handle]
 
-    def _located(self, value: str, collection: str, required: bool = True) -> Node[Item]:
+    def _located(self, value: str, collection: str) -> Node[Item]:
         """A node that yields ``{"uri": ...}`` for a record given as a URL or URI."""
         authority, rkey = _record(value, collection)
-        return Skippable(_Located(authority, collection, rkey, required))
+        return Skippable(_Located(authority, collection, rkey))
 
     # -- starting points -----------------------------------------------------
 
@@ -859,17 +849,16 @@ class Bluesky(Client):
 
         :param actors: What :meth:`profile` takes, as a list or as text with commas.
         """
-        wanted = unique(_actor(actor) for actor in split_list(actors))
-        nodes = [
-            Skippable(
-                Paged(
-                    Request("GET", "app.bsky.actor.getProfiles", {"actors": list(part), **params}),
-                    self._items("profiles"),
-                )
-            )
-            for part in chunks(wanted, BATCH)
-        ]
-        return Profiles(self, Concat(nodes))
+
+        def fetch(part: list[str]) -> Node[Item]:
+            request = Request("GET", "app.bsky.actor.getProfiles", {"actors": part, **params})
+            return Paged(request, self._items("profiles"))
+
+        def names(profile: Item) -> tuple[Any, Any]:
+            return profile.get("did"), profile.get("handle")
+
+        wanted = map(_actor, split_list(actors))
+        return Profiles(self, together(wanted, fetch, BATCH, names, same=str.casefold))
 
     def post(self, post: str, /, *, params: Mapping[str, Any] = {}) -> Posts:
         """One post, with its text, embeds and its like, repost, reply and quote counts.
@@ -901,7 +890,7 @@ class Bluesky(Client):
 
         :param posts: The posts' bsky.app URLs or ``at://`` URIs.
         """
-        located = Concat([self._located(post, POST, required=False) for post in split_list(posts)])
+        located = several(split_list(posts), lambda post: self._located(post, POST), same=str)
 
         def fetch(uris: list[str]) -> Node[Item]:
             request = Request("GET", "app.bsky.feed.getPosts", {"uris": uris, **params})
@@ -910,7 +899,7 @@ class Bluesky(Client):
         def uri(item: Item) -> Any:
             return item.get("uri")
 
-        return Posts(self, Lookup(located, fetch, BATCH, wants=uri, has=uri))
+        return Posts(self, together(located, fetch, BATCH, uri, wants=uri))
 
     def search(
         self,

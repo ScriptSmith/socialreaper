@@ -183,7 +183,8 @@ def test_one_platform_is_found_without_the_others():
     assert one_platform("reddit") == one_platform("..client") == {}
     script = (
         "import sys; from socialreaper.cli import main; main(['complete-line', 'fish', *%r]); "
-        "print([name for name in sys.modules if name.startswith('socialreaper.platforms.')])"
+        "print([name for name in sys.modules if name.startswith('socialreaper.platforms.')"
+        " and '._' not in name])"
     )
     for words, imported in ((["tw"], []), (["twitch", ""], ["socialreaper.platforms.twitch"])):
         ran = subprocess.run(  # noqa: S603

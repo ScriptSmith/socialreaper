@@ -51,7 +51,6 @@ from ..util import (
     refuse_empty,
     segment,
     split_list,
-    unique,
 )
 from ._several import several
 
@@ -581,10 +580,11 @@ class HackerNews(Client):
 
         :param ids: Item ids, or the addresses of items.
         """
-        ids = unique(_typed_id(id) for id in split_list(ids))
-        for id in ids:
-            segment(id)  # Refuses a bad one before the first request.
-        return Items(self, self._items(Fixed(ids), None, params))
+
+        def item(id: str) -> Node[Item]:
+            return self._one(f"item/{segment(id)}.json", "item", params)
+
+        return Items(self, several(map(_typed_id, split_list(ids)), item, same=str))
 
     def user(self, name: str, /, *, params: Mapping[str, Any] = {}) -> Users:
         """One user's profile, by username.
