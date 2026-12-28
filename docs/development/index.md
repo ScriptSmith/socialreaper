@@ -108,8 +108,9 @@ being fixed, and the list never got shorter.
    without the recordings has to ask the maintainer.
 2. Update the version in `pyproject.toml` (`uv version 2.0.1`) and add a
    section to `CHANGELOG.md`. For 2.0.0 itself, also take the
-   `>=2.0.0b2` out of the install commands in the README, the quickstart and
-   the command line guide, and change the classifier from Beta.
+   `>=2.0.0rc1` out of the install commands in the README, the quickstart and
+   the command line guide, delete what the first two say about a release
+   candidate, and change the classifier from Beta.
 3. Commit, then publish a GitHub release whose tag is the version, such as
    `v2.0.1`.
 4. The release workflow runs the tests and builds the package in one job.

@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.0.0 (not released yet)
+## 2.0.0rc1 (2026-12-28)
+
+A release candidate. 2.0.0 will be the same unless a problem turns up that has to be
+fixed first. The next section has what to change in code and commands written for
+2.0.0b2.
 
 ### What breaks
 
