@@ -96,7 +96,9 @@ once. Where items do not say whose they are, `with_parent()` adds it (see
 An account that does not exist is left out. A warning in the log says which,
 `iterator.skipped` counts it (see [](#when-one-parent-fails)), and
 {meth}`~socialreaper.Query.raise_errors` makes it an error. The same goes for
-several posts, videos or other things given by id. Other errors stop the query as they
+several posts, videos or other things given by id. The exception is a step after ids on
+Stack Exchange, such as `users([1, 2]).questions()`: it asks for the questions without
+looking the users up, and says nothing of ids that do not exist. Other errors stop the query as they
 do for one account, also in the middle of the list, and
 [resuming](resuming.md) continues at that account.
 

@@ -1047,8 +1047,10 @@ class Lookup(Node[U], Generic[T, U]):
                 asked = None
             if left:
                 items = self.fetch(list(left)).flow(client, None)
-                # Without this many objects, and with an id in each, those left were not found.
+                # Without this many objects, those left were not found. If one has no id or
+                # another than was asked for, there is no telling which are missing.
                 expected = len(left) if self.named else 0
+                wanted = set(map(self._form, left))
                 try:
                     while True:
                         produced = yield from _next(items)
@@ -1058,7 +1060,7 @@ class Lookup(Node[U], Generic[T, U]):
                             has = self.has(produced.value)
                             got = {self._form(id) for id in (has if type(has) is tuple else [has])}
                             left = [id for id in left if self._form(id) not in got]
-                            expected = 0 if got == {None} else expected - 1
+                            expected = 0 if got.isdisjoint(wanted) else expected - 1
                             source = set().union(*(sources.get(form, ()) for form in got))
                             if source and source <= over:
                                 continue

@@ -584,14 +584,26 @@ def test_the_error_says_which_names_were_not_found():
                 else {"data": [{"id": "5", "users": [{"user_id": "1"}, {"user_id": "9"}]}]}
             ),
         ),
-        # Found, but without the field that says which it is.
+        # Found, but without the field that says which it is, or with something else in it.
         (X("t"), lambda c: c.users(["ann", "bob"]), answer({"data": [{"name": "Ann"}]})),
+        (
+            Kick(access_token="t"),
+            lambda c: c.channels(["a_b", "typo"]),
+            items("a-b", key="slug"),
+        ),
     ],
 )
 def test_nothing_is_said_where_it_need_not_be_a_mistake(client, query, handler, caplog):
     iterator = iter(query(offline(client, handler)))
     assert len(list(iterator)) == 1
     assert (iterator.skipped, caplog.messages) == (0, [])
+
+
+def test_an_account_asked_for_in_two_ways_does_not_hide_one_that_is_missing():
+    client = offline(Bluesky(), sky)
+    iterator = iter(client.profiles([DID, "ann.test", "typo.test"]))
+    assert len(list(iterator)) == 1
+    assert [skipped.parent for skipped in iterator.first_skipped] == ["typo.test"]
 
 
 def test_a_lookup_that_fails_is_not_taken_for_names_that_were_not_found():

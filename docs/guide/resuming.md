@@ -334,8 +334,9 @@ for skip in iterator.first_skipped:
 error, as {meth}`~socialreaper.Query.skip_errors` and some edges do. A parent
 that failed after some of its items counts too, and so does each one of a request
 for several. `iterator.first_skipped` has the first 100 of them, each with the name
-of the step, the id of the parent and the text of the error. What the query starts
-from has `None` as its id.
+of the step, the id of the parent and the text of the error. If the query starts from
+one thing, that has `None` as its id, and one of several has the name or id that it was
+asked for by.
 
 The files of `resumable()` and `--checkpoint` hold the same under the names
 `ended`, `skipped` and `first_skipped`. There `ended` is `null` while the query

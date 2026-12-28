@@ -203,7 +203,8 @@ with `"unsafe": "true"` returns it raw.
 - A question, answer or user that does not exist is left out of lookups by
   `ids` and raises `NotFoundError` for a single lookup. A lookup by `ids`
   asks for 100 of them in one request, or for the client's `page_size` if
-  that is smaller.
+  that is smaller. Steps after it, as in `users([1, 2]).questions()`, skip the
+  lookup, so nothing says there that an id does not exist.
 - A deleted user's posts keep an `owner` with `user_type` set to
   `does_not_exist` and no `user_id`.
 
