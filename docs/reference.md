@@ -3,6 +3,25 @@
 The platform clients are documented on their own pages under
 [](platforms/index.md). This page covers what they share.
 
+(what-stays-the-same)=
+## What stays the same in 2.x
+
+From 2.0.0 until 3.0:
+
+- The classes, methods, arguments, errors, commands and exit statuses that this
+  documentation describes keep their names and what they do. A release can add to them.
+- A checkpoint file of an earlier 2.x release is continued where it stopped, or refused
+  with an error. It is never read as something else.
+- If a platform changes or drops a part of its API, the methods for that part can change
+  or go in a minor release, such as 2.1. Items are the platform's own JSON, so their
+  fields are up to the platform.
+- The hooks for [platforms of your own](guide/own-platforms.md) can change in a minor
+  release. The changelog lists that under a heading of its own.
+- Facebook and Threads are not covered yet, since most of what they do has not been run
+  against the live API. Their methods can change in a minor release.
+
+What is not in the documentation can change in any release.
+
 ## Clients
 
 ```{eval-rst}

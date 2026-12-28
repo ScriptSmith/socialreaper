@@ -37,6 +37,10 @@
   `posts_no_replies` and `posts_and_replies_only`. Another word in it is an error.
 - On Hacker News, `replies()` gives the direct replies to an item, as on the other
   platforms. It replaces `comments(direct=True)`.
+- The reference says [what stays the same in
+  2.x](https://socialreaper.readthedocs.io/en/latest/reference.html#what-stays-the-same).
+  The hooks for platforms of your own are not part of that any more: they can change in a
+  minor release.
 
 ## 2.0.0b2 (2026-12-27)
 

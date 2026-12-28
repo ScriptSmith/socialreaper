@@ -76,9 +76,10 @@ to set those variables, a name has only the letters a to z, digits and `_`:
 
 ## What you can override and call
 
-These are the extension points. They keep their names and behaviour across
-releases of the same major version, and the changelog lists any change to them
-under its own heading. [](../reference.md) describes each of them.
+These are the extension points. They can change in a minor release, such as 2.1, but
+not in a patch release, and the changelog lists any change to them under its own
+heading. [](../reference.md) describes each of them, and says
+[what stays the same](#what-stays-the-same) in 2.x.
 
 Set on the class: `name`, `title`, `base_url`, `env`, `min_interval` (the least
 seconds between requests), `openapi_url` (where the API publishes an OpenAPI

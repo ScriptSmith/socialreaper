@@ -2,7 +2,7 @@
 
 This page is about adding a platform to socialreaper itself. For a platform
 in your own code, start with [](../guide/own-platforms.md), which lists the
-hooks that stay stable for code outside the package.
+hooks that code outside the package can use.
 
 A platform is one module in `socialreaper/platforms/` holding a subclass of
 `Client` and the query classes its methods return, a test module, a directory
