@@ -1450,7 +1450,8 @@ _HARMLESS = {
 
 def _needs_limit(cls: type[Client]) -> bool:
     """Whether ``paginate`` has to be told how many items to ask for, since they cost money."""
-    return _signature(cls.paginate).parameters["limit"].default is inspect.Parameter.empty
+    limit = _signature(cls.paginate).parameters.get("limit")
+    return limit is not None and limit.default is inspect.Parameter.empty
 
 
 def _endpoint_help(cls: type[Client], command: str, width: int = WIDTH) -> list[str]:

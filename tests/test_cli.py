@@ -4382,6 +4382,21 @@ def test_a_total_that_was_reached_can_be_raised(tmp_path, monkeypatch):
     assert "records a finished run of this command" in err
 
 
+def test_a_platform_can_have_a_paginate_of_its_own():
+    class Own(CliToy):
+        def paginate(self, url: str, **options: Any) -> Query[Item]:  # ty: ignore[incompatible-method-override]
+            return super().paginate(url, **options)
+
+    platforms = {"own": Own}
+    for words in (["paginate", "posts"], ["paginate", "posts", "--limit", "9"]):
+        out = io.StringIO()
+        assert main(["own", *words], platforms=platforms, stdout=out, stderr=io.StringIO()) == 0
+        assert len(out.getvalue().splitlines()) == 5
+    out = io.StringIO()
+    assert main(["own", "paginate", "--help"], platforms=platforms, stdout=out) == 0
+    assert "bills" not in out.getvalue()
+
+
 def test_a_limit_on_paginate_that_was_reached_can_be_raised(tmp_path):
     argv = ["toy", "paginate", "posts", "-o", "p.jsonl", "--checkpoint", "state.json"]
     assert run(*argv, "--limit", "2")[0] == 0
