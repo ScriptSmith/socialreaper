@@ -24,6 +24,9 @@ uv run sphinx-build --fail-on-warning docs docs/_build/html
 `uv run ruff format` and `uv run ruff check --fix` fix most of what they
 report.
 
+The docs tools need Python 3.13 or later, and `uv sync` leaves them out on an older
+one. `uv sync --python 3.14` makes `.venv` again with a Python that has them.
+
 ## Tests
 
 The tests never touch the network. Each platform has two kinds of test:

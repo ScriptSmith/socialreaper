@@ -65,7 +65,12 @@ socialreaper = "socialreaper.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9", "ruff>=0.17", "ty>=1.4", "pyyaml>=6", "rich>=14"]
-docs = ["sphinx>=8", "furo", "myst-parser"]
+# Sphinx for older Pythons does not accept docutils 0.23.1, which fixes two vulnerabilities.
+docs = [
+    "sphinx>=9.2; python_version >= '3.13'",
+    "furo; python_version >= '3.13'",
+    "myst-parser; python_version >= '3.13'",
+]
 
 [build-system]
 requires = ["uv_build>=0.14,<0.15"]
@@ -73,9 +78,6 @@ build-backend = "uv_build"
 
 [tool.uv]
 default-groups = ["dev", "docs"]
-# soupsieve 3 and later need Python 3.11.5, so older patch releases would lock
-# a vulnerable soupsieve for the docs.
-environments = ["python_full_version >= '3.11.5'"]
 
 [tool.uv.build-backend]
 module-name = "socialreaper"
