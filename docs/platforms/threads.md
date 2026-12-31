@@ -23,9 +23,9 @@ Read this before using the module:
 - Some things are not in the API at all: follower lists, likes, another
   user's replies, like and repost counts on other people's posts, and looking
   a post up by its URL.
-- Apart from the embed codes and the answers to requests that Meta refuses, this
-  module follows Meta's documentation, its sample app and its Postman collection,
-  and has not been run against the live API.
+- What needs an app that has passed App Review, and mentions, have not been run
+  against the live API. They follow Meta's documentation, its sample app and its
+  Postman collection.
 
 ## Credentials
 
@@ -187,6 +187,9 @@ put in them.
   (`AuthenticationError`), 10 and the 200s a missing permission or review
   (`ForbiddenError`), 24 and 100 with subcode 33 something that does not exist
   or that the token may not see (`NotFoundError`), other 100s a bad parameter.
+  An app that is not published gets a `ForbiddenError` for a post by somebody
+  without a role on it, and for the replies to it. `conversation()` gives an
+  empty list there.
   A mistyped path or version in `fetch()` is answered with code 190, "Invalid
   OAuth 2.0 Access Token", as if the token were at fault.
 - Embed codes: 1,000 requests an hour.

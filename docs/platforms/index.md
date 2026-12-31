@@ -19,9 +19,6 @@ module collects and which limits apply.
 | [X](x.md) | `X` | bearer token | Paid per item read, $0.005 for a post. |
 | [YouTube](youtube.md) | `YouTube` | API key | Daily quota. |
 
-The clients for Facebook and Threads follow Meta's documentation, and most of what they
-do has not been run against the live API. Their pages say which parts have.
-
 Reddit, which socialreaper 1.x supported, is gone: Reddit stopped accepting
 new API applications in October 2026 and is closing its public API in 2027.
 

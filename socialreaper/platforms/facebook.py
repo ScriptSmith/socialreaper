@@ -95,6 +95,8 @@ _USAGE_KEYS = ("call_count", "total_cputime", "total_time")
 _THROTTLED = frozenset({4, 17, 32, 341, 613, *range(80000, 80015)})
 _VERSIONED = re.compile(r"/?v\d+\.\d+(/|$)")
 _INSIGHTS = re.compile(r"/(video_)?insights(/|$)")
+# The subcode for a user token where the API wants the Page's own.
+_WRONG_TOKEN = 2069032
 # Refusals for want of a permission or an approved feature mostly come as code
 # 100, the code for a bad parameter. A Page names what is missing; Page search
 # says only "Authorization Error".
@@ -263,15 +265,18 @@ class Pages(Nodes):
         *,
         fields: Fields = None,
         limit: int | None = None,
-        type: Literal["uploaded", "profile", "tagged"] = "uploaded",
+        type: Literal["uploaded", "profile"] = "uploaded",
         params: Mapping[str, Any] = {},
     ) -> Photos:
         """Each Page's photos.
 
+        A user token gets an empty list of uploaded photos, without an error. The
+        Page's own token gets them: see :meth:`Facebook.as_page`.
+
         :param fields: Fields to return for each photo, such as ``images``, ``name`` and ``link``.
         :param limit: Most photos per Page.
-        :param type: ``uploaded`` for photos the Page posted, ``profile`` for
-            its profile pictures (the API's own default) or ``tagged``.
+        :param type: ``uploaded`` for photos the Page posted or ``profile`` for
+            its profile pictures (the API's own default).
         """
         options = {"fields": _fields(fields), "type": type, **params}
         return self._follow("photos", Photos, limit, options)
@@ -315,9 +320,9 @@ class Pages(Nodes):
     ) -> Nodes:
         """Each Page's own statistics, one object per metric and period.
 
-        Needs the Page's token, the ``read_insights`` permission and a Page
-        with at least 100 likes. One request covers 90 days at most, and the
-        API keeps two years.
+        Needs the Page's token and the ``read_insights`` permission. Meta says
+        that a Page needs 100 likes too; one without them can get zeros. One
+        request covers 90 days at most, and the API keeps two years.
 
         :param metrics: One metric name or several, such as ``page_follows``
             or ``page_media_view``. Meta removes metrics often; the current
@@ -396,9 +401,9 @@ class Posts(Nodes):
     ) -> Nodes:
         """Each post's own statistics, one object per metric and period.
 
-        Needs the Page's token, the ``read_insights`` permission and a Page
-        with at least 100 likes. One request covers 90 days at most, and the
-        API keeps two years.
+        Needs the Page's token and the ``read_insights`` permission. Meta says
+        that a Page needs 100 likes too; one without them can get zeros. One
+        request covers 90 days at most, and the API keeps two years.
 
         :param metrics: One metric name or several, such as
             ``post_media_view``. Meta removes metrics often; the current list
@@ -826,6 +831,11 @@ class Facebook(Client):
         message = str(error.get("message") or "")
         code = error.get("code")
         cls = self._error_class(code, error.get("error_subcode"), message)
+        if error.get("error_subcode") == _WRONG_TOKEN:
+            # The message calls the token invalid. What is wrong is in the text for people.
+            message = str(error.get("error_user_msg") or message)
+        if "page access token" in message.lower():
+            message = f"{message.rstrip('.')}; in Python, as_page() gives a client that has one"
         wait = (self._hold(response) or PAUSE) if cls is RateLimitError else None
         return self._failure(response, cls, message=message, code=code, retry_after=wait)
 
@@ -1041,9 +1051,10 @@ class Facebook(Client):
     def as_page(self, page_id: str, /) -> Facebook:
         """A client that reads as one of your Pages, with that Page's own token.
 
-        The names of people who comment, and a Page's insights, are only
-        given to the Page's token. This asks the API for it with the user
-        token the client has, which works for Pages that user manages.
+        A Page's posts, their comments and reactions, its uploaded photos and
+        its insights are only given to the Page's token. This asks the API for
+        it with the user token the client has, which works for Pages that user
+        manages.
 
         :raises ForbiddenError: If the API returns no token for the Page.
         """

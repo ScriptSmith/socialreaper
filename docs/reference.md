@@ -17,8 +17,6 @@ From 2.0.0 until 3.0:
   fields are up to the platform.
 - The hooks for [platforms of your own](guide/own-platforms.md) can change in a minor
   release. The changelog lists that under a heading of its own.
-- Facebook and Threads are not covered yet, since most of what they do has not been run
-  against the live API. Their methods can change in a minor release.
 
 What is not in the documentation can change in any release.
 

@@ -5,8 +5,8 @@ replies, reactions, photos, albums, videos and insights. Any other object or
 edge of the graph is reachable by name with `node()` and `edge()`.
 
 What a token reads depends on its permissions and on what Meta has approved
-its app for. There are three levels, below. For the second and the third this
-module follows Meta's documentation and has not been run against the live API.
+its app for. There are three levels, below. For the third this module follows
+Meta's documentation and has not been run against the live API.
 
 ## What a token can read
 
@@ -33,18 +33,23 @@ empty lists, not errors.
 
 ### A Page you manage
 
-A token of someone who manages a Page reads that Page, given the permissions
+Someone who manages a Page can read it, given the permissions
 `pages_show_list`, `pages_read_engagement` and `pages_read_user_content`. This
 needs no review by Meta: a new app works for the people who have a role on it
-and for the Pages those people can do tasks on. Such a token reads:
+and for the Pages those people can do tasks on.
+
+Most of it takes the Page's own token, which `as_page()` gets with the user
+token (see [Credentials](#credentials)). It reads:
 
 - the Page's details, its posts and feed, and public posts that tag it;
-- the comments and replies on those posts, and their reaction counts;
+- the comments and replies on those posts, with the names of who wrote them, and
+  their reactions;
 - the Page's photos, albums and videos;
-- the Page's insights, with `read_insights` and the Page's own token.
+- the Page's insights, with `read_insights`.
 
-The names of people who comment are only given to the Page's own token (see
-`as_page()` below).
+The user token itself reads the list of Pages, their details, albums and videos.
+It is refused the posts and what is under them with an `AuthenticationError`, and
+gets an empty list of uploaded photos, without an error.
 
 ### Page Public Content Access
 
@@ -115,11 +120,13 @@ The token is sent in an `Authorization` header. Pass `app_secret` if the app
 has "Require App Secret" switched on; each request then carries the
 `appsecret_proof` that setting asks for.
 
-The names of people who comment, and a Page's insights, are only given to
-the Page's own token. `facebook.as_page(page_id)` asks the API for that token
-and returns a second client that uses it (`await facebook.aas_page(page_id)`
-in asynchronous code). You can also pass a Page token as `access_token`
-directly.
+A Page's posts and most of what else it has are only given to the Page's own
+token. `facebook.as_page(page_id)` asks the API for that token and returns a
+second client that uses it (`await facebook.aas_page(page_id)` in asynchronous
+code). You can also pass a Page token as `access_token` directly. The command
+line has no `as_page()`: put the Page's token, which
+`socialreaper facebook fetch PAGE_ID fields=access_token` prints, in
+`SOCIALREAPER_FACEBOOK_ACCESS_TOKEN`.
 
 `facebook.me().first()` is the quickest check that a token works, and
 `facebook.paginate("me/permissions")` lists what it has been granted.
@@ -145,7 +152,8 @@ fields = [
     "reactions.summary(total_count)",
     "comments.summary(true)",
 ]
-for post in facebook.page("1234567890").posts(fields=fields, since="2026-01-01"):
+page = facebook.as_page("1234567890")
+for post in page.page("1234567890").posts(fields=fields, since="2026-01-01"):
     print(post["created_time"], post["reactions"]["summary"]["total_count"], post.get("message"))
 ```
 
@@ -177,7 +185,8 @@ for metric in metrics:
 Edges that have no method of their own, asynchronously:
 
 ```python
-async for attachment in facebook.page("1234567890").posts(limit=20).edge("attachments"):
+page = await facebook.aas_page("1234567890")
+async for attachment in page.page("1234567890").posts(limit=20).edge("attachments"):
     print(attachment["type"], attachment.get("url"))
 ```
 
@@ -228,7 +237,7 @@ edge, such as `.comments()`, to collect a whole list.
 `posts()` and `feed()` take `since` and `until`. `comments()` takes `order`
 (`asc` for oldest first or `desc` for newest first) and `filter` (`toplevel`,
 the default, or `stream` for comments and replies in one list). `photos()`
-returns uploaded photos unless `type` says `profile` or `tagged`.
+returns uploaded photos unless `type` says `profile`.
 `search_pages()` only works for apps with Page Public Content Access or Page
 Public Metadata Access.
 
@@ -253,8 +262,9 @@ writes them, such as `"me/permissions"`.
   a warning, and its iterator has `ended` at a `"cap"` (see
   [](../guide/resuming.md#why-a-run-stopped)).
 - `insights()` makes one request per Page or post and does not page. One
-  request covers 90 days at most, the API keeps two years, and Pages with
-  fewer than 100 likes have no insights. Meta removes metrics often.
+  request covers 90 days at most, and the API keeps two years. Meta says that
+  Pages with fewer than 100 likes have no insights; such a Page can get zeros.
+  Meta removes metrics often.
 - Each release of socialreaper pins a Graph API version (`v27.0` here). Meta
   retires a version about two years after the next one appears and then
   answers with the oldest version still alive. The client logs a warning when
@@ -263,7 +273,8 @@ writes them, such as `"me/permissions"`.
   id that matches nothing raises `NotFoundError`. For other objects, such as
   posts and comments, the API words a missing object and a hidden one the
   same way ("does not exist, cannot be loaded due to missing permissions"),
-  so both raise `NotFoundError`. On a long chain, `query.skip_errors()`
+  so both raise `NotFoundError`, or `ForbiddenError` where the API's code is the
+  one for a permission. On a long chain, `query.skip_errors()`
   carries on past them.
 - The API uses error code 100, meant for a bad parameter, for most refusals
   too. The client tells them apart by the message, so a refusal raises

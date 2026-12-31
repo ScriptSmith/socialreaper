@@ -50,6 +50,26 @@
       "request": {
         "method": "GET",
         "params": {
+          "fields": "access_token"
+        },
+        "url": "https://graph.facebook.com/v27.0/108412345678901"
+      },
+      "response": {
+        "headers": {
+          "content-type": "application/json",
+          "x-app-usage": "{\"call_count\":0,\"total_cputime\":0,\"total_time\":0}"
+        },
+        "json": {
+          "access_token": "REDACTED",
+          "id": "108412345678901"
+        },
+        "status": 200
+      }
+    },
+    {
+      "request": {
+        "method": "GET",
+        "params": {
           "fields": "id,message,created_time",
           "limit": "2"
         },

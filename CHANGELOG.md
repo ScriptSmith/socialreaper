@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- [What stays the same in
+  2.x](https://socialreaper.readthedocs.io/en/latest/reference.html#what-stays-the-same)
+  covers Facebook and Threads too.
+- On Threads, `replies()` raises `ForbiddenError` for a post whose replies the token may
+  not read, and so does `post()` for a post that an unpublished app may not read.
+  `skip_errors()` skips both, as the documentation said. They were a
+  `ResponseError` and a `BadRequestError`, which ended the query.
+- On Facebook, reading a Page's posts with a user token raises an error that says the
+  Page's own token is needed and names `as_page()`. It said that the token was invalid.
+- On Facebook, `photos()` does not take `type="tagged"` any more, since the API refuses it.
+
 ## 2.0.0rc1 (2026-12-28)
 
 A release candidate. 2.0.0 will be the same unless a problem turns up that has to be

@@ -15,8 +15,7 @@ written by hand from Meta's documented response shapes. They are in
 Meta's sample answer and is not in git. Recording them needs a user token with
 ``pages_show_list``, ``pages_read_engagement``, ``pages_read_user_content`` and
 ``read_insights``, whose first managed Page has four posts or more, a comment
-with a reply on its newest post, an uploaded photo in an album, a video and 100
-followers (for insights). ``test_search_pages`` also needs an app with Page
+with a reply on its newest post, an uploaded photo in an album and a video. ``test_search_pages`` also needs an app with Page
 Public Content Access. Record one test at a time by node id (``pytest
 "tests/test_facebook.py::test_page" --record``). The recording is then used
 instead of the cassette written by hand, which stays as it is.
@@ -171,6 +170,12 @@ def as_page(client: Facebook, page_id: str, mode: str) -> Facebook:
     return asyncio.run(client.aas_page(page_id))
 
 
+@pytest.fixture
+def own(facebook, page_id, mode) -> Facebook:
+    """A client with the Page's own token, which most of a Page is only given to."""
+    return as_page(facebook, page_id, mode)
+
+
 def recorded_paths(client: Facebook) -> list[str]:
     """The paths of the requests a replayed test could draw on."""
     cassette = client._transport.cassette
@@ -219,7 +224,8 @@ def test_pages_are_refused_without_page_access(facebook, first, collect):
     # Content Access, every Page is refused, by username or by id.
     with pytest.raises(ForbiddenError, match="'Page Public Content Access' feature") as caught:
         first(facebook.page(META, fields=["id", "name", "fan_count"]))
-    assert caught.value.code == 100
+    # 100 for a token without permissions, 10 for one that can read a Page of its own.
+    assert caught.value.code in (10, 100)
     assert caught.value.status == 400
     with pytest.raises(ForbiddenError, match="'pages_read_engagement' permission"):
         collect(facebook.page(META_ID).posts(limit=2))
@@ -251,26 +257,27 @@ def test_page(facebook, page_id, first):
     assert {"name", "category", "fan_count", "link"} <= page.keys()
 
 
-def test_posts_follow_pages(facebook, page_id, collect, mode):
-    posts = collect(facebook.page(page_id).posts(fields=["id", "message", "created_time"], limit=3))
+def test_posts_follow_pages(own, page_id, collect, mode):
+    posts = collect(own.page(page_id).posts(fields=["id", "message", "created_time"], limit=3))
     assert len(posts) == 3
     assert len({post["id"] for post in posts}) == 3
     assert all("created_time" in post for post in posts)
-    if mode == "sync" and hasattr(facebook._transport, "cassette"):
-        # Two pages of posts, and the Page itself was never fetched.
-        assert recorded_paths(facebook) == ["me/accounts", f"{page_id}/posts", f"{page_id}/posts"]
+    if mode == "sync" and hasattr(own._transport, "cassette"):
+        # Two pages of posts. Of the Page itself only the token was fetched.
+        posts_path = f"{page_id}/posts"
+        assert recorded_paths(own) == ["me/accounts", page_id, posts_path, posts_path]
 
 
-def test_feed_and_tagged(facebook, page_id, collect):
-    page = facebook.page(page_id)
+def test_feed_and_tagged(own, page_id, collect):
+    page = own.page(page_id)
     feed = collect(page.feed(fields=["id", "is_published"], limit=2))
     assert 0 < len(feed) <= 2
     assert all("is_published" in post for post in feed)
     assert isinstance(collect(page.tagged(limit=2)), list)
 
 
-def test_posts_chain_to_comments_and_replies(facebook, page_id, collect):
-    posts = facebook.page(page_id).posts(limit=2)
+def test_posts_chain_to_comments_and_replies(own, page_id, collect):
+    posts = own.page(page_id).posts(limit=2)
     comments = collect(
         posts.comments(fields=["id", "message", "comment_count"], limit=2).with_parent("post_id")
     )
@@ -281,40 +288,40 @@ def test_posts_chain_to_comments_and_replies(facebook, page_id, collect):
     assert all(reply["parent"]["id"] in {c["id"] for c in comments} for reply in replies)
 
 
-def test_post_comment_and_reactions(facebook, page_id, first, collect):
-    newest = first(facebook.page(page_id).posts(limit=1))
+def test_post_comment_and_reactions(own, page_id, first, collect):
+    newest = first(own.page(page_id).posts(limit=1))
     counts = ["reactions.summary(total_count)", "comments.summary(true)"]
-    post = first(facebook.post(newest["id"], fields=["id", "message", "permalink_url", *counts]))
+    post = first(own.post(newest["id"], fields=["id", "message", "permalink_url", *counts]))
     assert post["id"] == newest["id"]
     assert post["reactions"]["summary"]["total_count"] >= 0
     assert post["comments"]["summary"]["total_count"] >= 1
-    assert isinstance(collect(facebook.post(post["id"]).reactions(limit=2)), list)
+    assert isinstance(collect(own.post(post["id"]).reactions(limit=2)), list)
 
-    listed = first(facebook.post(post["id"]).comments(limit=1))
-    comment = first(facebook.comment(listed["id"], fields=["id", "message", "like_count"]))
+    listed = first(own.post(post["id"]).comments(limit=1))
+    comment = first(own.comment(listed["id"], fields=["id", "message", "like_count"]))
     assert comment["id"] == listed["id"]
     assert "like_count" in comment
-    assert isinstance(collect(facebook.comment(comment["id"]).reactions(limit=2)), list)
+    assert isinstance(collect(own.comment(comment["id"]).reactions(limit=2)), list)
 
 
-def test_photos_and_albums(facebook, page_id, first, collect):
-    page = facebook.page(page_id)
+def test_photos_and_albums(own, page_id, first, collect):
+    page = own.page(page_id)
     photos = collect(page.photos(fields=["id", "created_time", "link"], limit=2))
     assert 0 < len(photos) <= 2
-    photo = first(facebook.photo(photos[0]["id"], fields=["id", "images"]))
+    photo = first(own.photo(photos[0]["id"], fields=["id", "images"]))
     assert photo["id"] == photos[0]["id"]
     assert {"source", "width", "height"} <= photo["images"][0].keys()
-    assert isinstance(collect(facebook.photo(photo["id"]).comments(limit=2)), list)
+    assert isinstance(collect(own.photo(photo["id"]).comments(limit=2)), list)
 
     albums = collect(page.albums(fields=["id", "name", "count"], limit=2))
     assert albums
     assert all("name" in album for album in albums)
-    album = first(facebook.album(albums[0]["id"], fields=["id", "name", "link"]))
+    album = first(own.album(albums[0]["id"], fields=["id", "name", "link"]))
     assert album["id"] == albums[0]["id"]
     in_album = collect(page.albums(limit=1).photos(limit=2).with_parent("album_id"))
     assert in_album
     assert all(photo["album_id"] == albums[0]["id"] for photo in in_album)
-    assert isinstance(collect(facebook.album(album["id"]).comments(limit=1)), list)
+    assert isinstance(collect(own.album(album["id"]).comments(limit=1)), list)
 
 
 def test_videos(facebook, page_id, first, collect):
@@ -363,24 +370,24 @@ def test_search_pages(facebook, collect):
     assert all({"id", "name", "link"} <= page.keys() for page in pages)
 
 
-def test_node_and_edge(facebook, page_id, first, collect):
-    node = first(facebook.node(page_id, fields=["id", "name"]))
+def test_node_and_edge(own, page_id, first, collect):
+    node = first(own.node(page_id, fields=["id", "name"]))
     assert node["id"] == page_id
-    published = facebook.node(page_id).edge("published_posts", fields=["id"], limit=2)
+    published = own.node(page_id).edge("published_posts", fields=["id"], limit=2)
     assert len(collect(published)) == 2
     attachments = collect(published.edge("attachments", limit=1).with_parent("post_id"))
     assert all({"type", "post_id"} <= attachment.keys() for attachment in attachments)
 
 
-def test_generic_calls(facebook, page_id, fetch, collect):
-    body = fetch(facebook, page_id, params={"fields": "id,name"})
+def test_generic_calls(own, page_id, fetch, collect):
+    body = fetch(own, page_id, params={"fields": "id,name"})
     assert body["id"] == page_id
-    posts = collect(facebook.paginate(f"{page_id}/posts", params={"limit": 2}, limit=3))
+    posts = collect(own.paginate(f"{page_id}/posts", params={"limit": 2}, limit=3))
     assert len(posts) == 3
 
 
-def test_resume_part_way_through(facebook, page_id):
-    query = facebook.page(page_id).posts(limit=4)
+def test_resume_part_way_through(own, page_id):
+    query = own.page(page_id).posts(limit=4)
     everything = [post["id"] for post in query]
     iterator = iter(query)
     taken = [next(iterator)["id"] for _ in range(3)]
@@ -390,8 +397,8 @@ def test_resume_part_way_through(facebook, page_id):
 
 # -- hand-written responses ----------------------------------------------------
 
-# Error bodies marked "live" were returned by graph.facebook.com on 2026-12-16
-# or 2026-12-17. The rest are quoted from Meta's documentation. The trace ids and
+# Error bodies marked "live" were returned by graph.facebook.com in December
+# 2026. The rest are quoted from Meta's documentation. The trace ids and
 # the times in them are invented.
 
 EXPIRED = {  # live
@@ -439,6 +446,19 @@ MISSING = {  # live
         "code": 100,
         "type": "GraphMethodException",
         "error_subcode": 33,
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
+    }
+}
+USER_TOKEN = {  # live
+    "error": {
+        "message": "Invalid OAuth 2.0 Access Token",
+        "type": "OAuthException",
+        "code": 190,
+        "error_subcode": 2069032,
+        "is_transient": False,
+        "error_user_title": "User Access Token Is Not Supported",
+        "error_user_msg": "A Page access token is required for this call for the new Pages "
+        "experience.",
         "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
@@ -638,6 +658,12 @@ def test_other_bad_tokens(body):
     client, _ = offline(json_response(body, 400))
     with pytest.raises(AuthenticationError):
         client.me().collect()
+
+
+def test_a_user_token_where_the_page_token_is_needed():
+    client, _ = offline(json_response(USER_TOKEN, 400))
+    with pytest.raises(AuthenticationError, match=r"Page access token is required .*as_page\(\)"):
+        client.page("1").posts().collect()
 
 
 def test_a_missing_object():

@@ -135,7 +135,10 @@ def test_my_replies_and_mentions(threads, collect):
 def test_my_insights(threads, collect):
     metrics = collect(threads.me().insights())
     assert {metric["name"] for metric in metrics} <= set(USER_METRICS)
-    assert all(metric.keys() & {"values", "total_value", "link_total_values"} for metric in metrics)
+    valued = [metric for metric in metrics if metric["name"] != "clicks"]
+    assert all(metric.keys() & {"values", "total_value"} for metric in valued)
+    # Without a click on a link, the metric comes without a value.
+    assert all(metric["link_total_values"] for metric in metrics if "link_total_values" in metric)
 
 
 def test_thread_and_its_replies(threads, collect, first):
@@ -308,14 +311,23 @@ NO_OBJECT = {
         "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
-# The message is the one reported in fbsamples/threads_api issue 72 for looking
-# up a profile without App Review. The code is the Graph API's for that message
-# and was not captured from Threads.
+# For looking up a profile without App Review.
 NOT_ALLOWED = {
     "error": {
         "message": "Application does not have permission for this action",
         "type": "THApiException",
         "code": 10,
+        "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
+    }
+}
+
+
+# For a post of somebody without a role on an app that is not published.
+DEV_MODE = {
+    "error": {
+        "message": "The app associated with this request is in dev mode.",
+        "code": 100,
+        "type": "OAuthException",
         "fbtrace_id": "AbCdEfGhIjKlMnOpQrStUvW",
     }
 }
@@ -489,6 +501,29 @@ def test_one_unreadable_thread_can_be_skipped():
         "/1/replies",
         "/2/replies",
     ]
+
+
+def test_a_post_that_an_unpublished_app_may_not_read():
+    client, _ = offline(json_response(DEV_MODE, 400))
+    with pytest.raises(ForbiddenError, match="in dev mode") as caught:
+        client.post("1").collect()
+    assert caught.value.code == 100
+
+
+def test_refused_replies_are_an_empty_answer():
+    empty = json_response(text="")
+    client, _ = offline(empty, json_response(page("1", "2")), empty, json_response(page("r1")))
+    with pytest.raises(ForbiddenError, match="may not read the replies"):
+        client.post("1").replies().collect()
+    replies = client.profile("meta").posts().replies().skip_errors().collect()
+    assert replies == [{"id": "r1"}]
+
+
+def test_another_empty_answer_is_not_a_refusal():
+    client, _ = offline(json_response(text=""))
+    with pytest.raises(ResponseError, match="expected JSON") as caught:
+        client.me().replies().collect()
+    assert not isinstance(caught.value, ForbiddenError)
 
 
 def test_an_error_in_a_200_answer_is_still_an_error():

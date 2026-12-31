@@ -133,6 +133,8 @@ USER_METRICS = ("views", "likes", "replies", "reposts", "quotes", "clicks", "fol
 # was sent.
 _AUTH_CODES = frozenset({102, 190})
 _FORBIDDEN_CODES = frozenset({3, 10, 368})
+# The replies to one post. The API refuses them with a 200 and no body.
+_POST_REPLIES = re.compile(r"(^|/)\d+/replies$")
 _THROTTLE_CODES = frozenset({4, 17, 32, 341, 613})
 _TEMPORARY_CODES = frozenset({1, 2})
 
@@ -259,6 +261,7 @@ class Users(_Query):
         Needs the ``threads_manage_insights`` permission. The shape of an
         item depends on the metric: ``values`` holds a daily series,
         ``total_value`` one number and ``link_total_values`` clicks per link.
+        ``clicks`` has none of them if nobody clicked a link.
 
         :param metrics: Metrics to ask for instead of :data:`USER_METRICS`.
             ``follower_demographics`` has to be asked for on its own, with a
@@ -344,7 +347,9 @@ class Posts(_Query):
         """Every reply under each post, at any depth, as one flat list.
 
         Meant for top-level posts. ``replied_to`` on each reply names its
-        parent and ``root_post`` the post at the top.
+        parent and ``root_post`` the post at the top. For a post whose replies
+        the token may not read the API gives an empty list, where
+        :meth:`replies` raises :class:`~socialreaper.ForbiddenError`.
 
         :param limit: Most replies per post.
         :param order: ``desc`` (newest first, as the API does by default) or
@@ -566,6 +571,10 @@ class Threads(Client):
         body = response.json_or_none()
         error = body.get("error") if isinstance(body, dict) else None
         if not isinstance(error, dict):
+            path = urlsplit(response.request.url).path
+            if response.ok and not response.content and _POST_REPLIES.search(path):
+                message = "empty answer: the token may not read the replies to this post"
+                return self._failure(response, ForbiddenError, message=message)
             return super()._error(response)
         code = error.get("code")
         number = code if isinstance(code, int) else -1
@@ -574,7 +583,11 @@ class Threads(Client):
         retry_after: float | None = None
         if number in _AUTH_CODES:
             cls = AuthenticationError
-        elif number in _FORBIDDEN_CODES or 200 <= number <= 299:
+        elif (
+            number in _FORBIDDEN_CODES
+            or 200 <= number <= 299
+            or (number == 100 and "in dev mode" in message)
+        ):
             cls = ForbiddenError
         elif number == 24 or (number == 100 and error.get("error_subcode") == 33):
             cls = NotFoundError
@@ -649,6 +662,8 @@ class Threads(Client):
         :param fields: Fields to ask for instead of :data:`POST_OR_REPLY_FIELDS`.
         :raises NotFoundError: When iterated, if there is no such post or the
             token may not see it. The API does not tell the two apart.
+        :raises ForbiddenError: When iterated, if the app is not published and
+            somebody without a role on it wrote the post.
         """
         media_id = str(filled(id))
         if not media_id.isdigit():
