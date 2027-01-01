@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### What breaks
+
+- socialreaper uses [httpx2](https://pypi.org/project/httpx2/), a fork of httpx, and no
+  longer installs httpx. `HttpxTransport` takes an `httpx2.Client`, and
+  `AsyncHttpxTransport` an `httpx2.AsyncClient`. A client of httpx is refused with a
+  `ConfigurationError`, since the keys in its URLs would show in the log.
+- Certificates are checked against those that the system trusts. The ones of certifi are
+  not installed any more, so a container without any certificates cannot connect, and
+  every request there ends in a `NetworkError` with `CERTIFICATE_VERIFY_FAILED` in it.
+  Install its package `ca-certificates`, or set `SSL_CERT_FILE` to a file of certificates.
+- The logger that lists the URL of every request is called `httpx2`. If you set the level
+  of `httpx`, set that of `httpx2` instead. Keys are hidden there as they were.
+
+### Other changes
+
 - [What stays the same in
   2.x](https://socialreaper.readthedocs.io/en/latest/reference.html#what-stays-the-same)
   covers Facebook and Threads too.
@@ -21,19 +36,6 @@
   that one read from the network gave, which could take more than 150 MB of memory.
 - `tools.download()` raises `ConfigurationError` for a URL without a host. It was a
   `NetworkError`.
-
-### What breaks
-
-- socialreaper uses [httpx2](https://pypi.org/project/httpx2/), a fork of httpx, and no
-  longer installs httpx. `HttpxTransport` takes an `httpx2.Client`, and
-  `AsyncHttpxTransport` an `httpx2.AsyncClient`. A client of httpx is refused with a
-  `ConfigurationError`, since the keys in its URLs would show in the log.
-- Certificates are checked against those that the system trusts. The ones of certifi are
-  not installed any more, so a container without any certificates cannot connect, and
-  every request there ends in a `NetworkError` with `CERTIFICATE_VERIFY_FAILED` in it.
-  Install its package `ca-certificates`, or set `SSL_CERT_FILE` to a file of certificates.
-- The logger that lists the URL of every request is called `httpx2`. If you set the level
-  of `httpx`, set that of `httpx2` instead. Keys are hidden there as they were.
 - The [Bluesky page](https://socialreaper.readthedocs.io/en/latest/platforms/bluesky.html#the-likes-of-any-account)
   shows how to read the likes of any account. It said that nobody else's likes are
   available.
