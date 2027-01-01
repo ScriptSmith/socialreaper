@@ -64,6 +64,9 @@
   `since`, and `--since` on the command line. The query
   [stops at the first older item](https://socialreaper.readthedocs.io/en/latest/guide/queries.html#date-ranges),
   or on Mastodon at the first that is more than a day older.
+- A page of [recipes](https://socialreaper.readthedocs.io/en/latest/guide/recipes.html)
+  shows how to read names from a file, run a job every day, keep items in SQLite and
+  collect only what is new since the last run.
 
 ## 2.0.0rc1 (2026-12-28)
 

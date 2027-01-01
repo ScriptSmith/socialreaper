@@ -1,7 +1,8 @@
 # Saving results
 
 Items are dictionaries, so anything that stores dictionaries will do.
-`socialreaper.tools` has writers for the three formats people ask for most.
+`socialreaper.tools` has writers for the three formats people ask for most. There is
+a recipe for [a SQLite database](recipes.md#items-into-sqlite).
 
 ## One call
 

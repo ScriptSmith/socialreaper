@@ -32,7 +32,8 @@ The first run starts from the beginning and keeps its place in
 quota, Ctrl-C or a crash, run the script again: it continues from where it
 stopped, and adds to `comments.jsonl` instead of replacing it. Once the query has
 finished, running the script again collects nothing; delete the checkpoint file to
-start over.
+start over. To collect what has come since, see
+[the recipe for that](recipes.md#only-what-is-new-since-the-last-run).
 
 The checkpoint moves on even while no items come, as in a query whose `where` keeps
 one comment in a thousand, or an edge that is empty for most items. A quota

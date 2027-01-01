@@ -160,6 +160,9 @@ way, but leaves out the time itself.
 bluesky.profiles(["bsky.app", "atproto.com"]).posts(since="2026-11-01")
 ```
 
+The [recipes](recipes.md) have a job that runs every day with `--since`, and a way to
+collect only what is new from a list whose step has no `since`.
+
 ## Sorting
 
 Where the API gives a choice, `sort` is what a step sorts by and `order` is the

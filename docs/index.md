@@ -68,6 +68,7 @@ guide/errors
 guide/resuming
 guide/any-endpoint
 guide/cli
+guide/recipes
 guide/own-platforms
 migrating
 ```
