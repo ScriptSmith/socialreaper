@@ -187,10 +187,10 @@ such as the one for your Enterprise Server version.
 - GitHub gives only the first 30,000 items of some lists. `issue_comments()` is one of
   them. It starts with the oldest comments, so the newest ones of a busy repository are
   missing. To get those, give a later `since` or `order="desc"`. The events of all issues
-  of a repository end at 30,000 too, and the repositories that a user has `starred()` at
-  40,000. The query ends there with a warning in the log, and its iterator has `ended` at
-  a `"cap"`. A list with exactly that many items looks the same, so the warning says only
-  that there may be more.
+  of a repository end at 30,000 too, the repositories that a user has `starred()` at
+  40,000, and `releases()` at the newest 10,000. The query ends there with a warning in
+  the log, and its iterator has `ended` at a `"cap"`. A list with exactly that many items
+  can look the same, so the warning says only that there may be more.
 - Most lists have numbered pages, so a query that is resumed after something
   was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to

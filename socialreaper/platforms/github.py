@@ -110,7 +110,7 @@ _STAR = {"Accept": "application/vnd.github.star+json"}
 # "Abuse detection" is what GitHub called secondary limits until 2021.
 _SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
 # What GitHub answers, with HTTP 422, to a request for a page past the cap of a list.
-_PAST_LIST_CAP = re.compile(r"pagination is limited", re.IGNORECASE)
+_PAST_LIST_CAP = re.compile(r"pagination is limited|only the first \d+ results", re.IGNORECASE)
 _GET_OTHERS = "to get others, give a later since or the opposite order if the list takes them"
 # GraphQL error types and codes that mean a rate limit.
 _RATE_LIMITED = frozenset({"RATE_LIMITED", "RATE_LIMIT", "graphql_rate_limit"})
@@ -468,6 +468,9 @@ class Repos(_Query):
     def releases(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each repository's releases, newest first.
 
+        GitHub gives the first 10,000 and no more. The query ends there with a
+        warning.
+
         :param limit: Most releases per repository.
         """
         return self._edge("releases", Query, limit, params)
@@ -739,7 +742,8 @@ class GitHub(Client):
         if _COMMITS.match(request.url):
             # GitHub answers the commits of a repository that has none with HTTP 409.
             return Ending(node, lambda error: error.status == 409)
-        # A page size that does not divide the cap gets a link to a page that GitHub then refuses.
+        # GitHub links to a page that it then refuses after 10,000 releases, and in other lists
+        # if the page size does not divide the cap.
         return Ending(node, _past_list_cap, f"a list ends before its next page; {_GET_OTHERS}")
 
     def _page(self, response: Response) -> Page[Item]:

@@ -1118,6 +1118,24 @@ def test_a_page_size_that_does_not_divide_the_cap_ends_there_too(caplog, run):
     ]
 
 
+def test_releases_past_the_first_ten_thousand_are_left_out_with_a_warning(caplog, run):
+    refused = {"message": "Only the first 10000 results are available.", "status": "422"}
+    link = f'<{API}/repositories/7/releases?per_page=100&page=101>; rel="next"'
+    client, _ = offline(
+        json_response([{"id": 1}], headers={"link": link}), json_response(refused, 422)
+    )
+    items, iterator = run(client.repo("o/r").releases(params={"page": 100}))
+    assert (items, iterator.ended) == ([{"id": 1}], "cap")
+    assert caplog.messages == [
+        f"github: a list ends before its next page; {GET_OTHERS}: {refused['message']}"
+    ]
+    # A search says it in other words, and a page past its end is an error.
+    refused = {"message": "Only the first 1000 search results are available", "status": "422"}
+    client, _ = offline(json_response(refused, 422))
+    with pytest.raises(BadRequestError, match="Only the first 1000"):
+        client.search_repos("a", params={"page": 11}).collect()
+
+
 @pytest.mark.parametrize("size", [100, 70])
 def test_a_run_that_continues_in_the_last_page_before_the_cap_has_the_warning(caplog, run, size):
     client = numbered(95_000, 30_000)

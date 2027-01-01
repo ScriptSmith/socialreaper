@@ -45,6 +45,8 @@
   `ended` at a `"cap"`. GitHub gives the first 30,000 comments of a repository, oldest
   first, and `issue_comments()` said that it was complete without the newest. Give a later
   `since` or `order="desc"` to get those.
+- On GitHub, `releases()` ends at a cap in the same way for a repository with more than
+  10,000 releases. It raised a `BadRequestError` after them.
 
 ## 2.0.0rc1 (2026-12-28)
 
