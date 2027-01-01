@@ -650,7 +650,7 @@ class Lists(_Query):
     def posts(
         self, *, limit: int | None = None, since: When = None, params: Mapping[str, Any] = {}
     ) -> Posts:
-        """Recent posts and reposts by the accounts on each list, newest first.
+        """Recent posts by the accounts on each list, newest first, without their reposts.
 
         Items have the same shape as :meth:`Profiles.posts`.
 
