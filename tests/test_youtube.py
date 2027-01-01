@@ -833,6 +833,67 @@ def test_videos_resume_when_their_playlist_has_changed(tmp_path, source):
     assert run(4) == ["b", "c", "d"]
 
 
+def upload(video: str, listed: str, published: str | None) -> dict:
+    content = {"videoId": video, "videoPublishedAt": published}
+    return {
+        "id": f"item-{video}",
+        "snippet": {"publishedAt": listed},
+        "contentDetails": {key: value for key, value in content.items() if value},
+    }
+
+
+@pytest.mark.parametrize("step", ["uploads", "videos"])
+def test_a_live_broadcast_before_newer_videos_does_not_end_the_list_at_since(collect, step):
+    channel = {"id": "UCx", "contentDetails": {"relatedPlaylists": {"uploads": "UUx"}}}
+    items = [
+        upload("live-old", "2026-12-20T09:00:00Z", "2026-12-19T00:00:00Z"),
+        upload("new", "2026-12-30T00:00:00Z", "2026-12-30T00:00:00Z"),
+        upload("live-new", "2026-12-29T09:00:00Z", "2026-12-20T00:00:00Z"),
+        upload("new-too", "2026-12-28T00:00:00Z", "2026-12-28T00:00:00Z"),
+        upload("old", "2026-12-27T00:00:00Z", "2026-12-27T00:00:00Z"),
+        upload("never-reached", "2026-12-30T00:00:00Z", "2026-12-30T00:00:00Z"),
+    ]
+    wanted = ["new", "live-new", "new-too"]
+    client, transport = offline(
+        json_response({"items": [channel]}),
+        json_response({"items": items, "nextPageToken": "more"}),
+        json_response(listing(*wanted)),
+    )
+    found = collect(getattr(client.channel("@x"), step)(since="2026-12-28"))
+    assert [item["id"].removeprefix("item-") for item in found] == wanted
+    assert len(transport.requests) == (3 if step == "videos" else 2)
+
+    # A video without a date of its own, such as a private one, is no live broadcast.
+    hidden = upload("hidden", "2026-12-20T09:00:00Z", None)
+    client, _ = offline(
+        json_response({"items": [channel]}), json_response({"items": [hidden, *items]})
+    )
+    assert collect(client.channel("@x").uploads(since="2026-12-28")) == []
+
+
+@pytest.mark.parametrize("part", ["snippet", "contentDetails", ["id", "snippet"], "", None])
+def test_since_needs_the_parts_that_hold_the_dates(part):
+    client, transport = offline()
+    with pytest.raises(ConfigurationError, match="since needs the parts"):
+        client.channel("@x").uploads(since="2026-12-28", params={"part": part})
+    assert transport.requests == []
+    client.channel("@x").uploads(params={"part": part})
+
+
+@pytest.mark.parametrize("part", ["contentDetails,snippet", ["snippet", "contentDetails"]])
+def test_since_takes_other_parts_that_hold_the_dates(part):
+    channel = {"id": "UCx", "contentDetails": {"relatedPlaylists": {"uploads": "UUx"}}}
+    items = [
+        upload(day, f"{day}T00:00:00Z", f"{day}T00:00:00Z") for day in ("2026-12-28", "2026-12-27")
+    ]
+    client, transport = offline(
+        json_response({"items": [channel]}), json_response({"items": items})
+    )
+    found = client.channel("@x").uploads(since="2026-12-28", params={"part": part}).collect()
+    assert [item["id"] for item in found] == ["item-2026-12-28"]
+    assert transport.requests[1].params["part"] == part
+
+
 def thread(found: str, total: int, inside: int) -> dict:
     replies = [{"id": f"{found}.r{n}", "snippet": {"parentId": found}} for n in range(inside)]
     body: dict = {"id": found, "snippet": {"totalReplyCount": total}}

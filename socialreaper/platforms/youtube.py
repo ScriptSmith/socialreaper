@@ -50,6 +50,7 @@ from ..query import (
     Common,
     Concat,
     Emit,
+    Filtered,
     Fixed,
     Flow,
     Item,
@@ -61,13 +62,16 @@ from ..query import (
     Query,
     Skippable,
     State,
+    TakeWhile,
     _ungiven,
 )
 from ..util import (
     When,
     address,
+    at_or_after,
     compact,
     filled,
+    get,
     handle,
     listify,
     named,
@@ -95,6 +99,7 @@ CHANNEL_PARTS = ("snippet", "contentDetails", "statistics")
 VIDEO_PARTS = ("snippet", "contentDetails", "statistics", "status", "topicDetails")
 PLAYLIST_PARTS = ("snippet", "contentDetails", "status")
 THREAD_PARTS = "id,snippet,replies"
+ITEM_PARTS = "snippet,contentDetails,status"
 
 try:
     _PACIFIC: tzinfo = ZoneInfo("America/Los_Angeles")
@@ -204,7 +209,12 @@ class Channels(_Query):
     """YouTube channels."""
 
     def videos(
-        self, *, limit: int | None = None, parts: Many = None, params: Mapping[str, Any] = {}
+        self,
+        *,
+        limit: int | None = None,
+        since: When = None,
+        parts: Many = None,
+        params: Mapping[str, Any] = {},
     ) -> Videos:
         """Each channel's uploaded videos as full video resources, in the order of :meth:`uploads`.
 
@@ -214,13 +224,17 @@ class Channels(_Query):
         and filter.
 
         :param limit: Most videos per channel.
+        :param since: Only videos published at or after this time, which count by
+            the same dates as in :meth:`uploads`.
         :param parts: The parts of each video to ask for. See :meth:`YouTube.video`.
         """
         client = self._client
-        listing: Query[Item] = self.uploads(limit=limit)
+        listing: Query[Item] = self.uploads(limit=limit, since=since)
         return listing._look_up(client._videos(parts, params), Videos, size=BATCH, wants=_video_of)
 
-    def uploads(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> PlaylistItems:
+    def uploads(
+        self, *, limit: int | None = None, since: When = None, params: Mapping[str, Any] = {}
+    ) -> PlaylistItems:
         """The items of each channel's uploads playlist.
 
         The playlist is newest first, except that a broadcast that is live
@@ -229,14 +243,24 @@ class Channels(_Query):
         description and thumbnails, but no statistics.
 
         :param limit: Most items per channel.
+        :param since: Only videos published at or after this time, by
+            ``snippet.publishedAt``. The query stops at the first older one. A
+            scheduled broadcast counts by when it was set up, one that is live by
+            when it began, and one that is over by when its recording came out.
+            Needs the parts ``snippet`` and ``contentDetails``, which are asked
+            for unless ``params`` has another ``part``.
         """
         client = self._client
+        keep = at_or_after(since, lambda item: [get(item, "snippet.publishedAt")])
+        parts = str(params.get("part", ITEM_PARTS))
+        if keep and not ("snippet" in parts and "contentDetails" in parts):
+            raise ConfigurationError("since needs the parts snippet and contentDetails")
 
         def items(channel: Item) -> Node[Item]:
             related = (channel.get("contentDetails") or {}).get("relatedPlaylists") or {}
             if not related.get("uploads"):
                 return Fixed([])
-            return client._playlist_items(related["uploads"], limit, params)
+            return client._playlist_items(related["uploads"], limit, params, keep)
 
         def child(channel: Item) -> Node[Item]:
             if "contentDetails" in channel:
@@ -598,6 +622,16 @@ def _video_of(item: Item) -> str | None:
     return found or ((item.get("snippet") or {}).get("resourceId") or {}).get("videoId")
 
 
+def _is_live(item: Item) -> bool:
+    """Whether an item of an uploads playlist is a broadcast that is live.
+
+    Its own date is when the broadcast began, and that of its video is earlier. Any other
+    video has the same date twice.
+    """
+    published = get(item, "contentDetails.videoPublishedAt")
+    return published is not None and published != get(item, "snippet.publishedAt")
+
+
 def _plain(text: str) -> str:
     """An error message without the HTML that YouTube puts in some of them."""
     return html.unescape(_TAG.sub("", text)).strip()
@@ -773,14 +807,24 @@ class YouTube(Client):
         return fetch
 
     def _playlist_items(
-        self, playlist: str, limit: int | None, params: Mapping[str, Any]
+        self,
+        playlist: str,
+        limit: int | None,
+        params: Mapping[str, Any],
+        keep: Callable[[Item], bool] | None = None,
     ) -> Node[Item]:
-        return self._list(
-            "playlistItems",
-            limit,
-            BATCH,
-            {"part": "snippet,contentDetails,status", "playlistId": playlist, **params},
-        )
+        """A node for a playlist, up to the first item that ``keep`` turns down."""
+        options = {
+            "maxResults": self._page_size(limit, BATCH),
+            "part": ITEM_PARTS,
+            "playlistId": playlist,
+            **params,
+        }
+        items: Node[Item] = Paged(Request("GET", "playlistItems", options), self._page)
+        if keep:
+            # A live broadcast can come before newer videos, so an old one does not end the list.
+            items = Filtered(TakeWhile(items, lambda item: keep(item) or _is_live(item)), keep)
+        return Limited(items, limit)
 
     def _search(self, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
         return self._list("search", limit, BATCH, params)

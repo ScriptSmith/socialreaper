@@ -8,6 +8,7 @@ no file. A new way goes into ``WAYS``, and a new place where text leaves the lib
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import logging
@@ -17,7 +18,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote
 
-import httpx
+import httpx2
 import pytest
 
 from socialreaper import (
@@ -53,7 +54,7 @@ from socialreaper.testing import (
     json_response,
 )
 from socialreaper.tools import download
-from socialreaper.transport import HttpxTransport
+from socialreaper.transport import AsyncHttpxTransport, HttpxTransport
 
 from .test_client import Answer, serve
 
@@ -82,30 +83,32 @@ class Repeats(Client):
     name = "repeats"
 
     def __init__(self, auth: Auth, following: str = "", **options: Any) -> None:
-        self.seen: list[httpx.Request] = []
+        self.seen: list[httpx2.Request] = []
         self.following = following
         self.cassette = Cassette("unused")
-        inner = HttpxTransport(httpx.Client(transport=httpx.MockTransport(self.answer)))
+        inner = HttpxTransport(httpx2.Client(transport=httpx2.MockTransport(self.answer)))
         recording = RecordingTransport(inner, self.cassette, Scrubber(more=auth.secrets))
         super().__init__(auth, transport=recording, retry=Retry(attempts=0), **options)
 
-    def answer(self, request: httpx.Request) -> httpx.Response:
+    def answer(self, request: httpx2.Request) -> httpx2.Response:
         self.seen.append(request)
         if request.url.host == "id.test":
-            return httpx.Response(200, json={"access_token": f"token/{SECRET}", "expires_in": 9999})
+            return httpx2.Response(
+                200, json={"access_token": f"token/{SECRET}", "expires_in": 9999}
+            )
         if request.url.path == "/start":
-            return httpx.Response(307, headers={"Location": self.following})
+            return httpx2.Response(307, headers={"Location": self.following})
         held = " or ".join(
             [*self._auth.secrets(), *(quote(s, safe="") for s in self._auth.secrets())]
         )
         headers = {"X-Echo": held, "Link": f"<{request.url}>; rel=self"}
         if "page" in request.url.params:
             error = {"message": f"page 2 is not for {held}", "code": SECRET}
-            return httpx.Response(400, json={"error": error}, headers=headers)
+            return httpx2.Response(400, json={"error": error}, headers=headers)
         following = self.following or str(
             request.url.copy_merge_params({"page": 2, "q": f"by {SECRET}"})
         )
-        return httpx.Response(200, json={"items": [{"id": 1}], "next": following}, headers=headers)
+        return httpx2.Response(200, json={"items": [{"id": 1}], "next": following}, headers=headers)
 
     def _page(self, response: Response) -> Page[Item]:
         body = response.json()
@@ -114,7 +117,7 @@ class Repeats(Client):
         return Page(body["items"], request)
 
 
-def sent(request: httpx.Request) -> str:
+def sent(request: httpx2.Request) -> str:
     """All of a request, without its encoding."""
     text = " ".join([str(request.url), str(dict(request.headers)), request.content.decode()])
     return unquote(unquote(text))
@@ -143,7 +146,7 @@ def test_a_credential_goes_to_no_other_host(way, url, arrives):
         for at, secret in enumerate(held)
     }
     given["q"] = "cats"
-    client.following = str(httpx.URL(url, params=given))
+    client.following = str(httpx2.URL(url, params=given))
     headers = {
         "Accept": "a/b",
         "Accept-Language": "en",
@@ -251,7 +254,7 @@ PLACES: dict[str, tuple[str, Callable[[Run], str]]] = {
     "log of a platform's cap": ("more is at", lambda run: run.logged("socialreaper")),
     "log of a skipped parent": ("skipping after", lambda run: run.logged("socialreaper")),
     "skipped parents": ("page 2 is not for REDACTED", lambda run: run.skipped),
-    "log of httpx": ('"HTTP/1.1 400', lambda run: run.logged("httpx")),
+    "log of httpx2": ('"HTTP/1.1 400', lambda run: run.logged("httpx2")),
     "checkpoint": ('"page": "2"', lambda run: json.dumps(run.checkpoint)),
     "checkpoint of the error": ('"page": "2"', lambda run: json.dumps(run.error.checkpoint)),
     "file of resumable()": ('"page": "2"', lambda run: run.first + run.file.read_text()),
@@ -316,7 +319,7 @@ def test_a_url_with_a_password_is_refused_without_showing_it(tmp_path, fetch, ca
 
 
 def test_a_download_is_not_redirected_to_a_url_with_a_password(tmp_path, caplog):
-    caplog.set_level(logging.INFO, logger="httpx")
+    caplog.set_level(logging.INFO, logger="httpx2")
     with serve(Answer) as (address, server):
         server.redirects = {"/f": address.replace("http://", "http://me:s3cret@") + "/g"}
         with pytest.raises(
@@ -568,14 +571,24 @@ def test_a_place_with_a_credential_in_it_is_not_continued_from(cursor):
         query.resume(saved).collect()
 
 
-def test_a_transport_of_httpx_is_covered_whoever_makes_it(caplog):
-    caplog.set_level(logging.INFO, logger="httpx")
+def test_a_transport_of_httpx2_is_covered_whoever_makes_it(caplog, mode):
+    # Every logger, in case httpx2 or what it uses writes the URL to another one.
+    caplog.set_level(logging.INFO)
+
+    async def fetch(client, transport):
+        await client.afetch("a", params={"q": 1})
+        await transport.aclose()
+
     with serve(Answer) as (address, _):
-        transport = HttpxTransport()
+        transport = HttpxTransport() if mode == "sync" else AsyncHttpxTransport()
         client = Client(QueryAuth("app_key", SECRET), base_url=address, transport=transport)
-        client.fetch("a", params={"q": 1})
-        transport.close()
+        if mode == "sync":
+            client.fetch("a", params={"q": 1})
+            transport.close()
+        else:
+            asyncio.run(fetch(client, transport))
     assert "a?q=1&app_key=REDACTED " in caplog.text
+    assert SECRET not in unquote(caplog.text)
 
 
 @pytest.mark.parametrize(

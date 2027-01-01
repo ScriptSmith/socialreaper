@@ -90,7 +90,7 @@ try:
 except metadata.PackageNotFoundError:  # pragma: no cover - running from a source tree
     __version__ = "0+unknown"
 
-#: Most redirects followed for one request, as many as httpx follows.
+#: Most redirects followed for one request, as many as httpx2 follows.
 MAX_REDIRECTS = 20
 
 #: The seconds from which a wait for a rate limit is logged as a warning. A script that
@@ -1075,7 +1075,7 @@ class Client:
 
     @classmethod
     def _tls(cls) -> ssl.SSLContext | None:
-        """TLS settings for the built-in transports, or ``None`` for httpx's defaults."""
+        """TLS settings for the built-in transports, or ``None`` for httpx2's defaults."""
         return None if cls.tls_session_tickets else tls_context(session_tickets=False)
 
     def _sync_transport(self) -> Transport:
@@ -1096,7 +1096,7 @@ class Client:
             return self._async
         loop = _running_loop()
         if self._async is None or loop is not self._async_loop:
-            # httpx keeps connections in the event loop that opened them, and
+            # httpx2 keeps connections in the event loop that opened them, and
             # asyncio.run() closes its loop at the end. Each loop gets its own
             # transport, and connections left in a loop that ended are dropped.
             self._async = self._new_async_transport()

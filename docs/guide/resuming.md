@@ -32,7 +32,8 @@ The first run starts from the beginning and keeps its place in
 quota, Ctrl-C or a crash, run the script again: it continues from where it
 stopped, and adds to `comments.jsonl` instead of replacing it. Once the query has
 finished, running the script again collects nothing; delete the checkpoint file to
-start over.
+start over. To collect what has come since, see
+[the recipe for that](recipes.md#only-what-is-new-since-the-last-run).
 
 The checkpoint moves on even while no items come, as in a query whose `where` keeps
 one comment in a thousand, or an edge that is empty for most items. A quota
@@ -306,7 +307,7 @@ for skip in iterator.first_skipped:
 
 | `ended` | Meaning |
 | --- | --- |
-| `"complete"` | The query gave everything that the API has for it, or came to the end that `take_while` sets. |
+| `"complete"` | The query gave everything that the API has for it, or came to the end that `take_while` or a step's `since` sets. |
 | `"limit"` | A limit stopped the query, or one of its lists, and there may be more. |
 | `"cap"` | The platform did not give all of a list: the list ended at a cap, or a search ran out of time and may have missed some. |
 | `"error"` | An error was raised. The query can continue from the checkpoint. |
@@ -317,16 +318,16 @@ for skip in iterator.first_skipped:
   not send a request to find out, and `ended` is `"limit"`.
 - A cap goes before a limit. The rest of a list that ended at a cap is missing
   whatever the limit is, and a higher limit does not get it. A warning in the
-  `socialreaper` log names the request and how many items there are.
+  `socialreaper` log names the request. For a search it also says how many items match.
 - A search on GitHub can run out of time. It then gives the results that it had found,
   and may have missed others. The query still reads all of its pages, logs one warning
   for the search and has `ended` at a `"cap"`. If a limit stops it before the page that
   says so, `ended` is `"limit"`.
 - Only some platforms say that they have more than they give: GitHub in its
-  searches, Hacker News in searches by relevance, and Facebook in long lists. A
-  list that ends at another cap, such as the 1,000 clips of a query on Twitch, looks
-  like any other that has ended, and counts as complete. The page of each
-  platform lists the caps that are known.
+  searches and long lists, Hacker News in searches by relevance, and Facebook in
+  long lists. A list that ends at another cap, such as the 1,000 clips of a query on
+  Twitch, looks like any other that has ended, and counts as complete. The page of
+  each platform lists the caps that are known.
 - After a `break` out of a loop, `ended` is `None` until you call `close()`, since
   the iterator can still go on.
 

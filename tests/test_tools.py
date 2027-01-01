@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import errno
+import gzip
 import http.server
 import json
 import logging
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import tracemalloc
 from collections.abc import Callable
 from datetime import date
 from functools import partial
@@ -421,6 +423,8 @@ def test_write_json(tmp_path):
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
+    packed = b""
+
     def do_GET(self):
         if self.path == "/image.png":
             body = b"\x89PNG fake image bytes"
@@ -432,6 +436,12 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", "/image.png")
             self.end_headers()
+        elif self.path == "/packed":
+            self.send_response(200)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(self.packed)))
+            self.end_headers()
+            self.wfile.write(self.packed)
         elif self.path.partition("?")[0] == "/cut":
             # Announces more than it sends, as when the connection drops.
             self.send_response(200)
@@ -466,6 +476,19 @@ def test_download_into_a_new_folder(tmp_path, file_server):
 
 def test_download_follows_redirects(tmp_path, file_server):
     assert download(f"{file_server}/moved", tmp_path / "b.png").exists()
+
+
+def test_a_compressed_download_is_not_unpacked_in_memory(tmp_path, file_server, monkeypatch):
+    size = 20_000_000
+    monkeypatch.setattr(_Handler, "packed", gzip.compress(bytes(size)))
+    tracemalloc.start()
+    try:
+        saved = download(f"{file_server}/packed", tmp_path / "zeros")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert saved.stat().st_size == size
+    assert peak < size / 2
 
 
 @pytest.mark.parametrize(
@@ -507,6 +530,15 @@ def test_the_errors_of_a_download_leave_out_the_query_of_the_url(tmp_path, file_
             download(f"{file_server}/{path}?access_token=s3cret", tmp_path / "a.png")
         assert f"[GET {file_server}/{path}]" in str(caught.value)
         assert "s3cret" not in repr(caught.value.request) + str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "url", ["https:///a.png", "https://:443/a.png", "https:a.png", "https://", "a.png"]
+)
+def test_a_download_from_a_url_without_a_host_is_refused_without_its_query(tmp_path, url):
+    with pytest.raises(ConfigurationError, match="the URL has no host") as caught:
+        download(f"{url}?access_token=s3cret", tmp_path / "a.png")
+    assert "s3cret" not in str(caught.value)
 
 
 def test_a_download_keeps_the_permissions_and_the_link_of_the_earlier_one(tmp_path, file_server):

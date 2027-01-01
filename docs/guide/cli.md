@@ -345,6 +345,10 @@ skipped again.
 0 6 * * * socialreaper twitch top-games --limit 100 -o ~/games.csv -q
 ```
 
+Cron may need the full path of `socialreaper`, and has none of the variables that your
+shell sets. The recipe for [a job that runs every day](recipes.md#a-job-that-runs-every-day)
+says what to do about both, and collects only what is new.
+
 It turns off the lines that ask nothing of you: how many items were written, that
 a run goes on from a checkpoint, waits for a rate limit, and requests that were sent
 again. On a terminal it turns off the progress line. A run that fails still says why,

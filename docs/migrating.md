@@ -35,7 +35,8 @@ In both 0.3 and 1.x:
 | 0.3 and 1.x | 2.0 |
 | --- | --- |
 | Python 3.6+ | Python 3.11+ |
-| `requests` | `httpx`, with an asynchronous API as well |
+| `requests` | `httpx2`, with an asynchronous API as well |
+| The certificates of `certifi`, which came with `requests` | Those of the system, which a small container may lack; see [](guide/errors.md#exceptions) |
 | One method per path, such as `page_posts_comments(...)` | Chained steps: `page(...).posts().comments()` |
 | `published_after=`, `published_before=` on YouTube | `since=` and `until=` on every platform |
 | `order=` on YouTube | `sort=`. `order=` is the direction, `"asc"` or `"desc"`, on the platforms that have one. |

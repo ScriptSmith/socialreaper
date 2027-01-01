@@ -906,7 +906,9 @@ def test_the_cursor_limit_ends_a_list_without_failing(caplog):
         iterator = iter(client.page("1").posts().comments())
         comments = list(iterator)
     assert [comment["id"] for comment in comments] == ["1_1_1", "1_2_1"]
-    assert "pages no further" in caplog.text
+    (message,) = caplog.messages
+    assert "pages no further" in message
+    assert message.endswith("[GET 1_1/comments?limit=100&after=abc]")
     assert iterator.ended == "cap"
     assert len(transport.requests) == 4
 

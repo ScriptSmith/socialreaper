@@ -11,6 +11,9 @@ pagination quirks that cannot be recorded on demand.
 
 from __future__ import annotations
 
+import asyncio
+from urllib.parse import urlencode
+
 import pytest
 
 from socialreaper import (
@@ -904,8 +907,8 @@ def test_a_search_ends_with_a_warning_at_the_first_thousand_results(caplog):
     assert iterator.ended == "cap"
     assert caplog.messages == [
         "github: a search ends at its first 1,000 results, and 5,892 match; split it, for example "
-        f"by date, to get the rest [GET {API}/search/repositories?q=stars%3A%3E1&per_page=100"
-        "&page=10]"
+        "into date ranges such as 2026-01-01..2026-01-31, to get the rest "
+        f"[GET {API}/search/repositories?q=stars%3A%3E1&per_page=100&page=10]"
     ]
     # Other lists have no such cap, even in a repository that is called "search".
     link = f'<{API}/repos/octocat/search/issues?per_page=100&page=11>; rel="next"'
@@ -942,7 +945,7 @@ def test_only_a_search_that_reaches_the_cap_has_a_warning(caplog, path, params, 
 
 TIMED_OUT = (
     "github: a search ran out of time, so some of what matches may be missing; split it, for "
-    "example by date, to get the rest [GET {}]"
+    "example into date ranges such as 2026-01-01..2026-01-31, to get the rest [GET {}]"
 )
 
 
@@ -992,6 +995,159 @@ def test_a_search_that_asks_for_too_long_a_page_goes_on():
         json_response({"total_count": 101, "items": [{"id": 2}]}),
     )
     assert len(client.search_users("a", params={"per_page": 1000}).collect()) == 2
+
+
+@pytest.fixture
+def run(mode):
+    """Read a query to its end, synchronously or asynchronously, for its items and its iterator."""
+
+    async def through(iterator):
+        return [item async for item in iterator]
+
+    def run(query):
+        iterator = iter(query) if mode == "sync" else aiter(query)
+        return list(iterator) if mode == "sync" else asyncio.run(through(iterator)), iterator
+
+    return run
+
+
+PAST_LIST_CAP = {
+    "message": "In order to keep the API fast for everyone, pagination is limited for this "
+    "resource.",
+    "documentation_url": "https://docs.github.com/v3/#pagination",
+    "status": "422",
+}
+GET_OTHERS = "to get others, give a later since or the opposite order if the list takes them"
+
+
+def numbered(total: int, cap: int = 10**9) -> GitHub:
+    """A client for a list of ``total`` items, with numbered pages, that GitHub ends at ``cap``."""
+
+    def answer(request):
+        page = int(request.params.get("page", 1))
+        size = min(100, int(request.params.get("per_page", 30)))
+        if page * size > cap:
+            return json_response(PAST_LIST_CAP, 422)
+        items = [{"id": n} for n in range((page - 1) * size, min(page * size, total))]
+        following = f"{request.url}?{urlencode({**request.params, 'page': page + 1})}"
+        more = page * size < min(total, cap)
+        return json_response(items, headers={"link": f'<{following}>; rel="next"'} if more else {})
+
+    parameters = [{"name": name, "in": "path", "required": True} for name in ("owner", "repo")]
+    parameters += [{"name": name, "in": "query"} for name in ("per_page", "page")]
+    operation = {"operationId": "issues/list-comments-for-repo", "parameters": parameters}
+    path = "/repos/{owner}/{repo}/issues/comments"
+    spec = {"openapi": "3.0.3", "paths": {path: {"get": operation}}}
+    client = GitHub(transport=MockTransport(answer), spec=spec)
+    instant(client)
+    return client
+
+
+def comments(client: GitHub, limit: int | None = None, **params) -> Query:
+    return client.repo("o/r").issue_comments(limit=limit, params=params)
+
+
+@pytest.mark.parametrize(
+    ("query", "cap", "count"),
+    [
+        (lambda client: comments(client, page=299), 30_000, 200),
+        (lambda client: comments(client, page=599, per_page=50), 30_000, 100),
+        # The cap goes before a limit that stops the query at the same item.
+        (lambda client: comments(client, page=300, limit=100), 30_000, 100),
+        # A page has 30 items if nothing else is asked for, and never more than 100.
+        (lambda client: client.paginate("repos/o/r/issues/events?page=1000"), 30_000, 30),
+        (
+            lambda client: client.paginate("repos/o/r/issues/events?page=300&per_page=500"),
+            30_000,
+            100,
+        ),
+        (
+            lambda client: client.call(
+                "issues/list-comments-for-repo", owner="o", repo="r", page=300, per_page=100
+            ),
+            30_000,
+            100,
+        ),
+        (lambda client: client.user("o").starred(params={"page": 400}), 40_000, 100),
+    ],
+)
+def test_a_numbered_list_ends_with_a_warning_at_its_cap(caplog, run, query, cap, count):
+    client = numbered(95_000, cap)
+    items, iterator = run(query(client))
+    assert [item["id"] for item in items] == list(range(cap - count, cap))
+    assert iterator.ended == "cap"
+    (message,) = caplog.messages
+    assert message.startswith(
+        f"github: a list ends at its first {cap:,} items, and there may be more; {GET_OTHERS} [GET "
+    )
+
+
+@pytest.mark.parametrize(
+    ("total", "query", "count", "ended"),
+    [
+        (29_999, lambda client: comments(client, page=300), 99, "complete"),
+        (29_900, lambda client: comments(client, page=299), 100, "complete"),
+        # Most lists go on.
+        (30_020, lambda client: comments(client, page=300), 120, "complete"),
+        (40_020, lambda client: client.user("o").followers(params={"page": 400}), 120, "complete"),
+        (95_000, lambda client: comments(client, page=300, limit=99), 99, "limit"),
+        # A list that is paged with a cursor numbers its pages too.
+        (
+            30_000,
+            lambda client: client.paginate("repos/o/r/issues?after=Y3&page=300&per_page=100"),
+            100,
+            "complete",
+        ),
+    ],
+)
+def test_other_ends_of_a_numbered_list_have_no_warning(caplog, run, total, query, count, ended):
+    items, iterator = run(query(numbered(total)))
+    assert (len(items), iterator.ended) == (count, ended)
+    assert caplog.messages == []
+
+
+def test_a_page_size_that_does_not_divide_the_cap_ends_there_too(caplog, run):
+    # GitHub links to a page that it refuses.
+    client = numbered(95_000, 30_000)
+    items, iterator = run(comments(client, page=428, per_page=70))
+    assert [item["id"] for item in items] == list(range(29_890, 29_960))
+    assert [int(request.params["page"]) for request in client._transport.requests] == [428, 429]
+    assert iterator.ended == "cap"
+    assert caplog.messages == [
+        f"github: a list ends before its next page; {GET_OTHERS}: {PAST_LIST_CAP['message']} "
+        f"[GET {API}/repos/o/r/issues/comments?per_page=70&sort=created&page=429]"
+    ]
+
+
+def test_releases_past_the_first_ten_thousand_are_left_out_with_a_warning(caplog, run):
+    refused = {"message": "Only the first 10000 results are available.", "status": "422"}
+    link = f'<{API}/repositories/7/releases?per_page=100&page=101>; rel="next"'
+    client, _ = offline(
+        json_response([{"id": 1}], headers={"link": link}), json_response(refused, 422)
+    )
+    items, iterator = run(client.repo("o/r").releases(params={"page": 100}))
+    assert (items, iterator.ended) == ([{"id": 1}], "cap")
+    assert caplog.messages == [
+        f"github: a list ends before its next page; {GET_OTHERS}: {refused['message']} "
+        f"[GET {API}/repositories/7/releases?per_page=100&page=101]"
+    ]
+    # A search says it in other words, and a page past its end is an error.
+    refused = {"message": "Only the first 1000 search results are available", "status": "422"}
+    client, _ = offline(json_response(refused, 422))
+    with pytest.raises(BadRequestError, match="Only the first 1000"):
+        client.search_repos("a", params={"page": 11}).collect()
+
+
+@pytest.mark.parametrize("size", [100, 70])
+def test_a_run_that_continues_in_the_last_page_before_the_cap_has_the_warning(caplog, run, size):
+    client = numbered(95_000, 30_000)
+    query = comments(client, page=30_000 // size, per_page=size)
+    some = iter(query)
+    given = [next(some) for _ in range(30)]
+    rest, iterator = run(query.resume(some.checkpoint))
+    assert len({item["id"] for item in given + rest}) == len(given + rest) == size
+    assert iterator.ended == "cap"
+    assert len(caplog.messages) == 1
 
 
 def test_any_list_shape_can_be_paginated():

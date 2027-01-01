@@ -20,6 +20,7 @@ from socialreaper.query import (
     DONE,
     FIRST_SKIPPED,
     Custom,
+    Ending,
     Fixed,
     Limited,
     Nested,
@@ -164,6 +165,21 @@ def test_a_capped_page_without_items_counts(iterate, caplog):
     query = Query(client, Paged(Request.get("posts"), lambda _: Page([], capped="no more")))
     assert iterate(query).ended == "cap"
     assert caplog.messages == ["toy: no more [GET posts]"]
+
+
+def test_a_list_that_ends_at_an_error_names_its_request(iterate, caplog):
+    client, server, _ = toy()
+    server.broken = {"p1", "p3"}
+
+    def comments(post: Item) -> Ending[Item]:
+        request = Request.get(f"posts/{post['id']}/comments", who="good-token")
+        return Ending(Paged(request, client._page), lambda error: error.status == 404, "no more")
+
+    assert iterate(client.posts()._each(comments, Query)).ended == "cap"
+    assert caplog.messages == [
+        f"toy: no more: no such post [GET posts/{post}/comments?who=REDACTED]"
+        for post in ("p1", "p3")
+    ]
 
 
 def test_a_list_that_may_lack_items_goes_on_and_says_so_once(iterate, caplog):

@@ -14,13 +14,14 @@ import logging
 import os
 import pickle
 import random
+import re
 import threading
 import traceback
 import warnings
 from collections.abc import Iterator
 from datetime import UTC, datetime
 
-import httpx
+import httpx2
 import pytest
 
 from socialreaper import (
@@ -267,27 +268,27 @@ def test_paginate_uses_the_platforms_paging(collect):
 # -- query strings in URLs ---------------------------------------------------
 
 
-def over_httpx(client_class, *args, mode="sync", **options):
-    """A client whose requests go through the real transport to a local httpx handler.
+def over_httpx2(client_class, *args, mode="sync", **options):
+    """A client whose requests go through the real transport to a local httpx2 handler.
 
-    Returns the client and the URLs httpx was asked for, as it built them.
+    Returns the client and the URLs httpx2 was asked for, as it built them.
     The handler serves three pages of posts, ``cursor`` picking the page.
     """
     sent: list[str] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(str(request.url))
         cursor = int(request.url.params.get("cursor", 0))
         body: dict = {"items": [{"id": f"p{cursor}"}]}
         if cursor < 2:
             body["next"] = cursor + 1
-        return httpx.Response(200, json=body)
+        return httpx2.Response(200, json=body)
 
-    mock = httpx.MockTransport(handle)
+    mock = httpx2.MockTransport(handle)
     if mode == "sync":
-        transport = HttpxTransport(httpx.Client(transport=mock))
+        transport = HttpxTransport(httpx2.Client(transport=mock))
     else:
-        transport = AsyncHttpxTransport(httpx.AsyncClient(transport=mock))
+        transport = AsyncHttpxTransport(httpx2.AsyncClient(transport=mock))
     client = client_class(*args, transport=transport, **options)
     instant(client)
     return client, sent
@@ -311,7 +312,7 @@ def test_a_request_moves_the_query_string_of_its_url_into_its_params():
 
 
 def test_a_query_string_in_a_path_survives_the_parameters_added_to_it():
-    client, sent = over_httpx(Toy)
+    client, sent = over_httpx2(Toy)
     items = client.paginate("posts?tag=python&tag=go&since=2026-01-01").collect()
     assert [item["id"] for item in items] == ["p0", "p1", "p2"]
     assert sent == [
@@ -320,13 +321,13 @@ def test_a_query_string_in_a_path_survives_the_parameters_added_to_it():
         "https://toy.test/api/posts?tag=python&tag=go&since=2026-01-01&cursor=2",
     ]
 
-    client, sent = over_httpx(Toy)
+    client, sent = over_httpx2(Toy)
     client.fetch("https://toy.test/api/posts?tag=python&n=1", params={"n": 2, "q": "x"})
     assert sent == ["https://toy.test/api/posts?tag=python&n=2&q=x"]
 
 
 def test_a_query_string_in_a_path_survives_a_key_sent_as_a_parameter(mode):
-    client, sent = over_httpx(
+    client, sent = over_httpx2(
         Client, QueryAuth("key", "s3cret-key"), base_url="https://api.test", mode=mode
     )
     if mode == "sync":
@@ -1162,11 +1163,11 @@ def test_a_header_outside_ascii_is_a_network_error_that_is_not_retried_or_shown(
         def apply(self, request):
             return request.with_headers(Authorization="Bearer s3cret…token")
 
-    mock = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
+    mock = httpx2.MockTransport(lambda request: httpx2.Response(200, json={}))
     if mode == "sync":
-        transport = HttpxTransport(httpx.Client(transport=mock))
+        transport = HttpxTransport(httpx2.Client(transport=mock))
     else:
-        transport = AsyncHttpxTransport(httpx.AsyncClient(transport=mock))
+        transport = AsyncHttpxTransport(httpx2.AsyncClient(transport=mock))
     client = Client(Unchecked(), base_url="https://api.test", transport=transport)
     clock = instant(client)
     fetch = client.fetch if mode == "sync" else lambda path: asyncio.run(client.afetch(path))
@@ -2015,8 +2016,8 @@ def test_tokens_fetched_while_recording_are_scrubbed():
         ("-k", "-k"),
     ],
 )
-def test_a_query_auths_parameter_is_hidden_from_httpx_logs_whatever_its_name(caplog, name, sent):
-    caplog.set_level(logging.INFO, logger="httpx")
+def test_a_query_auths_parameter_is_hidden_from_httpx2_logs_whatever_its_name(caplog, name, sent):
+    caplog.set_level(logging.INFO, logger="httpx2")
     with serve(Answer) as (address, server):
         client = Client(QueryAuth(name, "abc+/=s3cret"), base_url=address)
         with client:
@@ -2156,17 +2157,26 @@ def test_a_credential_the_api_repeats_is_hidden_from_the_log(collect, caplog):
     assert "s3cret" not in caplog.text
 
 
-def test_an_httpx_client_that_follows_redirects_still_leaves_them_to_socialreaper():
-    seen: list[httpx.Request] = []
+def test_an_httpx2_client_that_follows_redirects_still_leaves_them_to_socialreaper():
+    seen: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
         if request.url.host == "www.googleapis.com":
-            return httpx.Response(302, headers={"Location": "https://elsewhere.example/v"})
-        return httpx.Response(200, json={"items": []})
+            return httpx2.Response(302, headers={"Location": "https://elsewhere.example/v"})
+        return httpx2.Response(200, json={"items": []})
 
-    own = httpx.Client(transport=httpx.MockTransport(handle), follow_redirects=True)
+    own = httpx2.Client(transport=httpx2.MockTransport(handle), follow_redirects=True)
     client = YouTube("the-key", transport=HttpxTransport(own))
     client.fetch("videos")
     assert [request.url.host for request in seen] == ["www.googleapis.com", "elsewhere.example"]
     assert "X-Goog-Api-Key" not in seen[1].headers
+
+
+@pytest.mark.parametrize(
+    ("transport", "named"),
+    [(HttpxTransport, "httpx2.Client"), (AsyncHttpxTransport, "httpx2.AsyncClient")],
+)
+def test_a_client_of_another_library_is_refused(transport, named):
+    with pytest.raises(ConfigurationError, match=rf"{re.escape(named)}$"):
+        transport(object())

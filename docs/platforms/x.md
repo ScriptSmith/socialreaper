@@ -36,18 +36,22 @@ The token does not expire. It is sent as it is, percent signs included.
 ## What it costs
 
 X has no free tier for reading. Credits are bought in the console and every
-object a response contains takes some of them. These are the prices, which X
+object a response contains takes some of them, including those that an expansion
+adds. These are the prices on [X's list](https://developer.x.com/#pricing), which X
 can change:
 
 | Returned | Price |
 | --- | --- |
 | a post | $0.005 |
 | a user | $0.010 |
-| a post that an expansion adds to a response | $0.005 |
+| a picture, a video or another media object | $0.005 |
+| a poll | $0.005 |
+| a place | $0.005 |
 
-An object is charged once per UTC day however often it is fetched, and a
-request that fails costs nothing. An account can read 3 million posts a
-month. Users that an expansion adds are presumably charged as users.
+An object is [charged once per UTC
+day](https://docs.x.com/x-api/getting-started/pricing#deduplication) however often it
+is fetched, and a request that fails costs nothing. An account can read 3 million posts
+a month.
 
 Three things in this module follow from that:
 
@@ -63,7 +67,34 @@ Three things in this module follow from that:
   the query, and `--total` on the command line, stop after `n` posts but
   leave the pages at full size, so `x.search(..., limit=None).limit(10)`
   pays for a page of 100.
-- No expansions are asked for unless you name them.
+- No expansions are asked for unless you name them. They can cost more than the
+  posts: a post with four pictures costs $0.005, and with
+  `expansions="attachments.media_keys"` it costs $0.025.
+
+A search can be counted before it is paid for:
+
+```python
+query = "(#python OR #rust) lang:en -is:retweet"
+count = x.fetch("tweets/counts/recent", params={"query": query})
+print(count["meta"]["total_tweet_count"])
+```
+
+This counts the last 7 days and costs $0.005 a request, whatever the number.
+`tweets/counts/all` counts in the archive for $0.010 a request. It covers only the last
+30 days unless `params` has an earlier `start_time`. One response holds 31 days at most,
+so for a longer time follow the pages and add up their items:
+
+```python
+days = x.paginate(
+    "tweets/counts/all",
+    params={"query": query, "start_time": "2026-01-01T00:00:00Z", "granularity": "day"},
+    limit=None,
+)
+print(sum(day["tweet_count"] for day in days))
+```
+
+A count can differ a little from what a search returns, because X filters the results
+of a search further.
 
 A query that continues from a checkpoint, or from a checkpoint file of
 `resumable()` or `--checkpoint`, asks again for the page it stopped in and
@@ -94,8 +125,10 @@ posts = x.search("(#python OR #rust) lang:en -is:retweet", limit=500)
 write_csv(posts, "posts.csv")
 ```
 
-The replies to one post, with each author's profile. Recent search only sees
-the last 7 days; add `archive=True` for an older post:
+The replies to one post, with each author's profile. X charges for the authors as
+users, each of them once a day. 100 replies cost $0.50, and their authors add up to
+$1.00 if all of them are different people. Recent search only sees the last 7 days; add
+`archive=True` for an older post:
 
 ```python
 replies = x.search(
@@ -218,6 +251,12 @@ second set of names. Everything read this way is billed in the same way, so list
 need a `limit` here too. It does not change the size of a page: give the API's
 `max_results` for that.
 
+X's streams, such as `streamPosts`, are not supported. A stream has no end, and
+socialreaper reads a whole response before it returns any of it. `operations()` lists
+those in X's description, and asking for any stream raises `ConfigurationError`.
+To follow the posts that match a query, run `search()` again with `since_id` set to
+the newest post you have.
+
 ## Limits
 
 - Rate limits are per endpoint and per app, in windows of 15 minutes: 450
@@ -242,6 +281,11 @@ need a `limit` here too. It does not change the size of a page: give the API's
   `cat OR dog -is:retweet` means `(cat OR dog) -is:retweet`. Put parentheses
   around every group. A query may be 512 characters long, or 1,024 for the
   full archive.
+- A search by keyword returns no reposts, but a search by account, with `from:`, does.
+  Add `-is:retweet` to leave them out.
+- `min_likes:`, `min_replies:` and `min_reposts:` in a query, as in
+  `#python min_likes:100`, leave out the posts that have fewer. X refuses the names
+  that its website has for them, `min_faves:` and `min_retweets:`.
 
 ## Reference
 

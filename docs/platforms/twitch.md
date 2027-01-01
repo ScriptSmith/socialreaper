@@ -83,7 +83,7 @@ async for channel in twitch.search_channels("speedrun", live_only=True, limit=10
 
 | From | Edges |
 | --- | --- |
-| users | `videos()`, `clips()`, `streams()`, `channels()`, `schedule()`, `teams()`, `emotes()` |
+| users | `videos(since=)`, `clips()`, `streams()`, `channels()`, `schedule()`, `teams()`, `emotes()` |
 | games | `streams()`, `videos()`, `clips()` |
 | streams | `users()`, `games()` |
 | videos | `users()` |
@@ -99,6 +99,13 @@ the lookup request when only their edges are used.
 
 `clips()` on users and games takes `since`, which is inclusive, and `until`,
 which is not. `since` alone covers one week, and `until` needs `since`.
+
+`videos()` on users takes `since` alone, which is inclusive too and goes by
+`published_at`. The query reads from the newest video and stops at the first older
+one, as [](../guide/queries.md#date-ranges) explains. It needs the default
+`sort="time"`, as the other two do not sort by date. The videos of a game have no
+`since`. Twitch gives 500 of them at most, and a busy game can have that many in an
+hour.
 
 ## Limits
 

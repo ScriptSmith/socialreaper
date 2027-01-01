@@ -8,9 +8,10 @@ Not available with an API key, and not covered: the list of comments a
 channel holds for review, caption text, members, anything selected as "mine",
 and dislike counts (owner only since 2021). Community posts are in a pilot
 limited to projects that YouTube has approved, with general availability
-planned for 2027. Live chat, activities, subscriptions and
-`videos:batchGetStats` have no friendly method but are reachable with
-`youtube.fetch()` and `youtube.paginate()`.
+planned for 2027. Activities, subscriptions and `videos:batchGetStats` have no
+friendly method but are reachable with `youtube.fetch()` and, where they have
+pages, `youtube.paginate()`. [Live chat](#live-chat) is read with
+`youtube.fetch()` only.
 
 ## Credentials
 
@@ -96,6 +97,48 @@ except QuotaExceededError as error:
     store(error.checkpoint)  # later: query.resume(checkpoint)
 ```
 
+### Live chat
+
+Each answer with messages of a live chat says in `pollingIntervalMillis` how long to
+wait before the next request, and YouTube refuses one that comes sooner. Read the
+chat with `fetch()` in a loop that waits. `paginate()` does not wait:
+
+```python
+import time
+
+from socialreaper import ForbiddenError
+
+video = youtube.video("https://www.youtube.com/live/VIDEO_ID", parts="liveStreamingDetails").one()
+params = {
+    "liveChatId": video["liveStreamingDetails"]["activeLiveChatId"],
+    "part": "id,snippet,authorDetails",
+}
+while True:
+    try:
+        page = youtube.fetch("liveChat/messages", params=params)
+    except ForbiddenError as error:
+        if error.code == "liveChatEnded":
+            break
+        raise
+    for message in page["items"]:
+        print(message["snippet"]["publishedAt"], message["snippet"].get("displayMessage"))
+    if "offlineAt" in page:
+        break
+    params["pageToken"] = page["nextPageToken"]
+    time.sleep(page["pollingIntervalMillis"] / 1000)
+```
+
+The first answer has the newest messages, and each one after it has what was written
+since. The loop ends when the broadcast does.
+
+The id of the chat is in the video's `liveStreamingDetails`, as `activeLiveChatId`.
+A video has it only while its chat is open, so the chat of a broadcast that is over
+can't be read. YouTube answers its id with the error `liveChatEnded`.
+
+A request costs five quota units and not one, so a day's 10,000 units are enough for
+2,000 requests. At one every two seconds that is a little over an hour. Wait longer
+than YouTube asks to make them last.
+
 ## Methods
 
 | Starting point | Returns |
@@ -108,7 +151,7 @@ except QuotaExceededError as error:
 
 | From | Edges |
 | --- | --- |
-| channels | `videos()`, `uploads()`, `comments()`, `playlists()`, `search()` |
+| channels | `videos(since=)`, `uploads(since=)`, `comments()`, `playlists()`, `search()` |
 | videos | `comments()` |
 | search results | `videos()`, `comments()` |
 | comment threads | `replies()` |
@@ -141,15 +184,21 @@ but draws on the much smaller search quota. The uploads playlist is newest
 first, except that a broadcast that is live can come before videos published
 after it.
 
+`since` on `videos()` and `uploads()` reads the playlist from the newest video and
+stops at the first older one, as [](../guide/queries.md#date-ranges) explains. That
+costs far less than a search. A scheduled broadcast or premiere counts by when it was
+set up, one that is live by when it began, and a broadcast that is over by when its
+recording came out. Its date changes each time, so runs on two days can both have it.
+
 `comments()` returns the API's comment threads. Each holds its top-level
 comment at `snippet.topLevelComment` and its first five replies, oldest
 first, at `replies.comments`. `replies()` returns every reply as a comment of
 its own, oldest first; it uses the replies a thread already holds when those
 are all there are, and asks the API otherwise.
 
-Both `search()` methods take `since`, which is inclusive, and `until`, which
-is not. They and `comments()` on videos and search results take `sort`, which
-the API calls `order`. YouTube has no parameter for the direction.
+`since` is inclusive. Both `search()` methods also take `until`, which is not. They
+and `comments()` on videos and search results take `sort`, which the API calls
+`order`. YouTube has no parameter for the direction.
 
 `parts` chooses the parts of a channel, video or playlist to ask for. The
 number of parts does not change what a request costs. Any other parameter of

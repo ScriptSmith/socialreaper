@@ -93,12 +93,10 @@ async for account in boosters:
     print(account["acct"])
 ```
 
-An account's statuses since a day. The API has no date filter for them, so this
-stops at the first older one:
+An account's statuses since a day:
 
 ```python
-statuses = masto.account("Mastodon").statuses()
-for status in statuses.take_while(lambda status: status["created_at"] >= "2026-11-01"):
+for status in masto.account("Mastodon").statuses(since="2026-11-01"):
     print(status["created_at"], status["url"])
 ```
 
@@ -126,7 +124,7 @@ for status in masto.search_statuses("fediverse has:media after:2026-01-01", limi
 
 | From | Edges |
 | --- | --- |
-| accounts | `statuses(exclude=, only_media=, pinned=, tagged=)`, `followers()`, `following()` |
+| accounts | `statuses(exclude=, only_media=, pinned=, tagged=, since=)`, `followers()`, `following()` |
 | statuses | `replies()`, `conversation()`, `ancestors()`, `reblogged_by()`, `favourited_by()` |
 | hashtags | `statuses(...)`, with the parameters of `hashtag()` |
 | links | `statuses()` |
@@ -143,6 +141,16 @@ for each name and one for every 40 ids. Looking up ids that way needs Mastodon 4
 or newer.
 `account(id=...)` skips the lookup request when only its edges are used.
 `status(...)` does not, because an id can be that of a boost.
+
+`since` on an account's statuses is inclusive, and a boost counts by when it was
+made. The query reads from the newest status back, as
+[](../guide/queries.md#date-ranges) explains. It reads up to a day further than
+`since` and leaves out what is older, because an instance can get a status from
+another server late and then lists it among newer ones. A status that came later than
+that still ends the query early. The account's own instance has them all in the order
+of their dates. Hashtags and the public timeline have no `since`. They hold statuses
+from many servers, so late ones are common, and a day further can take a great many
+requests.
 
 Every list of statuses passes `since_id` and `max_id` through, to collect
 only statuses newer or older than one you already have. `min_id` gives a
@@ -200,6 +208,10 @@ Anything else the API has is reachable with `masto.fetch(path)` and
 - A revoked token makes every request fail, including the ones that work
   without a token. A token the instance has never seen is ignored on public
   endpoints, so a mistyped one only shows where a token is needed.
+- The streaming API, at `api/v1/streaming`, is not supported. A stream has no end, and
+  socialreaper reads a whole response before it returns any of it. Asking for one raises
+  `ConfigurationError`. To follow an account, a hashtag or the public timeline, read its
+  list again with `since_id` set to the newest status you have.
 - Written for Mastodon 4.3 and later. Other servers that copy the API
   (Glitch, Hometown, Pleroma, Akkoma, GoToSocial) should work for the common
   endpoints but are not tested. GoToSocial needs a token for nearly

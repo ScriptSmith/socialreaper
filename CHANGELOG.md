@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### What breaks
+
+- socialreaper uses [httpx2](https://pypi.org/project/httpx2/), a fork of httpx, and no
+  longer installs httpx. `HttpxTransport` takes an `httpx2.Client`, and
+  `AsyncHttpxTransport` an `httpx2.AsyncClient`. A client of httpx is refused with a
+  `ConfigurationError`, since the keys in its URLs would show in the log.
+- Certificates are checked against those that the system trusts. The ones of certifi are
+  not installed any more, so a container without any certificates cannot connect, and
+  every request there ends in a `NetworkError` with `CERTIFICATE_VERIFY_FAILED` in it.
+  Install its package `ca-certificates`, or set `SSL_CERT_FILE` to a file of certificates.
+- The logger that lists the URL of every request is called `httpx2`. If you set the level
+  of `httpx`, set that of `httpx2` instead. Keys are hidden there as they were.
+
+### Other changes
+
 - [What stays the same in
   2.x](https://socialreaper.readthedocs.io/en/latest/reference.html#what-stays-the-same)
   covers Facebook and Threads too.
@@ -12,6 +27,49 @@
 - On Facebook, reading a Page's posts with a user token raises an error that says the
   Page's own token is needed and names `as_page()`. It said that the token was invalid.
 - On Facebook, `photos()` does not take `type="tagged"` any more, since the API refuses it.
+- On X and Mastodon, asking for a stream, as in `x.call("streamPosts")` or
+  `mastodon.fetch("api/v1/streaming/public")`, raises `ConfigurationError`. Streams have no
+  end and are not supported, and the call never returned.
+- [The page of X](https://socialreaper.readthedocs.io/en/latest/platforms/x.html#what-it-costs)
+  has the prices of what an expansion adds to a response, and says how to count the
+  posts that a search would find before you pay for it.
+- `tools.download()` unpacks a compressed file in pieces of at most 1 MB. It unpacked all
+  that one read from the network gave, which could take more than 150 MB of memory.
+- `tools.download()` raises `ConfigurationError` for a URL without a host. It was a
+  `NetworkError`.
+- The [Bluesky page](https://socialreaper.readthedocs.io/en/latest/platforms/bluesky.html#the-likes-of-any-account)
+  shows how to read the likes of any account. It said that nobody else's likes are
+  available.
+- On Bluesky, `conversation()` gives the replies in the thread of a post, at any depth, as
+  one flat list, newest first. It goes on past the 200 or so where `replies()` stops, but
+  can lack some that the thread shows. It needs credentials after the first page, and
+  raises `NotFoundError` for a post that is a reply itself.
+- On GitHub, a list that ends at a cap has a warning in the log, and its iterator has
+  `ended` at a `"cap"`. GitHub gives the first 30,000 comments of a repository, oldest
+  first, and `issue_comments()` said that it was complete without the newest. Give a later
+  `since` or `order="desc"` to get those.
+- On GitHub, `releases()` ends at a cap in the same way for a repository with more than
+  10,000 releases. It raised a `BadRequestError` after them.
+- On GitHub, the advice to split a search by date gives the form of a range,
+  `created:2026-01-01..2026-01-31`. Two terms such as
+  `created:>=2026-01-01 created:<2026-02-01` match every date, since GitHub joins them
+  with OR.
+- The GitHub page says what two lists leave out: `issue_comments()` the comments on lines
+  of code in pull requests, and `contributors()` the authors that GitHub does not link to
+  a user.
+- On Facebook, the warning for a long list that the API pages no further into names the
+  request, so it says which post or Page the list belongs to.
+- The [YouTube page](https://socialreaper.readthedocs.io/en/latest/platforms/youtube.html#live-chat)
+  shows how to read a live chat with `fetch()`. It said that `paginate()` can read one too,
+  but that does not wait between requests as YouTube asks.
+- `posts()` of profiles and lists and `timeline()` on Bluesky, `statuses()` of accounts on
+  Mastodon, `videos()` and `uploads()` on YouTube and `videos()` of users on Twitch take
+  `since`, and `--since` on the command line. The query
+  [stops at the first older item](https://socialreaper.readthedocs.io/en/latest/guide/queries.html#date-ranges),
+  or on Mastodon at the first that is more than a day older.
+- A page of [recipes](https://socialreaper.readthedocs.io/en/latest/guide/recipes.html)
+  shows how to read names from a file, run a job every day, keep items in SQLite and
+  collect only what is new since the last run.
 
 ## 2.0.0rc1 (2026-12-28)
 

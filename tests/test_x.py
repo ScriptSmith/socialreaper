@@ -79,6 +79,27 @@ SPEC = {
                 ],
             }
         },
+        "/2/tweets/search/stream": {
+            "get": {
+                "operationId": "streamPosts",
+                "parameters": [
+                    {"name": "backfill_minutes", "in": "query", "schema": {"type": "integer"}},
+                ],
+            }
+        },
+        "/2/tweets/firehose/stream": {
+            "get": {
+                "operationId": "streamPostsFirehose",
+                "parameters": [
+                    {
+                        "name": "partition",
+                        "in": "query",
+                        "required": True,
+                        "schema": {"type": "integer"},
+                    },
+                ],
+            }
+        },
     },
 }
 
@@ -1087,6 +1108,74 @@ def test_a_total_is_a_limit_for_the_command(monkeypatch):
     words = ["x", "paginate", "users/5/tweets", "--total", "1"]
     assert main(words, stdout=out, stderr=io.StringIO()) == 0
     assert len(out.getvalue().splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    ("base", "url"),
+    [
+        ("https://api.x.com/2", "tweets/search/stream"),
+        ("https://api.x.com/2", "/activity/stream/"),
+        ("https://api.x.com/2", "https://api.x.com/2/tweets/firehose/stream/lang/en"),
+        ("https://api.x.com", "2/likes/compliance/stream"),
+        ("https://api.x.com/2", "powerstream"),
+        ("https://api.x.com", "https://api.x.com/2/powerstream"),
+        ("https://gateway.example/x/2", "https://gateway.example/x/2/tweets/sample10/stream"),
+    ],
+)
+def test_a_stream_is_refused_on_every_way_to_an_endpoint(mode, fetch, collect, base, url):
+    client, transport = offline(spec=SPEC, base_url=base)
+
+    def send():
+        request = Request.get(url)
+        return client.send(request) if mode == "sync" else asyncio.run(client.asend(request))
+
+    for ask in (
+        send,
+        lambda: fetch(client, url),
+        lambda: collect(client.paginate(url, limit=1)),
+        lambda: collect(client.call("streamPosts", limit=1)),
+        lambda: collect(client.call("streamPosts")),
+        lambda: collect(client.call("streamPostsFirehose")),
+        lambda: collect(client.call("streamPostsFirehose", partition=1)),
+    ):
+        with pytest.raises(ConfigurationError, match=r"stream\S* is a stream.*not supported"):
+            ask()
+    assert transport.requests == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tweets/search/stream/rules",
+        "tweets/search/stream/rules/counts",
+        "sources/5/stream_key",
+        "users/by/username/stream",
+        "powerstream/rules",
+        "users/by/username/powerstream",
+    ],
+)
+def test_a_path_that_only_looks_like_a_stream_is_asked_for(fetch, path):
+    client, transport = offline(json_response({"data": {"id": "5"}}))
+    assert fetch(client, path) == {"data": {"id": "5"}}
+    assert [r.url for r in transport.requests] == [f"https://api.x.com/2/{path}"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "call streamPosts",
+        "fetch tweets/search/stream",
+        "paginate tweets/search/stream --limit 5",
+    ],
+)
+def test_the_command_refuses_a_stream_in_one_line(monkeypatch, words):
+    client, transport = offline(spec=SPEC)
+    monkeypatch.setattr(X, "from_env", lambda **options: client)
+    out, err = io.StringIO(), io.StringIO()
+    assert main(["x", *words.split()], stdout=out, stderr=err) == 2
+    assert (out.getvalue(), transport.requests) == ("", [])
+    (line,) = err.getvalue().splitlines()
+    assert line.startswith("socialreaper: tweets/search/stream is a stream")
 
 
 def test_query_types():

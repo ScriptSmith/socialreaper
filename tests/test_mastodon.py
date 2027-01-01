@@ -949,6 +949,65 @@ def test_paginate_copes_with_single_objects_and_offset_lists():
     assert transport.requests[2].params == {"offset": "1"}
 
 
+def test_since_counts_a_boost_by_when_it_was_made(collect):
+    old, new = "2020-01-01T00:00:00.000Z", "2026-12-28T00:00:00.000Z"
+    statuses = [
+        {"id": "3", "created_at": new, "reblog": {"id": "1", "created_at": old}},
+        {"id": "2", "created_at": old, "reblog": {"id": "9", "created_at": new}},
+    ]
+    client, _ = offline(json_response(statuses))
+    found = collect(client.account(id="7").statuses(since="2026-12-28"))
+    assert [status["id"] for status in found] == ["3"]
+
+
+@pytest.mark.parametrize(("limit", "wanted"), [(None, ["4", "2"]), (2, ["4", "2"]), (1, ["4"])])
+def test_a_status_that_came_late_does_not_end_the_list_at_since(collect, limit, wanted):
+    dates = {
+        "4": "2026-12-28T02:00:00.000Z",
+        # An hour late, so it is before one that was posted after it.
+        "3": "2026-12-27T23:30:00.000Z",
+        "2": "2026-12-28T00:10:00.000Z",
+        "1": "2026-12-26T09:00:00.000Z",
+    }
+    statuses = [{"id": id, "created_at": at} for id, at in dates.items()]
+    client, _ = offline(json_response(statuses))
+    found = collect(client.account(id="7").statuses(since="2026-12-28", limit=limit))
+    assert [status["id"] for status in found] == wanted
+
+
+def test_nothing_is_requested_after_a_status_more_than_a_day_older_than_since(collect):
+    path = "/api/v1/accounts/7/statuses"
+    client, transport = offline(
+        json_response(
+            [
+                {"id": "5", "created_at": "2026-12-28T00:00:00.000Z"},
+                {"id": "4", "created_at": "2026-12-27T00:00:01.000Z"},
+            ],
+            headers=link(path, next="max_id=4"),
+        ),
+        json_response(
+            [
+                {"id": "3", "created_at": "2026-12-27T00:00:00.000Z"},
+                {"id": "2", "created_at": "2026-12-26T23:59:59.000Z"},
+                {"id": "1", "created_at": "2026-12-28T00:00:00.000Z"},
+            ],
+            headers=link(path, next="max_id=1"),
+        ),
+    )
+    found = collect(client.account(id="7").statuses(since="2026-12-28"))
+    assert [status["id"] for status in found] == ["5"]
+    assert len(transport.requests) == 2
+
+
+@pytest.mark.parametrize("options", [{"pinned": True}, {"params": {"pinned": True}}])
+def test_since_is_refused_for_pinned_statuses(options):
+    client, transport = offline(json_response([{"id": "1", "created_at": "2020-01-01T00:00:00Z"}]))
+    with pytest.raises(ConfigurationError, match="since cannot be combined with pinned"):
+        client.account(id="7").statuses(**options, since="2026-12-28")
+    assert transport.requests == []
+    assert len(client.account(id="7").statuses(**options).collect()) == 1
+
+
 def test_query_types():
     client = Mastodon(HOME)
     assert isinstance(client.account("a"), Accounts)
@@ -972,3 +1031,27 @@ def test_query_types():
     assert isinstance(client.trending_links(), Links)
     assert isinstance(client.trending_links().statuses(), Statuses)
     assert isinstance(client.directory(), Accounts)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "api/v1/streaming/public",
+        "/api/v1/streaming/hashtag?tag=chess",
+        f"{HOME}/api/v1/streaming/public/local",
+        "https://streaming.example.social/api/v1/streaming/user/",
+        "api/v1/streaming",
+    ],
+)
+def test_the_streaming_api_is_refused(fetch, collect, url):
+    client, transport = offline()
+    for ask in (lambda: fetch(client, url), lambda: collect(client.paginate(url, limit=1))):
+        with pytest.raises(ConfigurationError, match=r"streaming\S* is in the streaming API"):
+            ask()
+    assert transport.requests == []
+
+
+def test_a_hashtag_called_streaming_is_asked_for(collect):
+    client, transport = offline(json_response([{"id": "1"}]))
+    assert collect(client.hashtag("streaming")) == [{"id": "1"}]
+    assert [r.url for r in transport.requests] == [f"{HOME}/api/v1/timelines/tag/streaming"]

@@ -456,6 +456,14 @@ _CIRCLE = (
 )
 
 
+def _at_cap(client: Client, text: str, request: Request | None) -> _Note:
+    """Log what the platform leaves out of a list, and note it."""
+    if request is not None:
+        text = f"{text} [{request.describe()}]"
+    log.warning("%s: %s", client.name, client._redactor.text(text))
+    return _Note(capped=True)
+
+
 class Node(Generic[T]):
     """One step of a query: something that can produce a flow of items."""
 
@@ -588,15 +596,15 @@ class Paged(Node[T]):
             if page.partial and not warned:
                 # Before the first item, as what is missing can come before that.
                 warned = True
-                yield self._at_cap(client, page.partial, request)
+                yield _at_cap(client, page.partial, request)
             if capped and not items:
-                yield self._at_cap(client, page.capped, request)
+                yield _at_cap(client, page.capped, request)
             for position, (item, name) in enumerate(items, 1):
                 given = [*given, name]
                 last = position == len(items) and problem is None
                 if last and capped:
                     # Before the item, as nothing goes back to this list from the place after it.
-                    yield self._at_cap(client, page.capped, request)
+                    yield _at_cap(client, page.capped, request)
                 yield Emit(item, after if last else self._place(here, given, carry, stop))
             if problem is not None:
                 if stop is not None and not items:
@@ -606,13 +614,6 @@ class Paged(Node[T]):
                 yield Place(after)
             given, request, carry, refused = moved, following, page.carry, None
         return None
-
-    @staticmethod
-    def _at_cap(client: Client, text: str, request: Request) -> _Note:
-        """Log what the platform leaves out of the list, and note it."""
-        text = client._redactor.text(f"{text} [{request.describe()}]")
-        log.warning("%s: %s", client.name, text)
-        return _Note(capped=True)
 
     def _sized(self, client: Client, request: Request, size: str | None) -> Request:
         """``request`` in the page size of this run, if it has the ``size`` of the one before.
@@ -705,7 +706,8 @@ class Ending(Node[T]):
 
     For a list whose end the API reports as an error. ``warning`` says what
     happened, for a list that has more items than the API will give. It is
-    logged, and the query has ended at a cap, as with :attr:`Page.capped`.
+    logged with the error and the request, and the query has ended at a cap, as
+    with :attr:`Page.capped`.
     """
 
     node: Node[T]
@@ -722,8 +724,7 @@ class Ending(Node[T]):
             if not self.when(exc):
                 raise
             if self.warning:
-                log.warning("%s: %s: %s", client.name, self.warning, exc.message)
-                yield _Note(capped=True)
+                yield _at_cap(client, f"{self.warning}: {exc.message}", exc.request)
             return None
 
 
@@ -1819,7 +1820,7 @@ class _Cursor(Generic[T]):
         #: Why the run stopped, or ``None`` while it goes on:
         #:
         #: - ``"complete"``: the query has given all there is, or has come to
-        #:   the end that :meth:`Query.take_while` sets.
+        #:   the end that :meth:`Query.take_while` or a step's ``since`` sets.
         #: - ``"limit"``: a limit stopped it, or one of its lists, and there
         #:   may be more. A list with as many items as its limit counts as
         #:   complete if the API had said by then that there are no more.
@@ -2538,12 +2539,13 @@ class Query(Generic[T]):
         """The items of each list up to the first that ``keep`` returns false for.
 
         The list ends there and no further pages are requested. That suits one
-        that is sorted newest first and has no date filter, such as an
-        account's statuses on Mastodon, where :meth:`where` would read the
-        account's whole history::
+        that is sorted newest first and has no date filter, such as a user's
+        submissions on Hacker News, where :meth:`where` would read the user's
+        whole history::
 
-            statuses = mastodon.account("Mastodon").statuses()
-            recent = statuses.take_while(lambda status: status["created_at"] >= "2026-11-01")
+            start = datetime(2026, 11, 1, tzinfo=UTC).timestamp()
+            submissions = hackernews.user("jl").submissions()
+            recent = submissions.take_while(lambda item: item["time"] >= start)
 
         An item that is out of order ends the list too. A pinned post at the
         top of a list, which can be old, ends it at once unless ``keep``

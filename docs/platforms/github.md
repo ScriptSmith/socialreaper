@@ -50,9 +50,10 @@ for comment in github.repo("cli/cli").issues(state="all", limit=50).comments():
     print(comment["user"]["login"], comment["created_at"], comment["body"][:80])
 ```
 
-Every issue and pull request comment in a repository since a date, saved to
-CSV. This takes one request per 100 comments, where the chain above takes at
-least one per issue:
+The comments on all issues and pull requests of a repository since a date, saved to
+CSV. This takes one request per 100 comments, where the chain above takes at least
+one per issue. Comments on lines of code in a pull request are in another list, which
+`call("pulls/list-review-comments-for-repo")` gives, as in the last example here:
 
 ```python
 from socialreaper.tools import write_csv
@@ -179,20 +180,37 @@ such as the one for your Enterprise Server version.
 - A search returns 1,000 results at most. If more match, the query ends there with a
   warning in the log that says how many, and its iterator has `ended` at a
   `"cap"` (see [](../guide/resuming.md#why-a-run-stopped)). To collect more, split
-  the search, for example into ranges of `created:` dates.
+  the search, for example into ranges of dates such as
+  `created:2026-01-01..2026-01-31`, which includes both days. Give each range as one term.
+  GitHub joins two terms for the same date with OR, so
+  `created:>=2026-01-01 created:<2026-02-01` matches every date.
 - GitHub stops a search that takes too long, and gives the results that it had found by
   then, with `incomplete_results` set to `true`. They may be all there are or only a
   part. The query reads every page of them, logs one warning, and its iterator has
   `ended` at a `"cap"` too. A narrower search is less likely to run out of time.
+- GitHub gives only the first 30,000 items of some lists. `issue_comments()` is one of
+  them. It starts with the oldest comments, so the newest ones of a busy repository are
+  missing. To get those, give a later `since` or `order="desc"`. The events of all issues
+  of a repository end at 30,000 too, the repositories that a user has `starred()` at
+  40,000, and `releases()` at the newest 10,000. The query ends there with a warning in
+  the log, and its iterator has `ended` at a `"cap"`. A list with exactly that many items
+  can look the same, so the warning says only that there may be more.
 - Most lists have numbered pages, so a query that is resumed after something
   was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to
   a few hours.
+- Some lists that only `paginate()` and `call()` read end early too, and there the query
+  has no warning and counts as complete: 1,000 workflow runs if they are filtered, as by
+  `branch`, 3,000 public gists, and 250 commits and 3,000 files of one pull request.
 - Since July 2026 GitHub lists a repository's stargazers only to its admins
   and collaborators. For other repositories `stargazers()` raises
   `NotFoundError` and GraphQL's `stargazers` connection comes back empty.
   `star_history()` counts the stars any public repository was given each
   week and day, without names, and needs no token.
+- GitHub links only the first 500 email addresses of a repository's authors to users.
+  `contributors()` leaves out the authors with other addresses, so in a large repository
+  it is not everyone. With `params={"anon": 1}` they are in the list too, as items with a
+  `name` and an `email` and without a `login`.
 - GitHub lists pull requests among issues. `issues(pull_requests=False)` drops
   them after fetching, since the API cannot leave them out.
 - Items in lists are summaries: a user in a list of followers has no `name` or

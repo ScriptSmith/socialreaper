@@ -16,7 +16,7 @@ import asyncio
 from datetime import UTC, date, datetime
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from socialreaper import BadRequestError, ConfigurationError, NotFoundError, Query, Request
@@ -637,11 +637,11 @@ def test_a_checkpoint_of_another_query_is_refused():
 def test_a_query_string_in_a_path_goes_to_the_right_api_and_stays():
     sent: list[str] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(str(request.url))
-        return httpx.Response(200, json={"id": 8863, "hits": []})
+        return httpx2.Response(200, json={"id": 8863, "hits": []})
 
-    transport = HttpxTransport(httpx.Client(transport=httpx.MockTransport(handle)))
+    transport = HttpxTransport(httpx2.Client(transport=httpx2.MockTransport(handle)))
     client = HackerNews(transport=transport, search_interval=0)
     instant(client)
     client.fetch("item/8863?print=pretty")

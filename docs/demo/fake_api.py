@@ -3,7 +3,7 @@ the demo, so that nothing that socialreaper asks for goes over the network.
 
 record.py installs this file into the sandbox's Python, with a sitecustomize.py that calls
 install(). That replaces the send methods of socialreaper's HTTP transports with answer(),
-and makes httpx's own transports refuse to send anything. A request it has no answer for
+and makes httpx2's own transports refuse to send anything. A request it has no answer for
 raises an error.
 
 The channel, accounts, videos, posts, pins, streams, stories, comments and people are
@@ -284,7 +284,7 @@ TAGS = ["python", "programming", "learning", "opensource", "hobby", "teaching", 
 
 def install():
     """Answers socialreaper's requests from here, and makes any that get past fail."""
-    import httpx
+    import httpx2
 
     from socialreaper import transport
 
@@ -304,8 +304,8 @@ def install():
 
     transport.HttpxTransport.send = send
     transport.AsyncHttpxTransport.asend = asend
-    httpx.HTTPTransport.handle_request = refuse
-    httpx.AsyncHTTPTransport.handle_async_request = refuse_async
+    httpx2.HTTPTransport.handle_request = refuse
+    httpx2.AsyncHTTPTransport.handle_async_request = refuse_async
 
 
 def answer(request):

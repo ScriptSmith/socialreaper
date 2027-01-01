@@ -152,6 +152,11 @@ are found before any request. A few show only while a query runs, such as a
 function given to `where` that returns something to await.
 The command line has an exit status for each kind, listed in [](cli.md).
 
+A client trusts the certificates that the system trusts. In a container that has none,
+every request ends in a `NetworkError` with `CERTIFICATE_VERIFY_FAILED` in it. Install
+the system's package of certificates there, which is usually called `ca-certificates`,
+or set `SSL_CERT_FILE` to the path of a file that has them.
+
 An `ApiError` carries what you need to act on it:
 
 ```python
@@ -171,7 +176,7 @@ except ApiError as error:
 `NotFoundError` of `one()` on a query without items.
 
 Error messages and logs never contain the credentials that you gave to the client,
-and neither does the log of httpx. They have `REDACTED` in their place, also where the
+and neither does the log of httpx2. They have `REDACTED` in their place, also where the
 API repeats a credential in its answer or in its link to the next page.
 `error.response` holds the answer as it came.
 

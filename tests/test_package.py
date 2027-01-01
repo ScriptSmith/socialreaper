@@ -376,7 +376,7 @@ def test_a_type_checker_catches_a_value_that_is_not_a_choice(tmp_path):
 
 
 def test_only_bluesky_has_threads_as_nested_objects():
-    # Elsewhere replies() is the direct answers and conversation() the whole tree as a list.
+    # Everywhere replies() is the direct answers and conversation() the whole tree as a list.
     named = {
         f"{name} {owner.__name__}.{step}"
         for name, cls in PLATFORMS.items()
@@ -386,6 +386,7 @@ def test_only_bluesky_has_threads_as_nested_objects():
         or (step == "replies" and "direct" in inspect.signature(method).parameters)
     }
     assert named == {
+        "bluesky Posts.conversation",
         "bluesky Posts.thread",
         "hackernews Items.conversation",
         "mastodon Statuses.conversation",

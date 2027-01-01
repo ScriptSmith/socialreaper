@@ -93,6 +93,8 @@ Q = TypeVar("Q", bound=Query[Any])
 PAGE = 100
 #: Search returns this many results for one query and no more.
 SEARCH_CAP = 1000
+#: Some lists with numbered pages end after one of these numbers of items.
+LIST_CAPS = (30_000, 40_000)
 #: Most weeks of star history in one page.
 HISTORY_PAGE = 30
 
@@ -107,6 +109,10 @@ _COMMITS = re.compile(r"([^?#]*/)?(repos/[^/?#]+/[^/?#]+|repositories/\d+)/commi
 _STAR = {"Accept": "application/vnd.github.star+json"}
 # "Abuse detection" is what GitHub called secondary limits until 2021.
 _SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
+# What GitHub answers, with HTTP 422, to a request for a page past the cap of a list.
+_PAST_LIST_CAP = re.compile(r"pagination is limited|only the first \d+ results", re.IGNORECASE)
+_SPLIT = "split it, for example into date ranges such as 2026-01-01..2026-01-31,"
+_GET_OTHERS = "to get others, give a later since or the opposite order if the list takes them"
 # GraphQL error types and codes that mean a rate limit.
 _RATE_LIMITED = frozenset({"RATE_LIMITED", "RATE_LIMIT", "graphql_rate_limit"})
 
@@ -413,7 +419,13 @@ class Repos(_Query):
         One request returns 100 comments from across the repository, which
         makes this far cheaper than the comments of one issue after another
         when all of them are wanted. Each comment names its issue in
-        ``issue_url``.
+        ``issue_url``. Comments on lines of code in a pull request are in
+        another list, the operation ``pulls/list-review-comments-for-repo``.
+
+        GitHub gives the first 30,000 comments of the list and no more, which
+        by default are the oldest. The query ends there with a warning. To get
+        the newest comments of a repository that has more, give a later
+        ``since``, or ``desc`` as the ``order``.
 
         :param limit: Most comments per repository.
         :param since: Only comments updated at or after this time.
@@ -457,6 +469,9 @@ class Repos(_Query):
 
     def releases(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Query[Item]:
         """Each repository's releases, newest first.
+
+        GitHub gives the first 10,000 and no more. The query ends there with a
+        warning.
 
         :param limit: Most releases per repository.
         """
@@ -512,6 +527,12 @@ class Repos(_Query):
         """The users who have committed to each repository, most commits first.
 
         Each has a ``contributions`` count next to the usual user fields.
+
+        GitHub links only the first 500 email addresses of a repository's
+        authors to users, and the list leaves out the authors with other
+        addresses. The API's parameter ``anon``, set to 1, adds those as items
+        with a ``name``, an ``email`` and the ``type`` ``Anonymous``, and no
+        ``login``.
 
         :param limit: Most contributors per repository.
         """
@@ -619,17 +640,18 @@ def _wrapped(body: dict[str, Any]) -> list[Item] | None:
     return lists[0] if len(lists) == 1 else None
 
 
-def _past_search_cap(request: Request, later: int = 0) -> bool:
-    """Whether a search request asks for results beyond the first 1,000.
-
-    :param later: Ask about the page this many pages after it instead.
-    """
+def _places(request: Request) -> range:
+    """The places in a list with numbered pages that a request asks for, counted from 0."""
     try:
-        page = int(str(request.params.get("page", 1))) + later
+        page = int(str(request.params.get("page", 1)))
         size = min(PAGE, int(str(request.params.get("per_page", 30))))
     except ValueError:
-        return False
-    return (page - 1) * size >= SEARCH_CAP
+        return range(0)
+    return range((page - 1) * size, page * size)
+
+
+def _past_list_cap(error: ApiError) -> bool:
+    return bool(_PAST_LIST_CAP.search(error.message))
 
 
 def _details(response: Response) -> tuple[str, str | None]:
@@ -728,7 +750,9 @@ class GitHub(Client):
         if _COMMITS.match(request.url):
             # GitHub answers the commits of a repository that has none with HTTP 409.
             return Ending(node, lambda error: error.status == 409)
-        return node
+        # GitHub links to a page that it then refuses after 10,000 releases, and in other lists
+        # if the page size does not divide the cap.
+        return Ending(node, _past_list_cap, f"a list ends before its next page; {_GET_OTHERS}")
 
     def _page(self, response: Response) -> Page[Item]:
         # A few lists answer 204 with no body when there is nothing in them.
@@ -740,8 +764,11 @@ class GitHub(Client):
             items = [body] if wrapped is None else wrapped
         else:
             items = []
+        following = self._next(response)
         capped = self._capped(response.request, body)
-        return Page(items, self._next(response), capped=capped, partial=self._partial(body))
+        if following is None and isinstance(body, list):
+            capped = self._list_capped(response.request, len(body))
+        return Page(items, following, capped=capped, partial=self._partial(body))
 
     def _partial(self, body: Any) -> str:
         """What to say if a search ran out of time, or nothing."""
@@ -750,8 +777,8 @@ class GitHub(Client):
         if not isinstance(body, dict) or body.get("incomplete_results") is not True:
             return ""
         return (
-            "a search ran out of time, so some of what matches may be missing; split it, for "
-            "example by date, to get the rest"
+            f"a search ran out of time, so some of what matches may be missing; {_SPLIT} to get "
+            "the rest"
         )
 
     def _capped(self, request: Request, body: Any) -> str:
@@ -759,11 +786,22 @@ class GitHub(Client):
         found = body.get("total_count") if isinstance(body, dict) else None
         if not isinstance(found, int) or found <= SEARCH_CAP:
             return ""
-        if not self._bucket(request).endswith("search") or not _past_search_cap(request, 1):
+        if not self._bucket(request).endswith("search") or _places(request).stop < SEARCH_CAP:
             return ""
         return (
-            f"a search ends at its first {SEARCH_CAP:,} results, and {found:,} match; split it, "
-            "for example by date, to get the rest"
+            f"a search ends at its first {SEARCH_CAP:,} results, and {found:,} match; {_SPLIT} "
+            "to get the rest"
+        )
+
+    def _list_capped(self, request: Request, count: int) -> str:
+        """What to say if the last page of a list, with ``count`` items, ends at a cap, or nothing."""
+        places = _places(request)
+        # Lists that are paged with a cursor number their pages too, but do not end there.
+        if places.stop not in LIST_CAPS or count < len(places) or "after" in request.params:
+            return ""
+        # A list with exactly as many items looks the same.
+        return (
+            f"a list ends at its first {places.stop:,} items, and there may be more; {_GET_OTHERS}"
         )
 
     def _next(self, response: Response) -> Request | None:
@@ -777,7 +815,7 @@ class GitHub(Client):
             url = self._rebased(url)
         following = Request.from_url(url).replace(headers=response.request.headers)
         # Asking past the search cap is a 422, not an empty page.
-        if self._bucket(following).endswith("search") and _past_search_cap(following):
+        if self._bucket(following).endswith("search") and _places(following).start >= SEARCH_CAP:
             return None
         return following
 
@@ -1049,7 +1087,10 @@ class GitHub(Client):
         """Repositories that match a search, best match first.
 
         Every search stops at 1,000 results. To get more, split the query,
-        for example by ranges of ``created:`` dates.
+        for example into ranges of dates such as
+        ``created:2026-01-01..2026-01-31``, which includes both days. Give each
+        range as one term. GitHub joins two ``created:`` terms with OR, so
+        ``created:>=2026-01-01 created:<2026-02-01`` matches every date.
 
         :param query: Search terms and qualifiers, as on github.com:
             ``"scraper language:python stars:>100"``.

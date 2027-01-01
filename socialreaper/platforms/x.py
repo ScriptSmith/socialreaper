@@ -20,6 +20,7 @@ response. Nothing here asks for more than it was told to, which is why
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from types import EllipsisType
@@ -119,6 +120,10 @@ BATCH = 100
 PAGE_TOKENS = frozenset({"pagination_token", "next_token", "token"})
 #: The rate-limit bucket of full-archive search.
 ARCHIVE = "tweets/search/all"
+
+#: The path of a stream, such as ``tweets/search/stream``,
+#: ``tweets/firehose/stream/lang/en`` and ``powerstream``.
+_STREAM = re.compile(r"(/stream(/lang/[^/]+)?|^powerstream)$")
 
 #: The hosts of X's website.
 SITES = ("x.com", "twitter.com")
@@ -428,6 +433,10 @@ class X(Client):
 
     # -- hooks ---------------------------------------------------------------
 
+    def _prepare(self, request: Request) -> Request:
+        self._refuse_stream(request)
+        return super()._prepare(request)
+
     def _page(self, response: Response) -> Page[Item]:
         body = response.json()
         if not isinstance(body, dict):
@@ -529,6 +538,8 @@ class X(Client):
     def _operation_request(
         self, spec: OpenAPI, operation: Operation, arguments: Mapping[str, Any]
     ) -> Request:
+        # Before the arguments are checked, since many streams need one.
+        self._refuse_stream(Request.get(operation.path))
         request = super()._operation_request(spec, operation, arguments)
         # The description's paths start with the version, which a base_url
         # given to the client already ends with.
@@ -538,6 +549,15 @@ class X(Client):
         return request
 
     # -- building blocks -----------------------------------------------------
+
+    def _refuse_stream(self, request: Request) -> None:
+        # A bucket is the path without the base URL, the version and any username.
+        path = self._bucket(request)
+        if _STREAM.search(path):
+            raise ConfigurationError(
+                f"{path} is a stream, and streams are not supported because they have no end; "
+                "use search to collect posts that match a query"
+            )
 
     def _list(
         self, path: str, limit: int | None, minimum: int, maximum: int, options: Mapping[str, Any]
@@ -640,7 +660,8 @@ class X(Client):
         :param operation: The operation id, such as ``"getUsersFollowers"``.
         :param limit: Stop after this many items. An operation that has pages
             needs it, because X bills every item it returns: give a number, or
-            ``None`` for all of them. A lookup can do without.
+            ``None`` for all of them. It does not set the size of a page, all of
+            which is billed: give ``max_results`` for that. A lookup can do without.
         :param params: Parameters given as a mapping, for an operation whose own
             parameter is called ``limit`` or ``params``.
         :param arguments: The operation's path, query and header parameters.
