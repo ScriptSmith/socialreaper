@@ -184,10 +184,20 @@ such as the one for your Enterprise Server version.
   then, with `incomplete_results` set to `true`. They may be all there are or only a
   part. The query reads every page of them, logs one warning, and its iterator has
   `ended` at a `"cap"` too. A narrower search is less likely to run out of time.
+- GitHub gives only the first 30,000 items of some lists. `issue_comments()` is one of
+  them. It starts with the oldest comments, so the newest ones of a busy repository are
+  missing. To get those, give a later `since` or `order="desc"`. The events of all issues
+  of a repository end at 30,000 too, and the repositories that a user has `starred()` at
+  40,000. The query ends there with a warning in the log, and its iterator has `ended` at
+  a `"cap"`. A list with exactly that many items looks the same, so the warning says only
+  that there may be more.
 - Most lists have numbered pages, so a query that is resumed after something
   was deleted can miss an item or two. See [](../guide/resuming.md).
 - Event feeds hold 300 events from the past 30 days and lag real time by up to
   a few hours.
+- Some lists that only `paginate()` and `call()` read end early too, and there the query
+  has no warning and counts as complete: 1,000 workflow runs if they are filtered, as by
+  `branch`, 3,000 public gists, and 250 commits and 3,000 files of one pull request.
 - Since July 2026 GitHub lists a repository's stargazers only to its admins
   and collaborators. For other repositories `stargazers()` raises
   `NotFoundError` and GraphQL's `stargazers` connection comes back empty.

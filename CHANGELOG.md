@@ -41,6 +41,10 @@
   one flat list, newest first. It goes on past the 200 or so where `replies()` stops, but
   can lack some that the thread shows. It needs credentials after the first page, and
   raises `NotFoundError` for a post that is a reply itself.
+- On GitHub, a list that ends at a cap has a warning in the log, and its iterator has
+  `ended` at a `"cap"`. GitHub gives the first 30,000 comments of a repository, oldest
+  first, and `issue_comments()` said that it was complete without the newest. Give a later
+  `since` or `order="desc"` to get those.
 
 ## 2.0.0rc1 (2026-12-28)
 

@@ -323,10 +323,10 @@ for skip in iterator.first_skipped:
   for the search and has `ended` at a `"cap"`. If a limit stops it before the page that
   says so, `ended` is `"limit"`.
 - Only some platforms say that they have more than they give: GitHub in its
-  searches, Hacker News in searches by relevance, and Facebook in long lists. A
-  list that ends at another cap, such as the 1,000 clips of a query on Twitch, looks
-  like any other that has ended, and counts as complete. The page of each
-  platform lists the caps that are known.
+  searches and long lists, Hacker News in searches by relevance, and Facebook in
+  long lists. A list that ends at another cap, such as the 1,000 clips of a query on
+  Twitch, looks like any other that has ended, and counts as complete. The page of
+  each platform lists the caps that are known.
 - After a `break` out of a loop, `ended` is `None` until you call `close()`, since
   the iterator can still go on.
 
