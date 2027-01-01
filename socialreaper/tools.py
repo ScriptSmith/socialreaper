@@ -26,8 +26,9 @@ import tempfile
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
-import httpx
+import httpx2
 
 from .client import Client
 from .exceptions import ConfigurationError, NetworkError, ResponseError
@@ -854,7 +855,7 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path:
     leaves no partial file, and a file already at ``path`` stays as it was.
 
     No client sends the request, so there are no retries, rate limits or
-    client proxy settings. httpx still reads proxy environment variables
+    client proxy settings. httpx2 still reads proxy environment variables
     such as ``HTTPS_PROXY``.
 
     :param url: The address of the file.
@@ -865,24 +866,27 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path:
         by the status, as for any request: :class:`~socialreaper.NotFoundError`
         for a file that is gone, :class:`~socialreaper.RateLimitError` with its
         ``retry_after`` for a 429, :class:`~socialreaper.ServerError` for a 503.
-    :raises ConfigurationError: If the URL is malformed or has a password in it.
-    :raises NetworkError: If the file did not arrive whole, or the server redirected to
-        such a URL.
+    :raises ConfigurationError: If the URL is malformed, has no host or has a password in
+        it.
+    :raises NetworkError: If the file did not arrive whole, or the server redirected to a
+        URL that is malformed or has a password in it.
 
     These errors name the URL without its query, which can have a token in it.
     """
     target = Path(path)
     if problem := url_problem(url):
         raise ConfigurationError(f"the URL {problem}")
+    if not urlsplit(url).hostname:
+        raise ConfigurationError("the URL has no host, or no scheme in front of the host")
     named = Request.get(url.partition("?")[0])
 
-    def check(request: httpx.Request) -> None:
+    def check(request: httpx2.Request) -> None:
         if problem := url_problem(str(request.url)):
-            raise httpx.InvalidURL(f"redirected to a URL that {problem}")
+            raise httpx2.InvalidURL(f"redirected to a URL that {problem}")
 
     try:
         with (
-            httpx.Client(
+            httpx2.Client(
                 follow_redirects=True, timeout=timeout, event_hooks={"request": [check]}
             ) as client,
             client.stream("GET", url) as response,
@@ -895,6 +899,6 @@ def download(url: str, path: StrPath, *, timeout: float = 60.0) -> Path:
             with replacing(target, "wb") as file:
                 for chunk in response.iter_bytes():
                     file.write(chunk)
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+    except (httpx2.HTTPError, httpx2.InvalidURL) as exc:
         raise NetworkError(f"{type(exc).__name__}: {exc}", request=named) from exc
     return target

@@ -16,7 +16,7 @@ import itertools
 import logging
 from datetime import UTC, date, datetime
 
-import httpx
+import httpx2
 import pytest
 
 from socialreaper import (
@@ -730,15 +730,15 @@ def test_the_filter_can_be_set_on_the_client_or_the_call():
 def test_a_query_string_in_a_path_is_sent_with_the_site_filter_and_key(mode):
     sent: list[str] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(str(request.url))
-        return httpx.Response(200, json={"items": [{"question_id": 1}], "has_more": False})
+        return httpx2.Response(200, json={"items": [{"question_id": 1}], "has_more": False})
 
-    mock = httpx.MockTransport(handle)
+    mock = httpx2.MockTransport(handle)
     if mode == "sync":
-        transport = HttpxTransport(httpx.Client(transport=mock))
+        transport = HttpxTransport(httpx2.Client(transport=mock))
     else:
-        transport = AsyncHttpxTransport(httpx.AsyncClient(transport=mock))
+        transport = AsyncHttpxTransport(httpx2.AsyncClient(transport=mock))
     client = StackExchange("the-key", transport=transport, min_interval=0)
     instant(client)
     if mode == "sync":

@@ -63,7 +63,7 @@ to record a single test: some APIs charge per request or have small daily quotas
 | --- | --- |
 | `socialreaper/client.py` | The `Client` base class and the request pipeline: credentials, pacing, retries, errors. |
 | `socialreaper/query.py` | Queries and the nodes they are built from; the synchronous and asynchronous drivers. |
-| `socialreaper/http.py`, `transport.py` | Requests and responses as data, and the only code that talks to httpx. |
+| `socialreaper/http.py`, `transport.py` | Requests and responses as data, and the only code that talks to httpx2. |
 | `socialreaper/auth.py`, `ratelimit.py`, `credentials.py` | Credentials, pacing and environment variables. |
 | `socialreaper/redact.py` | Keeps the credentials that a client holds out of text, checkpoints and other hosts. |
 | `socialreaper/openapi.py`, `graphql.py` | Calls driven by OpenAPI descriptions, and GraphQL queries. |
@@ -88,7 +88,7 @@ and more faults than they were worth, so please don't add it.
 - A credential that a caller puts into `params=` or `headers=`. It is a value like any
   other, and shows in errors, logs and checkpoints.
 - A user name or a password in a URL. It is refused, except for a proxy.
-- What other libraries log at `DEBUG`, such as the headers that httpcore writes there.
+- What other libraries log at `DEBUG`, such as the headers that httpcore2 writes there.
 - The address of a web page with a port in it.
 - Half of an emoji in the summaries that the `operations` command prints, where the API
   description cut the text off.

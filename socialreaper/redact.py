@@ -2,7 +2,7 @@
 
 A credential is known by its value, which the auth of the client gives. The
 :class:`Redactor` of the client replaces it in the text of errors, requests and
-responses and in the log of httpx, and leaves it out of checkpoints and of
+responses and in the log of httpx2, and leaves it out of checkpoints and of
 requests to other hosts. A credential that a caller puts into a request is not
 known, and shows like any other value.
 
@@ -144,7 +144,7 @@ class Redactor:
 
     @contextlib.contextmanager
     def active(self) -> Generator[None]:
-        """Hide the same in what httpx logs meanwhile."""
+        """Hide the same in what httpx2 logs meanwhile."""
         before = _active.set(self)
         try:
             yield

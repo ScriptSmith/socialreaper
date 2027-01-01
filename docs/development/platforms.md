@@ -73,7 +73,7 @@ Override these hooks as the API needs:
 | `_credential_hosts()` | The hosts that may receive credentials. Defaults to the base URL's host, named with its port when the base URL gives one other than the usual; a request to any other host is sent without them. Override when the API spans several hosts. Credentials go to these hosts over HTTPS (plain HTTP only to `localhost`), on the usual port unless a host is named with its port, or to exactly the scheme, host and port of the base URL. The same check applies at each redirect. |
 | `_operation_request(spec, operation, arguments)` | How `call()` turns an OpenAPI operation into a request, for APIs whose description encodes parameters differently from what the server accepts. |
 | `_recover(error)` | Put right what caused an error that `_error` returned, such as an identifier the service changed, and return `True` to send the request again, at most once per request. The client renews rejected credentials by itself, but sends a request that was refused without credentials again only if this returns `True`. |
-| `_new_transport()`, `_new_async_transport()` | Make the transports, for a platform that sends requests other than with httpx. See `socialreaper/transport.py` for what a transport must do. |
+| `_new_transport()`, `_new_async_transport()` | Make the transports, for a platform that sends requests other than with httpx2. See `socialreaper/transport.py` for what a transport must do. |
 
 Class attributes worth knowing: `min_interval` (default seconds between
 requests), `openapi_url` (enables `call()` and `operations()`), and
@@ -309,7 +309,7 @@ module's own logic. Cover at least: how credentials are sent, bad credentials,
 a missing resource, a bad parameter, throttling (and that the client waits the
 right time), quota exhaustion if the API has quotas, and any pagination quirk
 the module handles. `MockTransport` receives each `Request` as data and never
-builds a URL. To check what goes over the wire, put an `httpx.MockTransport`
+builds a URL. To check what goes over the wire, put an `httpx2.MockTransport`
 behind `HttpxTransport` instead.
 
 If an endpoint cannot be recorded (no working credential, a paid call, an

@@ -9,7 +9,7 @@ the command line.
 This page covers what such a client can override and call, and the parts of
 socialreaper written for services that work differently from a typical API:
 sessions kept in cookies, identifiers that the service changes from time to
-time, work that needs another program, and transports other than httpx.
+time, work that needs another program, and transports other than httpx2.
 [](../development/platforms.md) describes the hooks in more detail, as they
 are used by the platforms in the package.
 

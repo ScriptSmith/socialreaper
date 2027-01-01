@@ -40,8 +40,9 @@ from collections.abc import Mapping
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any, Protocol, runtime_checkable
 
-import httpx
+import httpx2
 
+from .exceptions import ConfigurationError
 from .http import Headers, Request, Response
 from .redact import active
 
@@ -56,9 +57,9 @@ __all__ = [
 
 
 class _HideCredentials(logging.Filter):
-    """Hides the credentials of the client that sends a request in what httpx logs.
+    """Hides the credentials of the client that sends a request in what httpx2 logs.
 
-    Some APIs take their key as a query parameter, and httpx logs every
+    Some APIs take their key as a query parameter, and httpx2 logs every
     request's full URL at INFO, so ``logging.basicConfig(level=logging.INFO)``
     would otherwise print keys.
     """
@@ -71,9 +72,9 @@ class _HideCredentials(logging.Filter):
         return True
 
 
-_httpx_log = logging.getLogger("httpx")
-if not any(isinstance(existing, _HideCredentials) for existing in _httpx_log.filters):
-    _httpx_log.addFilter(_HideCredentials())
+_httpx2_log = logging.getLogger("httpx2")
+if not any(isinstance(existing, _HideCredentials) for existing in _httpx2_log.filters):
+    _httpx2_log.addFilter(_HideCredentials())
 
 
 class TransportError(Exception):
@@ -122,7 +123,7 @@ def _request_kwargs(request: Request) -> dict[str, Any]:
     return kwargs
 
 
-def _response(raw: httpx.Response, request: Request) -> Response:
+def _response(raw: httpx2.Response, request: Request) -> Response:
     return Response(raw.status_code, Headers(raw.headers.multi_items()), raw.content, request)
 
 
@@ -136,8 +137,8 @@ def _error(exc: Exception) -> TransportError:
             f"{type(exc).__name__}: a header has a character outside ASCII, which HTTP cannot send",
             retryable=False,
         )
-    retryable = isinstance(exc, (httpx.TransportError, httpx.DecodingError)) and not isinstance(
-        exc, (httpx.LocalProtocolError, httpx.UnsupportedProtocol)
+    retryable = isinstance(exc, (httpx2.TransportError, httpx2.DecodingError)) and not isinstance(
+        exc, (httpx2.LocalProtocolError, httpx2.UnsupportedProtocol)
     )
     return TransportError(f"{type(exc).__name__}: {exc}", retryable=retryable)
 
@@ -154,11 +155,14 @@ def _no_cookies() -> CookieJar:
 def tls_context(*, session_tickets: bool = True) -> ssl.SSLContext:
     """The TLS settings for a transport.
 
+    They trust the certificates that the system trusts, or those that the
+    environment variable ``SSL_CERT_FILE`` or ``SSL_CERT_DIR`` names.
+
     ``session_tickets=False`` turns off TLS session tickets. Some servers drop
     connections from OpenSSL 3.0, which many Python builds still bundle, when
     it offers them; Tumblr's API is one.
     """
-    context = httpx.create_ssl_context()
+    context = httpx2.create_ssl_context()
     if not session_tickets:
         context.options |= ssl.OP_NO_TICKET
     return context
@@ -185,10 +189,10 @@ def _client_options(
 
 
 class HttpxTransport:
-    """Synchronous transport backed by :class:`httpx.Client`.
+    """Synchronous transport backed by :class:`httpx2.Client`.
 
     Pass your own ``client`` to control connection pooling, proxies, TLS or
-    anything else httpx supports; it is then yours to close. Its
+    anything else httpx2 supports; it is then yours to close. Its
     ``follow_redirects`` is not used: socialreaper follows redirects itself,
     and sends credentials along only to the API's own host. ``tls`` replaces the
     default TLS settings; see :func:`tls_context`.
@@ -196,20 +200,22 @@ class HttpxTransport:
 
     def __init__(
         self,
-        client: httpx.Client | None = None,
+        client: httpx2.Client | None = None,
         *,
         timeout: float = 30.0,
         headers: Mapping[str, str] | None = None,
         proxy: str | None = None,
         tls: ssl.SSLContext | None = None,
     ) -> None:
+        if client is not None and not isinstance(client, httpx2.Client):
+            raise ConfigurationError("the client given has to be an httpx2.Client")
         self._owned = client is None
-        self._client = client or httpx.Client(**_client_options(timeout, headers, proxy, tls))
+        self._client = client or httpx2.Client(**_client_options(timeout, headers, proxy, tls))
 
     def send(self, request: Request) -> Response:
         try:
             raw = self._client.request(request.method, request.url, **_request_kwargs(request))
-        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
+        except (httpx2.HTTPError, httpx2.InvalidURL, UnicodeError) as exc:
             raise _error(exc) from exc
         return _response(raw, request)
 
@@ -219,26 +225,28 @@ class HttpxTransport:
 
 
 class AsyncHttpxTransport:
-    """Asynchronous transport backed by :class:`httpx.AsyncClient`."""
+    """Asynchronous transport backed by :class:`httpx2.AsyncClient`."""
 
     def __init__(
         self,
-        client: httpx.AsyncClient | None = None,
+        client: httpx2.AsyncClient | None = None,
         *,
         timeout: float = 30.0,
         headers: Mapping[str, str] | None = None,
         proxy: str | None = None,
         tls: ssl.SSLContext | None = None,
     ) -> None:
+        if client is not None and not isinstance(client, httpx2.AsyncClient):
+            raise ConfigurationError("the client given has to be an httpx2.AsyncClient")
         self._owned = client is None
-        self._client = client or httpx.AsyncClient(**_client_options(timeout, headers, proxy, tls))
+        self._client = client or httpx2.AsyncClient(**_client_options(timeout, headers, proxy, tls))
 
     async def asend(self, request: Request) -> Response:
         try:
             raw = await self._client.request(
                 request.method, request.url, **_request_kwargs(request)
             )
-        except (httpx.HTTPError, httpx.InvalidURL, UnicodeError) as exc:
+        except (httpx2.HTTPError, httpx2.InvalidURL, UnicodeError) as exc:
             raise _error(exc) from exc
         return _response(raw, request)
 
