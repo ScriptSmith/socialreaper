@@ -208,6 +208,10 @@ Anything else the API has is reachable with `masto.fetch(path)` and
 - A revoked token makes every request fail, including the ones that work
   without a token. A token the instance has never seen is ignored on public
   endpoints, so a mistyped one only shows where a token is needed.
+- The streaming API, at `api/v1/streaming`, is not supported. A stream has no end, and
+  socialreaper reads a whole response before it returns any of it. Asking for one raises
+  `ConfigurationError`. To follow an account, a hashtag or the public timeline, read its
+  list again with `since_id` set to the newest status you have.
 - Written for Mastodon 4.3 and later. Other servers that copy the API
   (Glitch, Hometown, Pleroma, Akkoma, GoToSocial) should work for the common
   endpoints but are not tested. GoToSocial needs a token for nearly

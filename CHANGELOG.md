@@ -27,8 +27,9 @@
 - On Facebook, reading a Page's posts with a user token raises an error that says the
   Page's own token is needed and names `as_page()`. It said that the token was invalid.
 - On Facebook, `photos()` does not take `type="tagged"` any more, since the API refuses it.
-- On X, asking for a stream, as in `x.call("streamPosts")`, raises `ConfigurationError`.
-  Streams have no end and are not supported, and the call never returned.
+- On X and Mastodon, asking for a stream, as in `x.call("streamPosts")` or
+  `mastodon.fetch("api/v1/streaming/public")`, raises `ConfigurationError`. Streams have no
+  end and are not supported, and the call never returned.
 - [The page of X](https://socialreaper.readthedocs.io/en/latest/platforms/x.html#what-it-costs)
   has the prices of what an expansion adds to a response, and says how to count the
   posts that a search would find before you pay for it.

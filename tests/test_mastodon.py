@@ -1031,3 +1031,27 @@ def test_query_types():
     assert isinstance(client.trending_links(), Links)
     assert isinstance(client.trending_links().statuses(), Statuses)
     assert isinstance(client.directory(), Accounts)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "api/v1/streaming/public",
+        "/api/v1/streaming/hashtag?tag=chess",
+        f"{HOME}/api/v1/streaming/public/local",
+        "https://streaming.example.social/api/v1/streaming/user/",
+        "api/v1/streaming",
+    ],
+)
+def test_the_streaming_api_is_refused(fetch, collect, url):
+    client, transport = offline()
+    for ask in (lambda: fetch(client, url), lambda: collect(client.paginate(url, limit=1))):
+        with pytest.raises(ConfigurationError, match=r"streaming\S* is in the streaming API"):
+            ask()
+    assert transport.requests == []
+
+
+def test_a_hashtag_called_streaming_is_asked_for(collect):
+    client, transport = offline(json_response([{"id": "1"}]))
+    assert collect(client.hashtag("streaming")) == [{"id": "1"}]
+    assert [r.url for r in transport.requests] == [f"{HOME}/api/v1/timelines/tag/streaming"]

@@ -477,6 +477,15 @@ class Mastodon(Client):
 
     # -- hooks ---------------------------------------------------------------
 
+    def _prepare(self, request: Request) -> Request:
+        path = request.url.partition("?")[0]
+        if "/api/v1/streaming/" in f"/{path}/":
+            raise ConfigurationError(
+                f"{path} is in the streaming API, which is not supported because its streams "
+                "have no end; read a list such as timeline() again to get new statuses"
+            )
+        return super()._prepare(request)
+
     def _page(self, response: Response) -> Page[Item]:
         body = response.json()
         if not isinstance(body, list):
