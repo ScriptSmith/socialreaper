@@ -65,7 +65,7 @@ and the [changelog](https://github.com/ScriptSmith/socialreaper/blob/main/CHANGE
 ## Install
 
 ```sh
-pip install "socialreaper>=2.0.0rc1"
+pip install "socialreaper>=2.0.0rc2"
 ```
 
 Version 2.0 is a release candidate. Without a version, `pip install socialreaper` gives
@@ -75,14 +75,14 @@ socialreaper needs Python 3.11 or later. For the command line, the `cli`
 extra adds a progress display:
 
 ```sh
-pip install "socialreaper[cli]>=2.0.0rc1"
+pip install "socialreaper[cli]>=2.0.0rc2"
 ```
 
 To use the command line without installing anything, run it with
 [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uvx "socialreaper[cli]>=2.0.0rc1" mastodon --instance-url https://mastodon.social hashtag python --limit 20
+uvx "socialreaper[cli]>=2.0.0rc2" mastodon --instance-url https://mastodon.social hashtag python --limit 20
 ```
 
 ## Credentials

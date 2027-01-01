@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 2.0.0rc2 (2027-01-01)
+
+A second release candidate. 2.0.0 will be the same unless a problem turns up that has to
+be fixed first. The next section has what to change in code written for 2.0.0rc1.
 
 ### What breaks
 
