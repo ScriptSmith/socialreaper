@@ -151,7 +151,7 @@ than YouTube asks to make them last.
 
 | From | Edges |
 | --- | --- |
-| channels | `videos()`, `uploads()`, `comments()`, `playlists()`, `search()` |
+| channels | `videos(since=)`, `uploads(since=)`, `comments()`, `playlists()`, `search()` |
 | videos | `comments()` |
 | search results | `videos()`, `comments()` |
 | comment threads | `replies()` |
@@ -184,15 +184,21 @@ but draws on the much smaller search quota. The uploads playlist is newest
 first, except that a broadcast that is live can come before videos published
 after it.
 
+`since` on `videos()` and `uploads()` reads the playlist from the newest video and
+stops at the first older one, as [](../guide/queries.md#date-ranges) explains. That
+costs far less than a search. A scheduled broadcast or premiere counts by when it was
+set up, one that is live by when it began, and a broadcast that is over by when its
+recording came out. Its date changes each time, so runs on two days can both have it.
+
 `comments()` returns the API's comment threads. Each holds its top-level
 comment at `snippet.topLevelComment` and its first five replies, oldest
 first, at `replies.comments`. `replies()` returns every reply as a comment of
 its own, oldest first; it uses the replies a thread already holds when those
 are all there are, and asks the API otherwise.
 
-Both `search()` methods take `since`, which is inclusive, and `until`, which
-is not. They and `comments()` on videos and search results take `sort`, which
-the API calls `order`. YouTube has no parameter for the direction.
+`since` is inclusive. Both `search()` methods also take `until`, which is not. They
+and `comments()` on videos and search results take `sort`, which the API calls
+`order`. YouTube has no parameter for the direction.
 
 `parts` chooses the parts of a channel, video or playlist to ask for. The
 number of parts does not change what a request costs. Any other parameter of

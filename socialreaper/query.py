@@ -1820,7 +1820,7 @@ class _Cursor(Generic[T]):
         #: Why the run stopped, or ``None`` while it goes on:
         #:
         #: - ``"complete"``: the query has given all there is, or has come to
-        #:   the end that :meth:`Query.take_while` sets.
+        #:   the end that :meth:`Query.take_while` or a step's ``since`` sets.
         #: - ``"limit"``: a limit stopped it, or one of its lists, and there
         #:   may be more. A list with as many items as its limit counts as
         #:   complete if the API had said by then that there are no more.
@@ -2539,12 +2539,13 @@ class Query(Generic[T]):
         """The items of each list up to the first that ``keep`` returns false for.
 
         The list ends there and no further pages are requested. That suits one
-        that is sorted newest first and has no date filter, such as an
-        account's statuses on Mastodon, where :meth:`where` would read the
-        account's whole history::
+        that is sorted newest first and has no date filter, such as a user's
+        submissions on Hacker News, where :meth:`where` would read the user's
+        whole history::
 
-            statuses = mastodon.account("Mastodon").statuses()
-            recent = statuses.take_while(lambda status: status["created_at"] >= "2026-11-01")
+            start = datetime(2026, 11, 1, tzinfo=UTC).timestamp()
+            submissions = hackernews.user("jl").submissions()
+            recent = submissions.take_while(lambda item: item["time"] >= start)
 
         An item that is out of order ends the list too. A pinned post at the
         top of a list, which can be old, ends it at once unless ``keep``

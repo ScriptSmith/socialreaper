@@ -58,15 +58,18 @@ from ..query import (
     Skippable,
     SkipRule,
     State,
+    TakeWhile,
 )
 from ..ratelimit import RateLimit
 from ..transport import TransportError
 from ..util import (
     When,
     address,
+    at_or_after,
     compact,
     excluded,
     filled,
+    get,
     handle,
     named,
     refuse_empty,
@@ -330,6 +333,14 @@ def _page_url(post: Item) -> str:
     return f"https://bsky.app/profile/{actor}/post/{key}"
 
 
+def _listed_at(item: Item) -> list[Any]:
+    """The times that the place of an item in a feed goes by. A pinned post has none."""
+    if item.get("reason"):
+        return [get(item, "reason.indexedAt")]
+    # Bluesky sorts posts by the earlier of the two. An imported post has an old createdAt.
+    return [get(item, "post.record.createdAt"), get(item, "post.indexedAt")]
+
+
 def _nsid(url: str) -> str:
     """The method name at the end of a request's URL or path."""
     return url.rstrip("/").rsplit("/", 1)[-1]
@@ -355,11 +366,14 @@ class _Query(Query[Item]):
         name: str,
         limit: int | None,
         params: Mapping[str, Any],
+        since: When = None,
     ) -> Q:
         """A query of a list method's items for each item here, passed to it as ``name``."""
         client = self._client
+        keep = at_or_after(since, _listed_at)
         return self._each(
-            lambda item: client._list(method, key, limit, {name: self._key(item), **params}), cls
+            lambda item: client._list(method, key, limit, {name: self._key(item), **params}, keep),
+            cls,
         )
 
 
@@ -383,6 +397,7 @@ class Profiles(_Query):
         filter: Literal["posts_with_media", "posts_with_video", "posts_and_author_threads"]
         | None = None,
         include_pins: bool = False,
+        since: When = None,
         params: Mapping[str, Any] = {},
     ) -> Posts:
         """Each account's own posts and its reposts, newest first.
@@ -400,6 +415,11 @@ class Profiles(_Query):
             accounts (``posts_and_author_threads``). Cannot be combined with
             ``exclude``.
         :param include_pins: Put the account's pinned post first.
+        :param since: Only posts and reposts from at or after this time. The query
+            stops at the first older one, except that a pinned post comes whatever
+            its age. A repost counts by when it was made. A post counts by its own
+            date, or by when Bluesky got it if that is earlier, so one that was
+            imported with an old date is old.
         """
         kinds = excluded(exclude)
         if len(kinds) > 1:
@@ -412,7 +432,9 @@ class Profiles(_Query):
         without = {"replies": "posts_no_replies", "reposts": "posts_and_replies_only"}
         chosen = without[kinds.pop()] if kinds else filter or "posts_with_replies"
         options = {"filter": chosen, "includePins": include_pins or None, **params}
-        return self._edge(Posts, "app.bsky.feed.getAuthorFeed", "feed", "actor", limit, options)
+        return self._edge(
+            Posts, "app.bsky.feed.getAuthorFeed", "feed", "actor", limit, options, since
+        )
 
     def followers(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Profiles:
         """The accounts that follow each account, newest follower first.
@@ -625,14 +647,19 @@ class Lists(_Query):
         """
         return self._edge(Profiles, "app.bsky.graph.getList", "items", "list", limit, params)
 
-    def posts(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
+    def posts(
+        self, *, limit: int | None = None, since: When = None, params: Mapping[str, Any] = {}
+    ) -> Posts:
         """Recent posts and reposts by the accounts on each list, newest first.
 
         Items have the same shape as :meth:`Profiles.posts`.
 
         :param limit: Most items per list.
+        :param since: Only posts from at or after this time, which count by the
+            same dates as in :meth:`Profiles.posts`. The query stops at the first
+            older one.
         """
-        return self._edge(Posts, "app.bsky.feed.getListFeed", "feed", "list", limit, params)
+        return self._edge(Posts, "app.bsky.feed.getListFeed", "feed", "list", limit, params, since)
 
 
 class Bluesky(Client):
@@ -842,11 +869,20 @@ class Bluesky(Client):
         return parse
 
     def _list(
-        self, method: str, key: str, limit: int | None, params: Mapping[str, Any]
+        self,
+        method: str,
+        key: str,
+        limit: int | None,
+        params: Mapping[str, Any],
+        keep: Callable[[Item], bool] | None = None,
     ) -> Node[Item]:
-        """A node for a list method, asking for no bigger a page than ``limit`` needs."""
+        """A node for a list method, asking for no bigger a page than ``limit`` needs.
+
+        The list ends at the first item that ``keep`` turns down.
+        """
         request = Request("GET", method, {"limit": self._page_size(limit, PAGE), **params})
-        return Limited(Paged(request, self._items(key)), limit)
+        items: Node[Item] = Paged(request, self._items(key))
+        return Limited(TakeWhile(items, keep) if keep else items, limit)
 
     def _refuse_reply(self, post: Item) -> None:
         """Raise for a post that is a reply, as the search takes the first post of a thread."""
@@ -1053,15 +1089,21 @@ class Bluesky(Client):
             self, self._list("app.bsky.actor.searchActors", "actors", limit, {"q": query, **params})
         )
 
-    def timeline(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
+    def timeline(
+        self, *, limit: int | None = None, since: When = None, params: Mapping[str, Any] = {}
+    ) -> Posts:
         """The home timeline of the account the credentials belong to, newest first.
 
         Items have the same shape as :meth:`Profiles.posts`.
 
         :param limit: Most items to return.
+        :param since: Only posts and reposts from at or after this time, which count
+            by the same dates as in :meth:`Profiles.posts`. The query stops at the
+            first older one.
         """
         self._session_needed("the home timeline")
-        return Posts(self, self._list("app.bsky.feed.getTimeline", "feed", limit, params))
+        keep = at_or_after(since, _listed_at)
+        return Posts(self, self._list("app.bsky.feed.getTimeline", "feed", limit, params, keep))
 
     def feed(self, feed: str, /, *, params: Mapping[str, Any] = {}) -> Feeds:
         """One custom feed: who made it, its description and whether it is online.

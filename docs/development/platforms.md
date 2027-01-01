@@ -119,7 +119,10 @@ twitch.top_games(limit=5).streams(limit=20).users()
   them. The docstring says whether each is inclusive: "at or after" or
   "after", "at or before" or "before". Give the two the type `When` from
   `socialreaper/util.py`, and convert them with its `rfc3339()` or `epoch()`, so
-  that they take the same values on every platform.
+  that they take the same values on every platform. For a list that comes newest
+  first from an API with no filter for dates, give the step `since` alone, and end
+  the list with `TakeWhile` and the function that `at_or_after()` makes. Check first
+  which date the list is sorted by, and what comes out of order.
 - `sort` is what a list is sorted by, in the API's own words, and `order` is the
   direction, always `"asc"` or `"desc"`, whatever the API calls them. If the API
   has other words for the direction, convert the two and refuse any other value

@@ -306,7 +306,7 @@ for skip in iterator.first_skipped:
 
 | `ended` | Meaning |
 | --- | --- |
-| `"complete"` | The query gave everything that the API has for it, or came to the end that `take_while` sets. |
+| `"complete"` | The query gave everything that the API has for it, or came to the end that `take_while` or a step's `since` sets. |
 | `"limit"` | A limit stopped the query, or one of its lists, and there may be more. |
 | `"cap"` | The platform did not give all of a list: the list ended at a cap, or a search ran out of time and may have missed some. |
 | `"error"` | An error was raised. The query can continue from the checkpoint. |

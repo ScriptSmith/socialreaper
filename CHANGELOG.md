@@ -56,12 +56,14 @@
   a user.
 - On Facebook, the warning for a long list that the API pages no further into names the
   request, so it says which post or Page the list belongs to.
-- On Bluesky, `conversation()` gives every reply in the thread of a post as one flat list,
-  newest first. `replies()` stops at about 200. `conversation()` needs credentials after
-  the first page, and raises `NotFoundError` for a post that is a reply itself.
 - The [YouTube page](https://socialreaper.readthedocs.io/en/latest/platforms/youtube.html#live-chat)
   shows how to read a live chat with `fetch()`. It said that `paginate()` can read one too,
   but that does not wait between requests as YouTube asks.
+- `posts()` of profiles and lists and `timeline()` on Bluesky, `statuses()` of accounts on
+  Mastodon, `videos()` and `uploads()` on YouTube and `videos()` of users on Twitch take
+  `since`, and `--since` on the command line. The query
+  [stops at the first older item](https://socialreaper.readthedocs.io/en/latest/guide/queries.html#date-ranges),
+  or on Mastodon at the first that is more than a day older.
 
 ## 2.0.0rc1 (2026-12-28)
 

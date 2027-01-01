@@ -44,10 +44,12 @@ from ..query import (
     Paged,
     Query,
     Skippable,
+    TakeWhile,
 )
 from ..ratelimit import RateLimit
 from ..util import (
     When,
+    at_or_after,
     compact,
     filled,
     filled_list,
@@ -126,6 +128,7 @@ class Users(_Query):
         sort: VideoSort = "time",
         period: VideoPeriod = "all",
         language: str | None = None,
+        since: When = None,
         params: Mapping[str, Any] = {},
     ) -> Videos:
         """Each user's videos, newest first.
@@ -135,13 +138,23 @@ class Users(_Query):
         :param sort: ``time``, ``trending`` or ``views``.
         :param period: ``all``, ``day``, ``week`` or ``month``.
         :param language: Only videos in this language, as an ISO 639-1 code.
+        :param since: Only videos published at or after this time. The query stops
+            at the first older one. Needs the default ``sort``, ``time``.
         """
         client = self._client
         refuse_empty(language=language)
-        options = compact({"type": type, "sort": sort, "period": period, "language": language})
+        keep = at_or_after(since, lambda video: [video.get("published_at")])
+        options = compact(
+            {"type": type, "sort": sort, "period": period, "language": language, **params}
+        )
+        by = options.get("sort", "time")
+        if keep and by != "time":
+            raise ConfigurationError(
+                f"since cannot be combined with sort={by!r}: only sort='time' is by date"
+            )
         return self._each(
             lambda user: client._list(
-                "videos", limit, {"user_id": self._key(user), **options, **params}
+                "videos", limit, {"user_id": self._key(user), **options}, keep=keep
             ),
             Videos,
         )
@@ -534,13 +547,23 @@ class Twitch(Client):
     # -- building blocks -----------------------------------------------------
 
     def _list(
-        self, path: str, limit: int | None, params: Mapping[str, Any], *, paged: bool = True
+        self,
+        path: str,
+        limit: int | None,
+        params: Mapping[str, Any],
+        *,
+        paged: bool = True,
+        keep: Callable[[Item], bool] | None = None,
     ) -> Node[Item]:
-        """A node for a list endpoint. ``paged=False`` for those that take no ``first``."""
+        """A node for a list endpoint. ``paged=False`` for those that take no ``first``.
+
+        The list ends at the first item that ``keep`` turns down.
+        """
         query = dict(params)
         if paged:
             query.setdefault("first", self._page_size(limit, PAGE))
-        return Limited(Paged(Request("GET", path, query), self._page), limit)
+        items: Node[Item] = Paged(Request("GET", path, query), self._page)
+        return Limited(TakeWhile(items, keep) if keep else items, limit)
 
     def _lookup(
         self, path: str, field: str, values: list[str], params: Mapping[str, Any] | None = None

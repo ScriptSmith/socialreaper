@@ -572,6 +572,18 @@ def test_teams_of_a_channel_fetch_their_members_first():
     assert paths == ["teams/channel", "teams", "users"]
 
 
+@pytest.mark.parametrize("sort", ["trending", "views"])
+@pytest.mark.parametrize("of_the_api", [False, True])
+def test_since_needs_videos_that_are_sorted_by_time(sort, of_the_api):
+    options = {"params": {"sort": sort}} if of_the_api else {"sort": sort}
+    client, transport = offline(TOKEN, json_response({"data": [{"id": "1"}]}))
+    with pytest.raises(ConfigurationError, match=f"since cannot be combined with sort='{sort}'"):
+        client.user(id="5").videos(**options, since="2026-12-28")
+    assert transport.requests == []
+    assert len(client.user(id="5").videos(**options).collect()) == 1
+    assert transport.requests[1].params["sort"] == sort
+
+
 def test_query_types():
     client = Twitch("id", "secret")
     assert isinstance(client.user("a"), Users)

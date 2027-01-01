@@ -23,6 +23,7 @@ __all__ = [
     "Order",
     "When",
     "address",
+    "at_or_after",
     "chunks",
     "compact",
     "epoch",
@@ -101,6 +102,40 @@ def epoch(value: When) -> int | str | None:
         return None
     moment = _moment(value)
     return str(value) if moment is None else int(moment.timestamp())
+
+
+def at_or_after(
+    since: When, times: Callable[[Any], Iterable[Any]], *, margin: int = 0
+) -> Callable[[Any], bool] | None:
+    """A function that says whether an item is from ``since`` or later, or ``None`` without one.
+
+    It is for a list that comes newest first from an API with no filter for dates. Given to
+    :class:`~socialreaper.query.TakeWhile`, it ends the list at the first older item. An item
+    with no time that can be read passes, so that it does not end the list.
+
+    :param times: Gives the times that the place of an item in the list goes by. The earliest
+        counts, to the second.
+    :param margin: How many seconds before ``since`` an item can be from as well.
+    :raises ConfigurationError: As :func:`epoch` does, and for a string that is no time.
+    """
+    start = epoch(since)
+    if start is None:
+        return None
+    if isinstance(start, str):
+        raise ConfigurationError(f"since={since!r} is not a time")
+
+    def seconds(value: Any) -> int | None:
+        try:
+            found = epoch(value)
+        except ConfigurationError:
+            return None
+        return found if isinstance(found, int) else None
+
+    def recent(item: Any) -> bool:
+        found = [moment for value in times(item) if (moment := seconds(value)) is not None]
+        return not found or min(found) >= start - margin
+
+    return recent
 
 
 def _moment(value: datetime | date | float | str) -> datetime | None:

@@ -125,17 +125,40 @@ has.
 Fractions of a second in a `datetime` or a number are dropped, at both ends, so
 two ranges still meet where one's `until` is the other's `since`.
 
-A string that is none of these goes to the API as it is, except on Hacker News,
-where it raises `ConfigurationError`. Facebook and Threads read words such as
-`"yesterday"` themselves, and dates such as `"2026-11-01"` too. An empty string,
-eight digits that are no date, a year alone such as `"2026"` and a time in
-milliseconds raise `ConfigurationError` everywhere.
+A string that is none of these goes to the API as it is. On Hacker News, in the steps
+listed below and as the `since` of `likes()` on Tumblr it raises `ConfigurationError`.
+Facebook and Threads read words such as `"yesterday"` themselves, and dates such as
+`"2026-11-01"` too. An empty string, eight digits that are no date, a year alone such
+as `"2026"` and a time in milliseconds raise `ConfigurationError` everywhere.
 
 The APIs differ on whether something from exactly that time is included, and
 socialreaper does not shift the times to make them agree. Most include
 `since` and leave out `until`. GitHub includes both, and Tumblr leaves out both.
 Each argument's description says which it is, except on `insights()` of Facebook
 and Threads, where it is not known.
+
+Some lists come newest first from an API that has no filter for dates:
+
+| Platform | Steps |
+| --- | --- |
+| Bluesky | `posts()` of profiles and lists, `timeline()` |
+| Mastodon | `statuses()` of accounts |
+| Twitch | `videos()` of users |
+| YouTube | `videos()` and `uploads()` of channels |
+
+These take `since`, which includes the time itself. The query reads from the newest
+item, stops at the first older one and requests nothing after it. On Mastodon it stops
+at the first that is more than a day older, and leaves out the older ones before it,
+since [a status can arrive late](../platforms/mastodon.md#methods). There is no
+`until`, because the query would have to read everything newer before the first item
+it gives. Each account's list ends on its own. An item whose date cannot be read is
+given too, and does not end the list. A `.resumable()` query that `since` has ended
+is finished, and a later run collects nothing. `likes()` on Tumblr stops in the same
+way, but leaves out the time itself.
+
+```python
+bluesky.profiles(["bsky.app", "atproto.com"]).posts(since="2026-11-01")
+```
 
 ## Sorting
 
@@ -320,13 +343,12 @@ A step's own `limit` counts the items before `where` tests them, and a
 `where` reads the list to its end, because an item to keep can come after any
 number of others. {meth}`~socialreaper.Query.take_while` ends a list at the first item
 that its function does not accept and requests nothing after it. Use it on a
-list that is sorted newest first and has no date filter, such as an account's
-statuses on Mastodon, a user's submissions on Hacker News or an account's posts
-on Bluesky:
+list that is sorted and that the step itself cannot end, such as a user's
+submissions on Hacker News, which come newest first and have no `since`:
 
 ```python
-statuses = mastodon.account("Mastodon").statuses()
-for status in statuses.take_while(lambda status: status["created_at"] >= "2026-11-01"):
+start = datetime(2026, 11, 1, tzinfo=UTC).timestamp()
+for item in hackernews.user("jl").submissions().take_while(lambda item: item["time"] >= start):
     ...
 ```
 

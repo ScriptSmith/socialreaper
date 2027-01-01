@@ -99,16 +99,10 @@ Items of a feed wrap the post, as the API returns them. `item["reason"]` is
 there when the account reposted somebody else's post, and `item["reply"]`
 when the post answers another.
 
-What an account has posted and reposted since a day. The list has no date filter,
-so this stops at the first older item. A repost is in it by the time of the
-repost, which is in `reason`:
+What an account has posted and reposted since a day:
 
 ```python
-def recent(item):
-    return item.get("reason", item["post"])["indexedAt"] >= "2026-11-01"
-
-
-for item in bluesky.profile("bsky.app").posts().take_while(recent):
+for item in bluesky.profile("bsky.app").posts(since="2026-11-01"):
     print(item["post"]["uri"])
 ```
 
@@ -185,16 +179,24 @@ all of them. For one like `did:web:example.com`, fetch
 | `search_profiles(query)` | profiles |
 | `post(post)`, `posts(posts)` | posts |
 | `search(query, sort=, since=, until=, author=, mentions=, language=, domain=, url=, tag=)` | posts |
-| `timeline()` (needs credentials) | posts, as feed items |
+| `timeline(since=)` (needs credentials) | posts, as feed items |
 | `feed(feed)` | feeds |
 | `list(list)` | lists |
 
 | From | Edges |
 | --- | --- |
-| profiles | `posts(exclude=, filter=, include_pins=)`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
+| profiles | `posts(exclude=, filter=, include_pins=, since=)`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
 | posts | `replies()`, `conversation()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
 | feeds | `posts()` |
-| lists | `members()`, `posts()` |
+| lists | `members()`, `posts(since=)` |
+
+`since` is inclusive. `search()` also takes `until`, which is not. On `posts()` and
+`timeline()` a query with `since` reads from the newest item and stops at the first
+older one, as [](../guide/queries.md#date-ranges) explains. A repost counts by when
+it was made, which is in `item["reason"]["indexedAt"]`. A post counts by its own
+date, or by when Bluesky got it if that is earlier, so posts that were imported with
+their old dates are old. With `include_pins=True` the pinned post comes whatever its
+age.
 
 `replies()` gives the direct replies to a post, and `conversation()` those at any
 depth in its thread as one flat list, newest first. The items of `conversation()` are

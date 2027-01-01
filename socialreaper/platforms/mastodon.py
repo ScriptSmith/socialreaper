@@ -26,7 +26,7 @@ but are not tested.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, ClassVar, Literal, Unpack
@@ -46,6 +46,7 @@ from ..http import Request, Response
 from ..query import (
     Common,
     Concat,
+    Filtered,
     Fixed,
     Item,
     Limited,
@@ -54,10 +55,13 @@ from ..query import (
     Paged,
     Query,
     Skippable,
+    TakeWhile,
 )
 from ..ratelimit import RateLimit
 from ..util import (
+    When,
     address,
+    at_or_after,
     excluded,
     filled,
     handle,
@@ -84,6 +88,8 @@ ACCOUNT_BATCH = 40
 TRENDS = 20
 #: Most search results of one kind in one response.
 SEARCH = 40
+#: How many seconds further than ``since`` a list is read, for statuses that came late.
+LATE = 24 * 60 * 60
 
 #: The addresses that are taken for each kind of thing. See :func:`~socialreaper.util.address`.
 _ADDRESSES = {
@@ -118,6 +124,7 @@ class Accounts(_Query):
         only_media: bool = False,
         pinned: bool = False,
         tagged: str | None = None,
+        since: When = None,
         params: Mapping[str, Any] = {},
     ) -> Statuses:
         """Each account's statuses, newest first.
@@ -127,15 +134,25 @@ class Accounts(_Query):
         only statuses newer or older than one you already have. ``min_id``
         gives a single page: the statuses that come right after that id.
 
+        Another instance than the account's own can get a status late, and then
+        lists it among newer ones. With ``since`` the query reads up to a day
+        further for that reason, and leaves out what is older. A status that
+        came later than that still ends the list early.
+
         :param limit: Most statuses per account.
         :param exclude: Leave out ``replies`` to other accounts, ``reposts``,
             which Mastodon calls boosts, or both.
         :param only_media: Only statuses with media attached.
         :param pinned: Only the statuses pinned to the profile.
         :param tagged: Only statuses with this hashtag.
+        :param since: Only statuses posted, and boosts made, at or after this
+            time. The query stops at the first that is more than a day older.
+            Not with ``pinned``.
         """
         client = self._client
         kinds = excluded(exclude)
+        keep = at_or_after(since, _posted_at)
+        reach = at_or_after(since, _posted_at, margin=LATE)
         options = {
             **_flags(
                 exclude_replies="replies" in kinds,
@@ -146,12 +163,18 @@ class Accounts(_Query):
             "tagged": None if tagged is None else _tag(tagged),
             **params,
         }
+        if keep and options.get("pinned"):
+            raise ConfigurationError(
+                "since cannot be combined with pinned: pinned statuses are not sorted by date"
+            )
         return self._each(
             lambda account: client._list(
                 f"api/v1/accounts/{segment(self._key(account))}/statuses",
                 limit,
                 STATUSES,
                 options,
+                keep,
+                reach,
             ),
             Statuses,
         )
@@ -351,6 +374,11 @@ class Links(_Query):
         )
 
 
+def _posted_at(status: Item) -> list[Any]:
+    """When a status was posted or, for a boost, when the boost was made."""
+    return [status.get("created_at")]
+
+
 def _flags(**flags: bool) -> dict[str, Any]:
     """The flags that are on, as parameters. The API's defaults are all off."""
     return {name: True for name, on in flags.items() if on}
@@ -512,11 +540,24 @@ class Mastodon(Client):
     # -- building blocks -----------------------------------------------------
 
     def _list(
-        self, path: str, limit: int | None, maximum: int, params: Mapping[str, Any]
+        self,
+        path: str,
+        limit: int | None,
+        maximum: int,
+        params: Mapping[str, Any],
+        keep: Callable[[Item], bool] | None = None,
+        reach: Callable[[Item], bool] | None = None,
     ) -> Node[Item]:
-        """A node for an endpoint that returns a list."""
+        """A node for an endpoint that returns a list.
+
+        With ``keep`` and ``reach``, it has the items that ``keep`` accepts and ends at the
+        first that ``reach`` turns down.
+        """
         request = Request("GET", path, {"limit": self._page_size(limit, maximum), **params})
-        return Limited(Paged(request, self._page), limit)
+        items: Node[Item] = Paged(request, self._page)
+        if keep and reach:
+            items = Filtered(TakeWhile(items, reach), keep)
+        return Limited(items, limit)
 
     def _one(self, path: str, params: Mapping[str, Any]) -> Node[Item]:
         """A node for an endpoint that returns one object, or 404."""

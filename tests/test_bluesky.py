@@ -381,6 +381,7 @@ PROFILE = {
     "postsCount": 2,
 }
 EXPIRED = json_response({"error": "ExpiredToken", "message": "Token has expired"}, 400)
+DAY = "2026-12-28T00:00:00"
 FEED_PAGE = json_response({"feed": [{"post": {"uri": "at://did:plc:a/app.bsky.feed.post/1"}}]})
 
 
@@ -1516,6 +1517,52 @@ def test_edges_use_the_right_ids():
     client.list(LIST).members().following().collect()
     assert transport.requests[0].params == {"list": LIST, "limit": "100"}
     assert transport.requests[1].params["actor"] == "did:plc:m"
+
+
+def feed_item(key: str, created: str, indexed: str, reposted: str | None = None) -> dict:
+    item: dict = {"post": {"uri": key, "indexedAt": indexed, "record": {"createdAt": created}}}
+    if reposted:
+        kind = "app.bsky.feed.defs#reasonRepost"
+        item["reason"] = {"$type": kind, "indexedAt": reposted}
+    return item
+
+
+@pytest.mark.parametrize(
+    ("created", "indexed"),
+    [
+        # An imported post has an old date of its own.
+        ("2019-01-01T00:00:00Z", "2026-12-30T00:00:00Z"),
+        ("2030-01-01T00:00:00Z", "2019-01-01T00:00:00Z"),
+    ],
+)
+def test_since_goes_by_the_dates_that_bluesky_sorts_by(created, indexed, collect):
+    feed = [
+        # The clock of whoever posted it was wrong.
+        feed_item("ahead", "2030-01-01T00:00:00Z", "2026-12-30T00:00:00.123Z"),
+        feed_item("old but reposted", "2023-05-01T00:00:00Z", "2023-05-01T00:00:00Z", DAY + "Z"),
+        feed_item("no date", "soon", DAY + "Z"),
+        feed_item("late", DAY + "+00:00", "2026-12-29T00:00:00Z"),
+        feed_item("older", created, indexed),
+        feed_item("never reached", DAY + "Z", DAY + "Z"),
+    ]
+    client, _ = offline(json_response({"feed": feed}))
+    posts = collect(client.profile("a.example").posts(since=DAY))
+    assert [item["post"]["uri"] for item in posts] == [
+        "ahead",
+        "old but reposted",
+        "no date",
+        "late",
+    ]
+
+
+def test_a_pinned_post_does_not_end_the_list_at_since(collect):
+    old = "2023-05-01T00:00:00Z"
+    pin = {**feed_item("pinned", old, old), "reason": {"$type": "app.bsky.feed.defs#reasonPin"}}
+    feed = [pin, feed_item("new", DAY + "Z", DAY + "Z"), feed_item("old", old, old)]
+    client, transport = offline(json_response({"feed": feed, "cursor": "more"}))
+    posts = collect(client.profile("a.example").posts(since=DAY, include_pins=True))
+    assert [item["post"]["uri"] for item in posts] == ["pinned", "new"]
+    assert len(transport.requests) == 1
 
 
 def test_query_types():
