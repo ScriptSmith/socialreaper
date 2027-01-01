@@ -640,7 +640,8 @@ class X(Client):
         :param operation: The operation id, such as ``"getUsersFollowers"``.
         :param limit: Stop after this many items. An operation that has pages
             needs it, because X bills every item it returns: give a number, or
-            ``None`` for all of them. A lookup can do without.
+            ``None`` for all of them. It does not set the size of a page, all of
+            which is billed: give ``max_results`` for that. A lookup can do without.
         :param params: Parameters given as a mapping, for an operation whose own
             parameter is called ``limit`` or ``params``.
         :param arguments: The operation's path, query and header parameters.

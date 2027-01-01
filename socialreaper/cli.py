@@ -1458,7 +1458,11 @@ def _endpoint_help(cls: type[Client], command: str, width: int = WIDTH) -> list[
     usage, text = _ENDPOINT_HELP[command]
     if command in ("paginate", "call") and _needs_limit(cls):
         lists = "It" if command == "paginate" else "An operation that has pages"
-        text += f" {lists} needs one of them, as {cls.title} bills every item: --limit none is all."
+        text += (
+            f" {lists} needs one of them, as {cls.title} bills every item: --limit none is all. "
+            "Pages are billed whole, and N does not set their size: give the API's own "
+            "parameter for that, such as max_results=10."
+        )
     return [
         *_usage(f"{_program()} [options] {cls.name} {usage}", width),
         "",
