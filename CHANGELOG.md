@@ -37,6 +37,10 @@
 - The [Bluesky page](https://socialreaper.readthedocs.io/en/latest/platforms/bluesky.html#the-likes-of-any-account)
   shows how to read the likes of any account. It said that nobody else's likes are
   available.
+- On Bluesky, `conversation()` gives the replies in the thread of a post, at any depth, as
+  one flat list, newest first. It goes on past the 200 or so where `replies()` stops, but
+  can lack some that the thread shows. It needs credentials after the first page, and
+  raises `NotFoundError` for a post that is a reply itself.
 
 ## 2.0.0rc1 (2026-12-28)
 

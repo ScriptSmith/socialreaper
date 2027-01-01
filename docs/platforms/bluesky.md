@@ -6,9 +6,9 @@ quotes, followers and follows, custom feeds, lists, and post and account
 search.
 
 Most of it needs no credentials. With a handle and an app password the client
-can also read past the first page of a post search, the account's home
-timeline and the account's own likes. The likes of other accounts
-[take another request](#the-likes-of-any-account).
+can also read past the first page of a post search or of a long conversation,
+the account's home timeline and the account's own likes. The likes of other
+accounts [take another request](#the-likes-of-any-account).
 
 ## Credentials
 
@@ -130,6 +130,15 @@ for reply in replies:
     print(reply["answers"], reply["post"]["author"]["handle"], reply["post"]["record"]["text"])
 ```
 
+The replies in the thread of a post, at any depth, which for a busy post needs
+credentials:
+
+```python
+post = bluesky.post("https://bsky.app/profile/bsky.app/post/3n4xmoj7k2c26")
+for reply in post.conversation():
+    print(reply["record"]["reply"]["parent"]["uri"], reply["record"]["text"])
+```
+
 A search, a month at a time, asynchronously:
 
 ```python
@@ -183,9 +192,24 @@ all of them. For one like `did:web:example.com`, fetch
 | From | Edges |
 | --- | --- |
 | profiles | `posts(exclude=, filter=, include_pins=)`, `followers()`, `following()`, `lists()`, `feeds()`, `likes()` (own account, needs credentials) |
-| posts | `replies()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
+| posts | `replies()`, `conversation()`, `thread()`, `likes()`, `reposts()`, `quotes()` |
 | feeds | `posts()` |
 | lists | `members()`, `posts()` |
+
+`replies()` gives the direct replies to a post, and `conversation()` those at any
+depth in its thread as one flat list, newest first. The items of `conversation()` are
+bare posts, as those of a search are, and `reply["record"]["reply"]` has the
+addresses of the post that each one answers and of the first post.
+
+`conversation()` is for the first post of a thread. On a reply it raises
+`NotFoundError`, which names the first post. An account's posts can include
+replies, and `exclude="replies"` leaves in those that the account reposted, so
+go past them with `skip_errors()`:
+
+```python
+posts = bluesky.profile("atproto.com").posts(exclude="replies", limit=20)
+replies = posts.conversation().skip_errors()
+```
 
 An account is named by its handle (`bsky.app` or `@bsky.app`), its DID
 (`did:plc:...`) or its bsky.app profile URL. A post, feed or list is named by
@@ -232,13 +256,19 @@ session goes to `service`.
   get. With credentials the client logs in at that point and continues. Even
   then Bluesky does not promise that a search can be followed to its last
   result, so collect a long period one stretch at a time with `since` and
-  `until`.
+  `until`. `conversation()` is a search too, and stops after one page in the
+  same way.
 - **Replies are cut at about 200.** `replies()` and `thread()` read a post's
   thread in one response, and Bluesky shortens that response for busy posts
-  without saying so. Compare with the post's `replyCount`. A reply that was
-  deleted or is blocked appears as a stub with a `uri` and no `post`, and
-  steps chained after `replies()`, such as `.replies()` or `.likes()`, pass
-  over it.
+  without saying so. Compare with the post's `replyCount`, which counts direct
+  replies. `conversation()` goes on past that, but it can lack some
+  replies that the thread shows, and have some that the thread does not, so for
+  a post with few replies use `replies()` or `thread()`. Its direct replies can
+  also be far fewer than `replyCount`, as Bluesky finds some that it does not
+  show.
+- A reply that was deleted or is blocked appears in `replies()` as a stub with a
+  `uri` and no `post`, and steps chained after it, such as `.replies()` or
+  `.likes()`, pass over it. `conversation()` leaves such replies out.
 - **Other lists come 100 to a page**: likes, reposts, quotes, followers,
   follows, feeds and list members. A page can be short or empty before the
   end; the client goes on until Bluesky stops handing out a cursor.

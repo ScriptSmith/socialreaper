@@ -3,8 +3,8 @@
 Most of Bluesky is readable without credentials: profiles, posts, threads,
 likes, reposts, quotes, followers, custom feeds, lists and the first page of a
 post search. A handle and an app password (made at
-https://bsky.app/settings/app-passwords, free) add the rest of a post search,
-the home timeline and the account's own likes.
+https://bsky.app/settings/app-passwords, free) add the rest of a post search or
+of a long conversation, the home timeline and the account's own likes.
 
 The client stays anonymous until a call needs the session, because Bluesky
 allows an account only about ten logins a day. A session lasts for months
@@ -44,6 +44,7 @@ from ..openapi import OpenAPI, Operation
 from ..query import (
     DONE,
     Common,
+    Custom,
     Emit,
     Fixed,
     Flow,
@@ -495,9 +496,10 @@ class Posts(_Query):
         """The direct replies to each post, as thread nodes with the reply under ``post``.
 
         They come in one response with no further pages, and Bluesky cuts
-        that response at about 200 replies without saying so. A reply that
-        was deleted or is blocked shows up as a stub with no ``post``, and
-        steps chained after this one pass over it.
+        that response at about 200 replies without saying so. For a post with
+        more, :meth:`conversation` goes on past that, but can lack some that
+        are here. A reply that was deleted or is blocked shows up as a stub
+        with no ``post``, and steps chained after this one pass over it.
 
         :param limit: Most replies per post.
         """
@@ -513,6 +515,32 @@ class Posts(_Query):
             )
 
         return self._each(child, Posts)
+
+    def conversation(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
+        """The replies in the thread of each post, at any depth, as one flat list, newest first.
+
+        They come from Bluesky's post search, as bare posts. What a reply
+        answers is in its ``record``, under ``reply``. The search does not
+        stop at about 200 replies as a thread does, but it can lack some that
+        :meth:`thread` shows.
+
+        Without credentials Bluesky gives the first page only, 100 replies at
+        most, and the query then stops with an
+        :class:`~socialreaper.AuthenticationError`, as :meth:`Bluesky.search`
+        does.
+
+        This is for the first post of a thread. A post that is a reply itself
+        raises :class:`~socialreaper.NotFoundError`, which names the first
+        post, and :meth:`~socialreaper.Query.skip_errors` goes past it. The
+        ``exclude`` of :meth:`Profiles.posts` leaves out an account's own
+        replies, but not the replies that it reposted.
+
+        :param limit: Most replies per post.
+        """
+        client = self._client
+        return self._each(
+            lambda item: client._conversation(item.get("post") or item, limit, params), Posts
+        )
 
     def thread(
         self, *, depth: int = 6, parent_height: int = 80, params: Mapping[str, Any] = {}
@@ -819,6 +847,53 @@ class Bluesky(Client):
         """A node for a list method, asking for no bigger a page than ``limit`` needs."""
         request = Request("GET", method, {"limit": self._page_size(limit, PAGE), **params})
         return Limited(Paged(request, self._items(key)), limit)
+
+    def _refuse_reply(self, post: Item) -> None:
+        """Raise for a post that is a reply, as the search takes the first post of a thread."""
+        if reply := post["record"].get("reply"):
+            raise NotFoundError(
+                f"{post['uri']} is a reply, and a conversation starts at the first post of the "
+                f"thread, {reply['root']['uri']}",
+                platform=self.name,
+            )
+
+    def _conversation(self, post: Item, limit: int | None, params: Mapping[str, Any]) -> Node[Item]:
+        """A node for every reply in the thread that ``post`` starts.
+
+        ``post`` can be its address alone. The search finds nothing for a reply, as for a
+        post that nobody has answered, and only then is the post looked up.
+        """
+        lookup = "app.bsky.feed.getPosts"
+        found = self._items("posts")
+
+        def parse(response: Response) -> Page[Item]:
+            page = found(response)
+            if _nsid(response.request.url) == lookup:
+                if not page.items:
+                    raise self._failure(response, NotFoundError, message="no such post")
+                self._refuse_reply(page.items[0])
+                return Page([])
+            if page.items or page.next or "cursor" in response.request.params or "record" in post:
+                return page
+            return Page([], Request("GET", lookup, {"uris": [post["uri"]]}))
+
+        def refused() -> Generator[Any, Any, None]:
+            self._refuse_reply(post)
+            yield from ()
+
+        if "record" in post and "reply" in post["record"]:
+            return Limited(Custom(refused), limit)
+        options = {
+            "threadRootUri": post["uri"],
+            "allTime": True,
+            "sort": "recent",
+            # Bluesky leaves hidden replies out of a page after it has counted it, and the page
+            # after it needs credentials. A page as small as the limit would often fall short.
+            "limit": self._page_size(None, PAGE),
+            **params,
+        }
+        request = Request("GET", "app.bsky.feed.searchPostsV2", options)
+        return Limited(Paged(request, parse), limit)
 
     def _did(self, actor: str) -> Generator[Effect, Any, str]:
         """The DID of a handle, asked for once and then remembered."""

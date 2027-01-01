@@ -1157,6 +1157,171 @@ def test_replies_of_replies_go_past_a_deleted_or_blocked_reply():
     ]
 
 
+ROOT = "at://did:plc:a/app.bsky.feed.post/1"
+
+
+def answer_to(parent: str, uri: str, root: str = ROOT) -> dict:
+    """A post that answers ``parent``, in the thread that ``root`` starts."""
+    record = {"text": "Made-up reply", "reply": {"parent": {"uri": parent}, "root": {"uri": root}}}
+    return {"uri": uri, "author": {"did": "did:plc:b", "handle": "b.example"}, "record": record}
+
+
+def first_post(uri: str) -> dict:
+    return {"uri": uri, "author": {"did": "did:plc:a"}, "record": {"text": "Made-up post"}}
+
+
+def hits(*posts: dict, cursor: str | None = None) -> Any:
+    body = {"posts": list(posts), "hitsTotal": 40, "detectedQueryLanguages": []}
+    return json_response({**body, "cursor": cursor} if cursor else body)
+
+
+def methods(transport: MockTransport) -> list[str]:
+    return [request.url.rsplit("/", 1)[-1] for request in transport.requests]
+
+
+def test_a_conversation_is_every_reply_in_the_thread(collect):
+    last, middle, first = (answer_to(ROOT, f"at://did:plc:b/x/{n}") for n in (3, 2, 1))
+    last["record"]["reply"]["parent"]["uri"] = middle["uri"]
+    client, transport = signed_in(hits(last, cursor="c1"), REFUSED, session(), hits(middle, first))
+    assert collect(client.post(ROOT).conversation()) == [last, middle, first]
+    start, refused, login, retried = transport.requests
+    assert start.url == SEARCH + "app.bsky.feed.searchPostsV2"
+    assert start.params == {
+        "threadRootUri": ROOT,
+        "allTime": "true",
+        "sort": "recent",
+        "limit": "100",
+    }
+    assert refused.url == start.url
+    assert login.url == SERVICE + "com.atproto.server.createSession"
+    assert retried.url == SERVICE + "app.bsky.feed.searchPostsV2"
+    assert retried.params == {**start.params, "cursor": "c1"}
+
+
+def test_a_conversation_without_credentials_ends_after_the_first_page(collect):
+    replies = [answer_to(ROOT, f"at://did:plc:b/x/{n}") for n in range(3)]
+    client, transport = offline(hits(*replies, cursor="c1"), REFUSED)
+    with pytest.raises(AuthenticationError, match="pass identifier and app_password"):
+        collect(client.post(ROOT).conversation().skip_errors())
+    # A page can be short of hidden replies, so a small limit asks for a whole one too.
+    client, transport = offline(hits(*replies, cursor="c1"), page_size=50)
+    assert collect(client.post(ROOT).conversation(limit=3, params={"sort": "top"})) == replies
+    (request,) = transport.requests
+    assert (request.params["limit"], request.params["sort"]) == ("50", "top")
+
+
+def test_an_empty_conversation_of_an_address_is_looked_up(collect):
+    client, transport = offline(hits(), json_response({"posts": [first_post(ROOT)]}))
+    assert collect(client.post(ROOT).conversation()) == []
+    assert methods(transport) == ["app.bsky.feed.searchPostsV2", "app.bsky.feed.getPosts"]
+    assert transport.requests[1].url == PUBLIC + "app.bsky.feed.getPosts"
+    assert transport.requests[1].params == {"uris": [ROOT]}
+
+    reply = answer_to("at://did:plc:b/x/1", "at://did:plc:b/app.bsky.feed.post/2")
+    for skip in (False, True):
+        client, _ = offline(hits(), json_response({"posts": [reply]}))
+        query = client.post(reply["uri"]).conversation()
+        if skip:
+            assert collect(query.skip_errors()) == []
+            continue
+        with pytest.raises(NotFoundError, match="is a reply") as caught:
+            collect(query)
+        assert reply["uri"] in str(caught.value)
+        assert ROOT in str(caught.value)
+
+    client, _ = offline(hits(), json_response({"posts": []}))
+    with pytest.raises(NotFoundError, match="no such post"):
+        collect(client.post(ROOT).conversation())
+
+    # A thread with replies starts at the post, whatever the pages after the first have.
+    client, transport = offline(hits(cursor="c1"), hits())
+    assert collect(client.post(ROOT).conversation()) == []
+    assert methods(transport) == ["app.bsky.feed.searchPostsV2"] * 2
+
+
+def test_conversations_of_an_accounts_posts_go_past_its_replies(collect, caplog):
+    other = "at://did:plc:c/app.bsky.feed.post/9"
+    unanswered = first_post("at://did:plc:a/app.bsky.feed.post/4")
+    feed = [
+        {"post": unanswered},
+        {"post": answer_to(other, "at://did:plc:a/app.bsky.feed.post/3", other), "reply": {}},
+        {
+            "post": answer_to(other, "at://did:plc:b/app.bsky.feed.post/2", other),
+            "reason": {"$type": "app.bsky.feed.defs#reasonRepost"},
+        },
+        {"post": first_post(ROOT)},
+    ]
+    found = answer_to(ROOT, "at://did:plc:b/app.bsky.feed.post/5")
+
+    def answer(request: Request) -> Any:
+        if request.url.endswith("getAuthorFeed"):
+            return json_response({"feed": feed})
+        return hits(found) if request.params["threadRootUri"] == ROOT else hits()
+
+    client, transport = offline()
+    transport._handler = answer
+    conversations = client.profile("did:plc:a").posts().conversation()
+    with pytest.raises(NotFoundError, match=f"first post of the thread, {other}"):
+        collect(conversations)
+    # What the feed says about a post is enough, so none is looked up.
+    assert methods(transport) == ["app.bsky.feed.getAuthorFeed", "app.bsky.feed.searchPostsV2"]
+
+    caplog.clear()
+    assert collect(conversations.skip_errors().with_parent("of")) == [{**found, "of": ROOT}]
+    assert len(caplog.messages) == 2
+    assert all("is a reply" in message for message in caplog.messages)
+    searched = [request.params.get("threadRootUri") for request in transport.requests[3:]]
+    assert searched == [unanswered["uri"], ROOT]
+
+
+def test_conversations_go_past_a_deleted_reply(collect):
+    gone = {"$type": "app.bsky.feed.defs#notFoundPost", "uri": "at://b/x/2", "notFound": True}
+    thread = json_response({"thread": {"post": {"uri": ROOT}, "replies": [gone]}})
+    client, transport = offline(thread)
+    assert collect(client.post(ROOT).replies().conversation()) == []
+    assert methods(transport) == ["app.bsky.feed.getPostThread"]
+
+
+def test_a_conversation_resumes_after_every_reply(mode):
+    replies = [answer_to(ROOT, f"at://did:plc:b/x/{n}") for n in range(5)]
+
+    def answer(request: Request) -> Any:
+        if request.url.endswith("getPosts"):
+            return json_response({"posts": [first_post(request.params["uris"][0])]})
+        if request.params["threadRootUri"] != ROOT:
+            return hits()
+        start = int(request.params.get("cursor", 0))
+        return hits(*replies[start : start + 2], cursor=str(start + 2) if start < 4 else None)
+
+    client, transport = offline(page_size=2)
+    transport._handler = answer
+
+    async def stop(query: Query, count: int) -> tuple[list, Any]:
+        iterator = aiter(query)
+        return [await anext(iterator) for _ in range(count)], iterator.checkpoint
+
+    for count in range(1, 6):
+        query = client.post(ROOT).conversation()
+        if mode == "sync":
+            iterator = iter(query)
+            taken, saved = [next(iterator) for _ in range(count)], iterator.checkpoint
+            rest = query.resume(json.loads(json.dumps(saved))).collect()
+        else:
+            taken, saved = asyncio.run(stop(query, count))
+            rest = asyncio.run(query.resume(json.loads(json.dumps(saved))).acollect())
+        assert taken + rest == replies
+
+
+def test_steps_follow_from_the_replies_of_a_conversation(collect):
+    reply = answer_to(ROOT, "at://did:plc:b/app.bsky.feed.post/2")
+    like = {"actor": {"did": "did:plc:c", "handle": "c.example"}}
+    client, transport = offline(hits(reply), json_response({"likes": [like]}), hits(reply))
+    assert collect(client.post(ROOT).conversation().likes()) == [like]
+    assert transport.requests[1].params["uri"] == reply["uri"]
+    (row,) = collect(client.post(ROOT).conversation().common())
+    assert (row["id"], row["author"], row["text"]) == (reply["uri"], "b.example", "Made-up reply")
+
+
 def test_addresses_are_taken_in_any_form():
     resolved = json_response({"did": "did:plc:a"})
     likes = json_response({"likes": []})
@@ -1364,6 +1529,7 @@ def test_query_types():
     assert isinstance(client.post(POST).likes(), Profiles)
     assert isinstance(client.posts([POST]).reposts(), Profiles)
     assert type(client.post(POST).thread()) is Query
+    assert isinstance(client.post(POST).conversation(), Posts)
     assert isinstance(client.timeline(), Posts)
     assert isinstance(client.profile("a.example").feeds(), Feeds)
     assert isinstance(client.feed(FEED).posts(), Posts)
