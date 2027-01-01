@@ -111,6 +111,7 @@ _STAR = {"Accept": "application/vnd.github.star+json"}
 _SECONDARY = re.compile(r"secondary rate|abuse detection", re.IGNORECASE)
 # What GitHub answers, with HTTP 422, to a request for a page past the cap of a list.
 _PAST_LIST_CAP = re.compile(r"pagination is limited|only the first \d+ results", re.IGNORECASE)
+_SPLIT = "split it, for example into date ranges such as 2026-01-01..2026-01-31,"
 _GET_OTHERS = "to get others, give a later since or the opposite order if the list takes them"
 # GraphQL error types and codes that mean a rate limit.
 _RATE_LIMITED = frozenset({"RATE_LIMITED", "RATE_LIMIT", "graphql_rate_limit"})
@@ -418,7 +419,8 @@ class Repos(_Query):
         One request returns 100 comments from across the repository, which
         makes this far cheaper than the comments of one issue after another
         when all of them are wanted. Each comment names its issue in
-        ``issue_url``.
+        ``issue_url``. Comments on lines of code in a pull request are in
+        another list, the operation ``pulls/list-review-comments-for-repo``.
 
         GitHub gives the first 30,000 comments of the list and no more, which
         by default are the oldest. The query ends there with a warning. To get
@@ -525,6 +527,12 @@ class Repos(_Query):
         """The users who have committed to each repository, most commits first.
 
         Each has a ``contributions`` count next to the usual user fields.
+
+        GitHub links only the first 500 email addresses of a repository's
+        authors to users, and the list leaves out the authors with other
+        addresses. The API's parameter ``anon``, set to 1, adds those as items
+        with a ``name``, an ``email`` and the ``type`` ``Anonymous``, and no
+        ``login``.
 
         :param limit: Most contributors per repository.
         """
@@ -769,8 +777,8 @@ class GitHub(Client):
         if not isinstance(body, dict) or body.get("incomplete_results") is not True:
             return ""
         return (
-            "a search ran out of time, so some of what matches may be missing; split it, for "
-            "example by date, to get the rest"
+            f"a search ran out of time, so some of what matches may be missing; {_SPLIT} to get "
+            "the rest"
         )
 
     def _capped(self, request: Request, body: Any) -> str:
@@ -781,8 +789,8 @@ class GitHub(Client):
         if not self._bucket(request).endswith("search") or _places(request).stop < SEARCH_CAP:
             return ""
         return (
-            f"a search ends at its first {SEARCH_CAP:,} results, and {found:,} match; split it, "
-            "for example by date, to get the rest"
+            f"a search ends at its first {SEARCH_CAP:,} results, and {found:,} match; {_SPLIT} "
+            "to get the rest"
         )
 
     def _list_capped(self, request: Request, count: int) -> str:
@@ -1079,7 +1087,10 @@ class GitHub(Client):
         """Repositories that match a search, best match first.
 
         Every search stops at 1,000 results. To get more, split the query,
-        for example by ranges of ``created:`` dates.
+        for example into ranges of dates such as
+        ``created:2026-01-01..2026-01-31``, which includes both days. Give each
+        range as one term. GitHub joins two ``created:`` terms with OR, so
+        ``created:>=2026-01-01 created:<2026-02-01`` matches every date.
 
         :param query: Search terms and qualifiers, as on github.com:
             ``"scraper language:python stars:>100"``.

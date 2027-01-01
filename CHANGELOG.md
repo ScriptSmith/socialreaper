@@ -47,6 +47,13 @@
   `since` or `order="desc"` to get those.
 - On GitHub, `releases()` ends at a cap in the same way for a repository with more than
   10,000 releases. It raised a `BadRequestError` after them.
+- On GitHub, the advice to split a search by date gives the form of a range,
+  `created:2026-01-01..2026-01-31`. Two terms such as
+  `created:>=2026-01-01 created:<2026-02-01` match every date, since GitHub joins them
+  with OR.
+- The GitHub page says what two lists leave out: `issue_comments()` the comments on lines
+  of code in pull requests, and `contributors()` the authors that GitHub does not link to
+  a user.
 
 ## 2.0.0rc1 (2026-12-28)
 

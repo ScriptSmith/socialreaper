@@ -907,8 +907,8 @@ def test_a_search_ends_with_a_warning_at_the_first_thousand_results(caplog):
     assert iterator.ended == "cap"
     assert caplog.messages == [
         "github: a search ends at its first 1,000 results, and 5,892 match; split it, for example "
-        f"by date, to get the rest [GET {API}/search/repositories?q=stars%3A%3E1&per_page=100"
-        "&page=10]"
+        "into date ranges such as 2026-01-01..2026-01-31, to get the rest "
+        f"[GET {API}/search/repositories?q=stars%3A%3E1&per_page=100&page=10]"
     ]
     # Other lists have no such cap, even in a repository that is called "search".
     link = f'<{API}/repos/octocat/search/issues?per_page=100&page=11>; rel="next"'
@@ -945,7 +945,7 @@ def test_only_a_search_that_reaches_the_cap_has_a_warning(caplog, path, params, 
 
 TIMED_OUT = (
     "github: a search ran out of time, so some of what matches may be missing; split it, for "
-    "example by date, to get the rest [GET {}]"
+    "example into date ranges such as 2026-01-01..2026-01-31, to get the rest [GET {}]"
 )
 
 
