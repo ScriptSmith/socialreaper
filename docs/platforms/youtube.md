@@ -8,9 +8,10 @@ Not available with an API key, and not covered: the list of comments a
 channel holds for review, caption text, members, anything selected as "mine",
 and dislike counts (owner only since 2021). Community posts are in a pilot
 limited to projects that YouTube has approved, with general availability
-planned for 2027. Live chat, activities, subscriptions and
-`videos:batchGetStats` have no friendly method but are reachable with
-`youtube.fetch()` and `youtube.paginate()`.
+planned for 2027. Activities, subscriptions and `videos:batchGetStats` have no
+friendly method but are reachable with `youtube.fetch()` and, where they have
+pages, `youtube.paginate()`. [Live chat](#live-chat) is read with
+`youtube.fetch()` only.
 
 ## Credentials
 
@@ -95,6 +96,48 @@ try:
 except QuotaExceededError as error:
     store(error.checkpoint)  # later: query.resume(checkpoint)
 ```
+
+### Live chat
+
+Each answer with messages of a live chat says in `pollingIntervalMillis` how long to
+wait before the next request, and YouTube refuses one that comes sooner. Read the
+chat with `fetch()` in a loop that waits. `paginate()` does not wait:
+
+```python
+import time
+
+from socialreaper import ForbiddenError
+
+video = youtube.video("https://www.youtube.com/live/VIDEO_ID", parts="liveStreamingDetails").one()
+params = {
+    "liveChatId": video["liveStreamingDetails"]["activeLiveChatId"],
+    "part": "id,snippet,authorDetails",
+}
+while True:
+    try:
+        page = youtube.fetch("liveChat/messages", params=params)
+    except ForbiddenError as error:
+        if error.code == "liveChatEnded":
+            break
+        raise
+    for message in page["items"]:
+        print(message["snippet"]["publishedAt"], message["snippet"].get("displayMessage"))
+    if "offlineAt" in page:
+        break
+    params["pageToken"] = page["nextPageToken"]
+    time.sleep(page["pollingIntervalMillis"] / 1000)
+```
+
+The first answer has the newest messages, and each one after it has what was written
+since. The loop ends when the broadcast does.
+
+The id of the chat is in the video's `liveStreamingDetails`, as `activeLiveChatId`.
+A video has it only while its chat is open, so the chat of a broadcast that is over
+can't be read. YouTube answers its id with the error `liveChatEnded`.
+
+A request costs five quota units and not one, so a day's 10,000 units are enough for
+2,000 requests. At one every two seconds that is a little over an hour. Wait longer
+than YouTube asks to make them last.
 
 ## Methods
 
