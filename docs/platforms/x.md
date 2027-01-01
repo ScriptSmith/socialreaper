@@ -218,6 +218,12 @@ second set of names. Everything read this way is billed in the same way, so list
 need a `limit` here too. It does not change the size of a page: give the API's
 `max_results` for that.
 
+X's streams, such as `streamPosts`, are not supported. A stream has no end, and
+socialreaper reads a whole response before it returns any of it. `operations()` lists
+those in X's description, and asking for any stream raises `ConfigurationError`.
+To follow the posts that match a query, run `search()` again with `since_id` set to
+the newest post you have.
+
 ## Limits
 
 - Rate limits are per endpoint and per app, in windows of 15 minutes: 450

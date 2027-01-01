@@ -12,6 +12,8 @@
 - On Facebook, reading a Page's posts with a user token raises an error that says the
   Page's own token is needed and names `as_page()`. It said that the token was invalid.
 - On Facebook, `photos()` does not take `type="tagged"` any more, since the API refuses it.
+- On X, asking for a stream, as in `x.call("streamPosts")`, raises `ConfigurationError`.
+  Streams have no end and are not supported, and the call never returned.
 
 ## 2.0.0rc1 (2026-12-28)
 
