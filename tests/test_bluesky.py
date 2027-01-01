@@ -466,7 +466,7 @@ def test_credentials_come_as_a_pair_and_some_calls_need_them():
         Bluesky(app_password="the-app-password")
     with pytest.raises(ConfigurationError, match="timeline needs"):
         Bluesky().timeline()
-    with pytest.raises(ConfigurationError, match="likes needs"):
+    with pytest.raises(ConfigurationError, match="reading your own account's likes needs"):
         Bluesky().profile("me.example").likes()
 
 
@@ -1260,6 +1260,35 @@ def test_any_list_can_be_paginated():
     for uri in ("at://a/x/2", "at://a/x/3"):
         assert client.paginate("app.bsky.feed.searchPostsV2").collect() == [{"uri": uri}]
     assert client.paginate("app.bsky.feed.searchPostsV2").collect() == []
+
+
+def test_the_likes_of_any_account_are_listed_at_its_own_server(collect):
+    def like(number: int) -> dict:
+        subject = {"uri": f"at://did:plc:b/app.bsky.feed.post/{number}", "cid": f"bafy{number}"}
+        return {
+            "uri": f"at://did:plc:a/app.bsky.feed.like/{number}",
+            "cid": f"bafylike{number}",
+            "value": {"$type": "app.bsky.feed.like", "subject": subject, "createdAt": "2026-12-01"},
+        }
+
+    client, transport = signed_in(
+        session(),
+        FEED_PAGE,
+        json_response({"records": [like(3), like(2)], "cursor": "2"}),
+        json_response({"records": [like(1)], "cursor": "1"}),
+        json_response({"records": []}),
+    )
+    client.timeline().collect()
+    url = "https://server.example/xrpc/com.atproto.repo.listRecords"
+    params = {"repo": "did:plc:a", "collection": "app.bsky.feed.like"}
+    assert collect(client.paginate(url, params=params)) == [like(3), like(2), like(1)]
+    asked = transport.requests[2:]
+    assert [(request.url, request.params.get("cursor")) for request in asked] == [
+        (url, None),
+        (url, "2"),
+        (url, "1"),
+    ]
+    assert all("Authorization" not in request.headers for request in asked)
 
 
 def test_call_sends_each_operation_to_the_host_that_answers_it():

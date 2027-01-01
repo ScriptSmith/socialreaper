@@ -34,6 +34,9 @@
   Install its package `ca-certificates`, or set `SSL_CERT_FILE` to a file of certificates.
 - The logger that lists the URL of every request is called `httpx2`. If you set the level
   of `httpx`, set that of `httpx2` instead. Keys are hidden there as they were.
+- The [Bluesky page](https://socialreaper.readthedocs.io/en/latest/platforms/bluesky.html#the-likes-of-any-account)
+  shows how to read the likes of any account. It said that nobody else's likes are
+  available.
 
 ## 2.0.0rc1 (2026-12-28)
 

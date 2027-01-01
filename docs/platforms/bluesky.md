@@ -7,8 +7,8 @@ search.
 
 Most of it needs no credentials. With a handle and an app password the client
 can also read past the first page of a post search, the account's home
-timeline and the account's own likes. Nobody else's likes are available:
-Bluesky shows an account's likes to that account only.
+timeline and the account's own likes. The likes of other accounts
+[take another request](#the-likes-of-any-account).
 
 ## Credentials
 
@@ -136,6 +136,37 @@ A search, a month at a time, asynchronously:
 async for post in bluesky.search("atproto", language="en", since="2026-11-01", until="2026-12-01"):
     print(post["author"]["handle"], post["record"]["text"])
 ```
+
+### The likes of any account
+
+`likes()` on a profile is for your own account, and raises `NotFoundError` for
+any other. Bluesky's app hides what other people like, but likes are public
+records, and the server that hosts an account gives them to anyone. Look up the
+account's DID and its server, then list the records:
+
+```python
+did = bluesky.profile("bsky.app").one()["did"]
+document = bluesky.fetch(f"https://plc.directory/{did}")
+server = next(s["serviceEndpoint"] for s in document["service"] if s["id"].endswith("#atproto_pds"))
+
+likes = bluesky.paginate(
+    f"{server}/xrpc/com.atproto.repo.listRecords",
+    params={"repo": did, "collection": "app.bsky.feed.like"},
+    limit=250,
+)
+uris = [like["value"]["subject"]["uri"] for like in likes]
+posts = bluesky.posts(uri for uri in uris if "/app.bsky.feed.post/" in uri)
+for post in posts:
+    print(post["author"]["handle"], post["record"]["text"])
+```
+
+The newest like comes first. A record has only the address of what was liked and
+the date, so `posts()` looks the posts up, 25 to a request. Custom feeds can be
+liked too, and the example leaves those out.
+
+`plc.directory` has the accounts whose DID starts with `did:plc:`, which is nearly
+all of them. For one like `did:web:example.com`, fetch
+`https://example.com/.well-known/did.json` in its place.
 
 ## Methods
 

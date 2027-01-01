@@ -449,12 +449,14 @@ class Profiles(_Query):
     def likes(self, *, limit: int | None = None, params: Mapping[str, Any] = {}) -> Posts:
         """The posts each account has liked, most recently liked first.
 
-        Bluesky shows an account's likes to that account only, so this needs
-        credentials and works for the account they belong to.
+        This needs credentials and works only for the account they belong to.
+        Any other raises :class:`~socialreaper.NotFoundError`. Its likes are
+        public records all the same, which :meth:`Bluesky.paginate` can read
+        from the account's own server. The documentation has an example.
 
         :param limit: Most posts per account.
         """
-        self._client._session_needed("an account's likes")
+        self._client._session_needed("reading your own account's likes")
         return self._edge(Posts, "app.bsky.feed.getActorLikes", "feed", "actor", limit, params)
 
 
