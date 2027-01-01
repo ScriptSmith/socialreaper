@@ -317,7 +317,7 @@ for skip in iterator.first_skipped:
   not send a request to find out, and `ended` is `"limit"`.
 - A cap goes before a limit. The rest of a list that ended at a cap is missing
   whatever the limit is, and a higher limit does not get it. A warning in the
-  `socialreaper` log names the request and how many items there are.
+  `socialreaper` log names the request. For a search it also says how many items match.
 - A search on GitHub can run out of time. It then gives the results that it had found,
   and may have missed others. The query still reads all of its pages, logs one warning
   for the search and has `ended` at a `"cap"`. If a limit stops it before the page that

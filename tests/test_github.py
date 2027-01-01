@@ -1114,7 +1114,8 @@ def test_a_page_size_that_does_not_divide_the_cap_ends_there_too(caplog, run):
     assert [int(request.params["page"]) for request in client._transport.requests] == [428, 429]
     assert iterator.ended == "cap"
     assert caplog.messages == [
-        f"github: a list ends before its next page; {GET_OTHERS}: {PAST_LIST_CAP['message']}"
+        f"github: a list ends before its next page; {GET_OTHERS}: {PAST_LIST_CAP['message']} "
+        f"[GET {API}/repos/o/r/issues/comments?per_page=70&sort=created&page=429]"
     ]
 
 
@@ -1127,7 +1128,8 @@ def test_releases_past_the_first_ten_thousand_are_left_out_with_a_warning(caplog
     items, iterator = run(client.repo("o/r").releases(params={"page": 100}))
     assert (items, iterator.ended) == ([{"id": 1}], "cap")
     assert caplog.messages == [
-        f"github: a list ends before its next page; {GET_OTHERS}: {refused['message']}"
+        f"github: a list ends before its next page; {GET_OTHERS}: {refused['message']} "
+        f"[GET {API}/repositories/7/releases?per_page=100&page=101]"
     ]
     # A search says it in other words, and a page past its end is an error.
     refused = {"message": "Only the first 1000 search results are available", "status": "422"}

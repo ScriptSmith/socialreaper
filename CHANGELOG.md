@@ -54,6 +54,8 @@
 - The GitHub page says what two lists leave out: `issue_comments()` the comments on lines
   of code in pull requests, and `contributors()` the authors that GitHub does not link to
   a user.
+- On Facebook, the warning for a long list that the API pages no further into names the
+  request, so it says which post or Page the list belongs to.
 
 ## 2.0.0rc1 (2026-12-28)
 
