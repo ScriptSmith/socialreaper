@@ -110,10 +110,7 @@ being fixed, and the list never got shorter.
    skips no recorded test. CI and the release workflow cannot do this. Someone
    without the recordings has to ask the maintainer.
 2. Update the version in `pyproject.toml` (`uv version 2.0.1`) and add a
-   section to `CHANGELOG.md`. For 2.0.0 itself, also take the
-   `>=2.0.0rc2` out of the install commands in the README, the quickstart and
-   the command line guide, delete what the first two say about a release
-   candidate, and change the classifier from Beta.
+   section to `CHANGELOG.md`.
 3. Commit, then publish a GitHub release whose tag is the version, such as
    `v2.0.1`.
 4. The release workflow runs the tests and builds the package in one job.

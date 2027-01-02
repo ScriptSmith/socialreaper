@@ -1,5 +1,234 @@
 # Changelog
 
+## 2.0.0 (2027-01-02)
+
+socialreaper 2.0 is a rewrite for the platforms' APIs as they are today, and code written
+for 1.x needs changes to run on it. This section lists what is different from 1.0.3. The
+[migration guide](https://socialreaper.readthedocs.io/en/latest/migrating.html) has the
+old and the new names side by side, with examples.
+
+What the documentation describes [stays the same until
+3.0](https://socialreaper.readthedocs.io/en/latest/reference.html#what-stays-the-same).
+
+### What breaks
+
+#### Python and packages
+
+- Python 3.11 or later is needed.
+- socialreaper uses [httpx2](https://pypi.org/project/httpx2/), and no longer installs
+  requests and requests-oauthlib.
+- Certificates are checked against those that the system trusts, and not those of
+  certifi. A container without any needs its package `ca-certificates`, or
+  `SSL_CERT_FILE` set to a file of certificates.
+- The modules `socialreaper.apis`, `socialreaper.iterators` and `socialreaper.builders`
+  are gone. Import the clients from `socialreaper`. A request that had a method in
+  `apis`, such as `fbk.api.node_edge()`, is `client.fetch(path)`.
+
+#### Platforms
+
+- `Reddit` is gone. Reddit stopped accepting new API applications in October 2026 and is
+  closing its public API in 2027.
+- `Instagram` is gone. Instagram has shut down the API that it used.
+- `Twitter` is now `X`. It uses version 2 of the API with a bearer token, in place of
+  version 1.1 with four keys. X bills every item that is read, so `search()` and
+  `posts()` need a `limit`.
+- Posts on X have the JSON of version 2, with `text` where tweets had `full_text`. A post
+  of more than 280 characters is cut short there, and is whole in `note_tweet.text`.
+- An account's posts on X include its reposts. 1.x left them out unless it was given
+  `include_retweets=True`. `posts(exclude="reposts")` leaves them out.
+- `Facebook` uses version 27.0 of the Graph API, in place of 2.9. Reading a Page that you
+  do not manage needs Meta's Page Public Content Access. Most of what your own Page has
+  is only given to the Page's token, which `as_page()` gets. Groups, events and the data
+  of users are no longer available from Meta.
+- The generated methods of `Facebook`, such as `page_posts_comments()`, are gone. There
+  were more than 18,000, one for each path through the API. Write
+  `page(...).posts().comments()`, and `edge(name)` for an edge without a step of its own.
+  `Facebook.test()` is gone too. `facebook.me().first()` shows whether a token works.
+- On YouTube, `channel("@BBCNews")` takes the handle, the id or the address of a channel,
+  and replaces `api.guess_channel_id()`. Its `videos()` come from the channel's uploads,
+  newest first. 1.x got them from a search, which has a much smaller quota.
+- On YouTube, `since`, `until` and `sort` replace `published_after`, `published_before`
+  and `order`.
+- On Tumblr, `blog(...).posts()` gives posts of every type, where `blog_posts()` gave text
+  posts unless told otherwise. They come in the Neue Post Format, and in the old one with
+  `npf=False`. `tagged()` replaces `tag_posts()`, and its `until` replaces `before`.
+- `Pinterest` uses version 5 of the API, which reads only the account that the token
+  belongs to. `me()`, `boards()` and `pins()` replace `user()`, `user_boards()` and
+  `user_pins()`.
+
+#### Queries
+
+- A method for a whole path, such as `search_comments()` on YouTube, is a chain of steps:
+  `search(...).comments()`.
+- `limit` on each step replaces `count`, which only the last step of a path had.
+  `.limit(n)` at the end caps the total.
+- Parameters of the API that a method has no argument for go into `params={...}`. They
+  were extra keywords on some methods. Any other keyword is a `TypeError`.
+- `.with_parent()` replaces `include_parents=True`. It also adds the id as `parent_id`,
+  or under another key that you give.
+- `.skip_errors()` replaces `skip_inner_errors=True`. It skips what is missing or
+  forbidden, and other errors only if you name them. 1.x skipped every error.
+- Checkpoints replace `page_jump()` and `page_count`.
+- `reverse_order=True` on Facebook is gone. `comments(order="desc")` gives the newest
+  first.
+- `get_headings()` is gone. The writers find the columns themselves.
+
+#### Errors and waiting
+
+- Errors are raised and no longer printed. `IterError` is gone, and with it the state of
+  the iterator in `vars`. What is raised is an `ApiError`, which has the `message`, the
+  `status`, the `code` and a `checkpoint`.
+- The class of an error says what went wrong: `AuthenticationError`, `ForbiddenError`,
+  `NotFoundError`, `BadRequestError`, `RateLimitError`, `QuotaExceededError`,
+  `ServerError`, `NetworkError` and others. `FatalApiError` is the base of those where
+  the same request would fail again. In 1.x it meant two failures in a row.
+- Only network failures, server errors and throttling are tried again. 1.x sent every
+  failed request five times over 50 seconds, also one for something that does not exist.
+- `retry=Retry(...)` replaces `api.retry_rate` and `api.num_retries`.
+- The `logging` module replaces `log_function`.
+- Requests are no longer spaced out by a number of seconds set for each platform. The
+  client goes by the rate limits that the platform sends.
+- A wrong argument or a missing credential is a `ConfigurationError`, which most often
+  comes before any request.
+
+#### Saving results
+
+- `tools.write_csv(items, path)` replaces `CSV` and `to_csv`. Its `fields` and `headers`
+  replace `field_names` and `write_headers`. `key_column`, `fill_gaps`, `sort_fields`,
+  `primary_fields` and `overwrite` are gone.
+- A list goes into one cell of a CSV as JSON. Each position had a column of its own.
+- `append=True` for a CSV needs `fields`, and the file has to start with the same header.
+  `CSV` rewrote the whole file when the columns were different.
+- `tools.write_json(items, path)` replaces `to_json`, and indents by 2 in place of 4.
+- `tools.download(url, path)` replaces `save_file(filename, source, folder)`, and saves
+  where `path` says. It raises an error if the server does not send the file, where
+  `save_file` did nothing.
+- `tools.fill_gaps` and `tools.iter_print` are gone.
+
+### Added
+
+#### Platforms
+
+- `Bluesky`: accounts with their posts, followers, follows, lists, feeds and likes, posts
+  with their replies, likes, reposts and quotes, feeds, lists, searches, and your home
+  timeline. Most of it needs no account.
+- `GitHub`: repositories with their issues, pull requests, comments, commits, releases,
+  stargazers, star history, forks, contributors and discussions, users, organisations,
+  events, and five searches. It needs no token for most public data.
+- `HackerNews`: the lists of stories, items with their comments, users with their
+  submissions, and searches by relevance or date. It needs no account.
+- `Kick`: channels, users, categories and livestreams.
+- `Mastodon`, for any server: accounts with their statuses, followers and follows,
+  statuses with their replies, boosts and favourites, hashtags, the public timeline,
+  searches, trends and the directory.
+- `StackExchange`, for Stack Overflow and every other site of the network: questions,
+  answers, comments, revisions, users with their badges and tags, tags, and searches.
+- `Threads`: the posts, replies, mentions and insights of your account, the replies to a
+  post, public profiles with their posts, a search, and embed codes. Most of what is not
+  your own needs Meta's App Review.
+- `Twitch`: users, streams, videos, clips, games, teams, schedules, emotes and searches.
+- On Facebook: `search_pages()`, and `app_secret` for apps that require a proof of it
+  with each request.
+- On Pinterest: the sections of boards, and trending keywords.
+- On Tumblr: single posts, notes, a blog's likes, and date ranges.
+- On X: lookups of posts and users by id, the full archive with `search(archive=True)`,
+  date ranges, and expansions, which are put into the posts that they belong to.
+- On YouTube: every comment thread of a channel as one list, replies to comments,
+  playlists, popular videos, and a search within a channel.
+
+#### Queries
+
+- Every query works with `for` and with `async for`.
+- `collect()` gives a query as a list, `first()` its first item, and `one()` its only one.
+  The asynchronous forms are `acollect()`, `afirst()` and `aone()`.
+- Several accounts can start a query, as in
+  `youtube.channels(["@BBCNews", "@NASA"]).videos(limit=10)`.
+- Accounts, posts and the like can be given by the address of their web page.
+- The same words mean the same on every platform: `since` and `until` for dates, `sort`
+  and `order`, `replies()` for direct replies and `conversation()` for all of them.
+- `select()` picks values out of each item by their path, `map()` changes items,
+  `where()` keeps some of them, and `take_while()` ends a list at the first item that it
+  does not accept.
+- `common()` gives posts and comments the same six keys on every platform: `platform`,
+  `id`, `url`, `author`, `created_at` and `text`.
+- Any endpoint can be read by its path with `fetch()` and `paginate()`. On Bluesky,
+  GitHub, Kick, Pinterest and X, `call()` reads one by its name in the platform's OpenAPI
+  description, and `operations()` lists them. GitHub has `graphql()`.
+- The iterator of a query says why it ended, in `ended`, and counts what it skipped.
+- The package has type annotations.
+
+#### Checkpoints
+
+- `query.resumable("items.checkpoint")` keeps its place in a file. A script that was
+  interrupted, or ran out of quota, continues where it stopped when it is run again.
+- An error has the checkpoint of where it happened, and `query.resume(error.checkpoint)`
+  continues from there.
+- The writers add to what the earlier runs wrote, and neither lose an item nor write one
+  twice, also when a run was killed. Lists with numbered pages, such as most of GitHub's,
+  can still shift between two runs. The
+  [guide](https://socialreaper.readthedocs.io/en/latest/guide/resuming.html) says which.
+- A finished query continues if its limit is raised.
+
+#### Requests and credentials
+
+- The client waits out rate limits, for up to 15 minutes at a time unless `max_wait` says
+  otherwise. A daily quota that is used up raises `QuotaExceededError` at once.
+- `Client.from_env()` reads the credentials from environment variables such as
+  `SOCIALREAPER_YOUTUBE_API_KEY`, and from a file called `.env`.
+- Tokens that the client gets itself are renewed when they expire, on Bluesky, Kick and
+  Twitch.
+- Credentials are sent only to the platform's own host and only over HTTPS, and are
+  hidden in logs, error messages and checkpoints.
+- Every client takes `retry`, `max_wait`, `min_interval`, `page_size`, `timeout`,
+  `user_agent` and `proxy`, and counts its requests and waits in `client.stats`.
+
+#### Saving results
+
+- `tools.write_jsonl`, for one JSON object on each line.
+- The writers take a query, and do not hold its items in memory. `CsvWriter` and
+  `JsonlWriter` take one item at a time, for a loop of your own.
+- A CSV or JSON file is replaced only once the new one is complete.
+- The `fields` of a CSV are paths, such as `"user.name"` or `"tags.0"`.
+- `tools.get(item, "snippet.title")` reads one value by its path, and
+  `tools.flatten(item, lists=False)` leaves lists whole.
+
+#### The command line
+
+- The command `socialreaper` has the same steps as the Python API, as in
+  `socialreaper youtube channel @BBCNews videos --limit 20 comments -o comments.csv`.
+- It writes JSON Lines, JSON or CSV, to a file or to standard output. `--select`,
+  `--common`, `--flatten` and `--with-parent` shape the items, and `--append` adds to a
+  file.
+- `--checkpoint FILE` continues a run that was interrupted, and `--skip-errors` goes past
+  what cannot be read.
+- `fetch`, `paginate`, `call` and `operations` reach any endpoint.
+- The exit status says whether a run failed, can continue later, or lacks credentials.
+- `socialreaper completion` prints a script that completes commands in bash, zsh or fish.
+- With the extra `cli`, as in `pip install "socialreaper[cli]"`, it shows its progress.
+
+#### Platforms of your own and tests
+
+- A subclass of `Client` gets the same queries, checkpoints, retries and command line. The
+  [guide](https://socialreaper.readthedocs.io/en/latest/guide/own-platforms.html) has an
+  example.
+- `socialreaper.auth` has classes for tokens, keys, passwords, client credentials and
+  sessions in cookies.
+- `socialreaper.testing` has transports that answer requests without a network, and that
+  record and replay them.
+
+### Fixed
+
+- A limit that ended on a page boundary fetched one page too many.
+- `tools.flatten` failed on Python 3.10 and later, and so did everything that used it,
+  such as `CSV` and `to_csv`. It also joined the keys inside a list with `.` whatever the
+  separator was.
+- On YouTube, `channel_comments()` searched for the id of the channel as if it were words,
+  and gave the comments on the videos that it found. `channel(...).videos().comments()`
+  reads the channel's own.
+- On Facebook, a list was empty if the answer had no `paging` in it.
+- On Tumblr, `tag_posts()` went to the wrong place for its next page on tags that Tumblr
+  features.
+
 ## 2.0.0rc2 (2027-01-01)
 
 A second release candidate. 2.0.0 will be the same unless a problem turns up that has to

@@ -6,17 +6,16 @@ socialreaper 2.0 is a rewrite. The platforms' APIs changed so much since 1.x
 and how to update.
 
 Two older versions are in use, and their names differ. 1.0.3 is what
-`pip install socialreaper` gives until 2.0 is final. 0.3.0 is what the README
-of 1.x asked for to run its examples. The tables say which of them a name is
-from.
+`pip install socialreaper` gave before 2.0. 0.3.0 is what the README of 1.x asked
+for to run its examples. The tables say which of them a name is from.
 
 If you have used a beta of 2.0, only the last sections are for you:
 [](#from-200b1) and [](#from-200b2).
 
 ## Staying on the old version
 
-Once 2.0 is final, a plain `pip install socialreaper` installs it. To keep code
-as it is, name the old version:
+On Python 3.11 or later, a plain `pip install socialreaper` installs 2.0. To keep
+code as it is, name the old version:
 
 ```sh
 pip install "socialreaper<2"        # 1.0.3
